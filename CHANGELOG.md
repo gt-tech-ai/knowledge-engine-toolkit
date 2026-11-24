@@ -101,6 +101,12 @@ All notable changes to this project are recorded here. The format follows
   `escalation_reason`, `check_verdict` and `sticky`. Breaking: `ChainExecutor.complete` /
   `stream` call `call(provider, ref)`, and `RoutedGatewayDependencies` /
   `RoutedGatewayConfigDependencies` moved to `routed.dependencies`.
+- Python gRPC: scoped service tokens (`techai-webutils` 0.20.24).
+  `service_auth(token, scoped=(ScopedToken(token=..., methods=("/pkg.Service/Method",)),))`
+  admits a second calling service only to the RPC methods it names; the same token on any
+  other method aborts `PERMISSION_DENIED` (an unknown token stays `UNAUTHENTICATED`). Each
+  scoped token takes a `current,previous` rotation pair and is compared in constant time; a
+  scoped token with no token or no method is `AppValueError` at build time.
 ## [0.0.92] - 2026-12-07
 
 ### Added

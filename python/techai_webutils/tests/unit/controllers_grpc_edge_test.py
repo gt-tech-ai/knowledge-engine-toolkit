@@ -15,6 +15,7 @@ import pytest
 from google.protobuf import empty_pb2
 
 from techai_webutils.controllers.grpc.interceptors.edge import (
+    ScopedToken,
     ServiceAuthServerInterceptor,
     ValidatingServerInterceptor,
     service_auth,
@@ -26,18 +27,54 @@ if TYPE_CHECKING:
 
 _EXPECTED_AWAIT_COUNT = 2
 
+_RUNNER_PAIR = "runner-new,runner-old"
+"""A scoped caller's rotation pair."""
 
-def _details(metadata: list[tuple[str, str]] | None = None) -> grpc.HandlerCallDetails:
+_BLANK = " "
+"""A token with no non-blank entry."""
+
+
+def _details(
+    metadata: list[tuple[str, str]] | None = None, method: str = "/svc/M"
+) -> grpc.HandlerCallDetails:
     """Handler-call-details carrying the RPC method and ``metadata``.
 
     Args:
         metadata: The call's metadata; ``None`` for none.
+        method: The full RPC method name.
 
     Returns:
         The call details.
 
     """
-    return MagicMock(method="/svc/M", invocation_metadata=metadata or [])
+    return MagicMock(method=method, invocation_metadata=metadata or [])
+
+
+async def _abort_code(
+    interceptor: grpc.aio.ServerInterceptor,
+    handler: grpc.RpcMethodHandler[object, object],
+    details: grpc.HandlerCallDetails,
+) -> grpc.StatusCode | None:
+    """Run one call through ``interceptor``; return the code it aborts with.
+
+    Args:
+        interceptor: The interceptor under test.
+        handler: The real handler.
+        details: The call's method and metadata.
+
+    Returns:
+        None when the call reaches ``handler``; else the status its substitute aborts
+        with.
+
+    """
+    served = await interceptor.intercept_service(AsyncMock(return_value=handler), details)
+    if served is handler:
+        return None
+    context = MagicMock()
+    context.abort = AsyncMock()
+    _ = await _unary(served)("req", context)
+    call = cast("MagicMock", cast("AsyncMock", context.abort).await_args)
+    return cast("grpc.StatusCode", cast("list[object]", call.args)[0])
 
 
 def _unary(
@@ -148,6 +185,69 @@ class TestServiceAuth:
         assert not await admitted([("authorization", "Bearer wrong")])
         assert not await admitted([("authorization", "Bearer new-token, old-token")])
         assert not await admitted([])
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_a_scoped_token_reaches_only_its_methods() -> None:
+        """A scoped caller's token admits only the methods it is scoped to.
+
+        Why this test is important:
+          - A second caller that needs one RPC must not inherit every RPC the first caller
+            may call: a service that trusts its request body (an org id, a clearance) for
+            one caller would otherwise serve that body from any caller holding a token.
+
+        What it tests:
+          - The unscoped token reaches every method; the scoped token, or either half of
+            its rotation pair, reaches its method and aborts PERMISSION_DENIED on any
+            other; an unknown token still aborts UNAUTHENTICATED.
+        """
+        [interceptor] = service_auth(
+            "api-token",
+            scoped=(ScopedToken(token=_RUNNER_PAIR, methods=("/svc/Start",)),),
+        )
+        handler = grpc.unary_unary_rpc_method_handler(AsyncMock())
+
+        def call(token: str, method: str) -> grpc.HandlerCallDetails:
+            return _details([("authorization", f"Bearer {token}")], method)
+
+        assert (
+            await _abort_code(interceptor, handler, call("api-token", "/svc/M")) is None
+        )
+        assert (
+            await _abort_code(interceptor, handler, call("api-token", "/svc/Start"))
+            is None
+        )
+        for runner in ("runner-new", "runner-old"):
+            assert (
+                await _abort_code(interceptor, handler, call(runner, "/svc/Start"))
+                is None
+            )
+            assert (
+                await _abort_code(interceptor, handler, call(runner, "/svc/M"))
+                == grpc.StatusCode.PERMISSION_DENIED
+            )
+        assert (
+            await _abort_code(interceptor, handler, call("wrong", "/svc/Start"))
+            == grpc.StatusCode.UNAUTHENTICATED
+        )
+
+    @staticmethod
+    def test_a_scoped_token_must_name_a_token_and_a_method() -> None:
+        """A scoped token with no token or no method fails loud.
+
+        Why this test is important:
+          - A blank scoped secret must never become an accepted empty token, and a scope
+            naming no method is a wiring mistake that would silently admit nothing.
+
+        What it tests:
+          - A blank token or an empty method list raises ``AppValueError``.
+        """
+        with pytest.raises(AppValueError):
+            _ = service_auth(
+                "api", scoped=(ScopedToken(token=_BLANK, methods=("/svc/M",)),)
+            )
+        with pytest.raises(AppValueError):
+            _ = service_auth("api", scoped=(ScopedToken(token=_RUNNER_PAIR, methods=()),))
 
     def test_a_blank_token_fails_loud_unless_explicitly_bypassed(self) -> None:
         """A blank token never silently leaves the server open.
