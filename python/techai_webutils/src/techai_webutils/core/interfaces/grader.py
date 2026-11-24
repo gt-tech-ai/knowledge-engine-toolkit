@@ -1,8 +1,8 @@
 """``Grader`` — scores one system output against one eval case.
 
-Graders are the unit an ``Evaluator`` aggregates; ``EvalOutput`` is what they grade. Only
-the contract and a ``stub`` grader live in the toolkit today; code and LLM-judge graders
-arrive with their own ``Kind`` tier.
+Graders are the unit an ``Evaluator`` aggregates; ``EvalOutput`` is what they grade. The
+backends are ``clients/grader`` kinds (``stub``, ``parse``, ``ranking``, ``code``),
+selected by ``grader_from_config``.
 """
 
 from __future__ import annotations

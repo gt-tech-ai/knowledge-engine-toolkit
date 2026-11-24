@@ -137,6 +137,11 @@ code = [
     "tree-sitter-typescript>=0.23.2",
 ]
 
+# jsonschema for the `code` grader's `json_schema` check. Optional: only a deployable that grades
+# answers against a JSON Schema installs `techai-webutils[grader-code]`; the check imports it
+# lazily when it is built, so the default import graph never pulls it.
+grader-code = ["jsonschema>=4.26.0"]
+
 [project.license]
 text = "MIT"
 
@@ -206,6 +211,10 @@ dev = [
     # starlette types the FastAPI/Starlette HTTP middleware adapter (imported for type checking
     # only) and its tests; a consumer serving FastAPI or Starlette brings its own.
     "starlette>=1.6.0",
+    # The `grader-code` extra and its stubs, so basedpyright resolves the `json_schema` check and its
+    # tests validate against real schemas.
+    "jsonschema>=4.26.0",
+    "types-jsonschema==4.26.0.20261006",
     # Hygiene gates, pinned to the product's versions: dead code, dependency declarations,
     # docstring/signature agreement and docstring coverage (CONTRIBUTING.md#local-checks).
     "vulture==2.16",

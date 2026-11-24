@@ -4,6 +4,19 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [Unreleased]
+
+### Added
+
+- Python eval: the `code` grader kind (`techai-webutils` 0.20.15).
+  `grader_from_config(GraderConfig(kind="code", checks=(CheckSpec(...), ...)))` runs
+  deterministic, hermetic checks of an answer, each against its own `pass_score`:
+  `exact_match` (`expected["reference_answer"]`, case and whitespace folded), `regex`,
+  `contains` (the share of substrings found), `json_schema` (the new `grader-code` extra,
+  `jsonschema`, imported only when the check is built), `citation_precision` and
+  `citation_recall` (against `expected["expected_document_ids"]`) and `rubric` (a keyword and
+  length proxy). The grader scores the mean and passes only when every check passes. No
+  checks, an unknown check or a bad parameter is `INVALID_INPUT` when the grader is built.
 ## [0.0.92] - 2026-12-07
 
 ### Added
