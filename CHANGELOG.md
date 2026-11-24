@@ -64,6 +64,16 @@ All notable changes to this project are recorded here. The format follows
   names it transient. The stall-guarded server-sent-event reader is now shared
   (`clients.llm.sse.sse_payloads`). A routed catalog endpoint with a direct-provider kind must
   declare `leaves_cloud_boundary: true`, or the catalog refuses it (`INVALID_INPUT`).
+- Python eval: the `composite` grader kind (`techai-webutils` 0.20.21).
+  `GraderConfig(kind="composite", children=(...), weights={...}, required=frozenset(...))`
+  grades an answer with every child concurrently. Each child is labelled by its `aspect`
+  (unique among its siblings). The score is the weighted mean (equal weights when `weights`
+  is empty; otherwise `weights` names every child, none negative, with a positive sum), and
+  the answer passes when every `required` child passes (every child when none is marked).
+  The rationale names each failing child; `GradeResult.components` (new, default `()`) keeps
+  every child's verdict. A child that raises becomes a failing component scored 0
+  (`grader error: <code>`) and is logged, so it never aborts its siblings. Composites nest at
+  most `MAX_COMPOSITE_DEPTH` (3) deep; a malformed or deeper composite is `INVALID_INPUT`.
 ## [0.0.92] - 2026-12-07
 
 ### Added

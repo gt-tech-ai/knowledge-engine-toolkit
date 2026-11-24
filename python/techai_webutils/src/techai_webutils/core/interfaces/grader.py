@@ -2,8 +2,7 @@
 
 Graders are the unit an ``Evaluator`` aggregates; ``EvalOutput`` is what they grade. The
 backends are ``clients/grader`` kinds (``stub``, ``parse``, ``ranking``, ``code``,
-``llm_judge``),
-selected by ``grader_from_config``.
+``llm_judge``, ``composite``), selected by ``grader_from_config``.
 """
 
 from __future__ import annotations
@@ -43,6 +42,9 @@ class GradeResult:
     """Whether the output met this grader's bar."""
     rationale: str
     """Why the grader scored it so (human-readable)."""
+    components: tuple[GradeResult, ...] = ()
+    """The child verdicts a ``composite`` grader combined, in config order; empty for
+    every other kind."""
 
 
 class Grader(ABC):

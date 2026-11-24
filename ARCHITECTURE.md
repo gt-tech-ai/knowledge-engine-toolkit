@@ -1700,7 +1700,9 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   checks of the answer: `exact_match`, `regex`, `contains`, `json_schema` (the `grader-code`
   extra), `citation_precision`, `citation_recall` and the `rubric` proxy; `llm_judge`, an
   injected judge `LLMProvider` scoring by a `JudgePrompt` rubric, built at an eval
-  composition root and never on the request path), `services/evaluator.py`
+  composition root and never on the request path; `composite`, the weighted mean of child
+  graders labelled by aspect, passing when its required children pass, each child's verdict
+  kept in `GradeResult.components`), `services/evaluator.py`
   (`ThresholdEvaluator`) and `services/eval_runner.py` (`run_eval`, a dataset to an `EvalReport`
   with per-case results and baseline regressions; `report_eval_telemetry`, the one place a
   report becomes the `eval_score` histogram `{model, prompt_version, grader, mode}` and,
