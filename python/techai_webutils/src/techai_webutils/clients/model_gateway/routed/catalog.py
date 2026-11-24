@@ -15,7 +15,7 @@ from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, cast
 
 from techai_webutils.core.errors import AppError, ErrorCode
-from techai_webutils.core.types.llm import LlmConfig, LlmKind
+from techai_webutils.core.types.llm import DIRECT_PROVIDER_KINDS, LlmConfig, LlmKind
 from techai_webutils.core.types.routing import Capabilities, CatalogEndpointRef, Route
 
 if TYPE_CHECKING:
@@ -111,6 +111,38 @@ def _llm_config(raw: object, key: str) -> LlmConfig:
     return cast("Callable[..., LlmConfig]", LlmConfig)(**values)
 
 
+def _endpoint_config(endpoint: Mapping[str, object], key: str) -> LlmConfig:
+    """Return an endpoint's ``LlmConfig``, refusing a direct provider kept in-cloud.
+
+    A direct-provider kind calls a public API outside the cloud account, so its endpoint
+    must say so (``leaves_cloud_boundary: true``); the data-policy filter trusts that
+    flag to keep in-cloud tenants off it.
+
+    Args:
+        endpoint: The endpoint's spec.
+        key: The endpoint's key, for the error.
+
+    Returns:
+        The endpoint's provider config.
+
+    Raises:
+        invalid: Catalog endpoint ``key`` has no llm config; catalog endpoint ``key``
+            uses a direct provider but does not declare leaves_cloud_boundary.
+
+    """
+    if "llm" not in endpoint:
+        msg = f"catalog endpoint {key} has no llm config"
+        raise invalid(msg)
+    config = _llm_config(endpoint["llm"], key)
+    if config.kind in DIRECT_PROVIDER_KINDS and not endpoint.get("leaves_cloud_boundary"):
+        msg = (
+            f"catalog endpoint {key} uses direct provider {config.kind} but does not "
+            "declare leaves_cloud_boundary: true"
+        )
+        raise invalid(msg)
+    return config
+
+
 @dataclass(frozen=True, slots=True)
 class ModelCatalog:
     """The validated catalog: endpoint refs in catalog order.
@@ -189,8 +221,9 @@ def _parse_model(
     Raises:
         invalid: Catalog model ``model_id`` is malformed: ``exc``; catalog model
             ``model_id`` is distilled but names no evaluation record; catalog endpoint
-            ``key`` is listed twice; catalog endpoint ``key`` has no llm config; catalog
-            model ``model_id`` has no endpoints.
+            ``key`` is listed twice; catalog model ``model_id`` has no endpoints. A callee
+            raises it for an endpoint with no llm config or a direct provider that does
+            not declare leaves_cloud_boundary.
 
     """
     try:
@@ -214,10 +247,7 @@ def _parse_model(
         if key in configs:
             msg = f"catalog endpoint {key} is listed twice"
             raise invalid(msg)
-        if "llm" not in endpoint:
-            msg = f"catalog endpoint {key} has no llm config"
-            raise invalid(msg)
-        configs[key] = _llm_config(endpoint["llm"], key)
+        configs[key] = _endpoint_config(endpoint, key)
         refs.append(
             CatalogEndpointRef(
                 model_id=model_id,

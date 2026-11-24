@@ -1222,6 +1222,15 @@ Python only; the defaults (`qdrant` store, `noop` sink, `stub` metrics querier) 
   an optional bearer `api_key` (never in a repr). A stream that sends nothing for
   `stall_timeout_seconds` (60) fails with `TIMEOUT`. HTTP failures map through
   `foundation.resilience.http_boundary.httpx_error_to_app_error` (429/5xx transient).
+- **Direct-provider LLM Kinds.** `LlmKind.anthropic`, `openai`, `google` and `openrouter`
+  (`DIRECT_PROVIDER_KINDS`) call a model provider's public API with `LlmConfig.api_key`
+  (required). The three OpenAI-wire kinds are the `openai_compatible` provider at the
+  provider's fixed endpoint (`clients.llm.hosted.HOSTED`); `anthropic` speaks the Messages API
+  over httpx (the SDK was rejected: its `docstring-parser` dependency clobbers pydoclint's
+  fork). All report the requested model id, the one the price table knows, and share the
+  stall-guarded SSE reader (`clients.llm.sse`). A routed catalog refuses a direct-provider
+  endpoint that does not declare `leaves_cloud_boundary: true`, the flag the data-policy
+  filter reads.
 - **Query and document embeddings.** `EmbeddingProvider.embed` / `embed_batch` take
   `input_type` (`query` or `document`, the default). Query-time callers (the vector engine, the
   semantic cache, the route classifier) pass `query`. `EmbeddingConfig.query_prefix` /

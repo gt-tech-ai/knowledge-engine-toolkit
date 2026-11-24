@@ -52,6 +52,18 @@ All notable changes to this project are recorded here. The format follows
   by the SHA-256 of its messages (12 hex digits); `render(**vars)` fills `$name` / `${name}`
   (`$$` is a literal dollar, any other `$` is left as written) and refuses a missing
   variable with `INVALID_INPUT`.
+- Python LLM: the direct-provider kinds `anthropic`, `openai`, `google` and `openrouter`
+  (`techai-webutils` 0.20.20). Each calls the provider's public API with `LlmConfig.api_key`
+  (required; `INVALID_INPUT` when empty; never in a repr) and reports the requested model id,
+  not the dated snapshot the API echoes, so a price table matches it. `openai`, `google`
+  (Gemini's OpenAI-compatible endpoint) and `openrouter` are the `openai_compatible` provider
+  at the provider's endpoint (`clients.llm.hosted.HOSTED`; `ChatWire` names the chat path and
+  the model to report). `anthropic` speaks the Messages API over httpx; the official SDK was
+  not adopted because its `docstring-parser` dependency overwrites the module pydoclint's
+  `docstring_parser_fork` installs. A mid-stream `error` event is `UNAVAILABLE` when Anthropic
+  names it transient. The stall-guarded server-sent-event reader is now shared
+  (`clients.llm.sse.sse_payloads`). A routed catalog endpoint with a direct-provider kind must
+  declare `leaves_cloud_boundary: true`, or the catalog refuses it (`INVALID_INPUT`).
 ## [0.0.92] - 2026-12-07
 
 ### Added
