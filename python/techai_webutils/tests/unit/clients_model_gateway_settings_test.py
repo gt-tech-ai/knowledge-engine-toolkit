@@ -20,11 +20,19 @@ from techai_webutils.clients.model_gateway.routed.catalog import ModelCatalog
 from techai_webutils.clients.model_gateway.routed.settings import (
     CatalogModelSetting,
     EndpointLlmSetting,
+    EscalationSettings,
+    PlanCacheSettings,
     RoutedStagesSetting,
     RouteSetting,
 )
 from techai_webutils.core.types.routing import Route
 from tests.json_path import dig
+
+_DEFAULT_CHECK_TIMEOUT_MS = 1500
+"""The documented default post-check timeout."""
+
+_DEFAULT_PLAN_TTL_S = 900
+"""The documented default sticky-plan TTL."""
 
 
 def _catalog(raw: dict[str, object]) -> dict[str, CatalogModelSetting]:
@@ -129,7 +137,19 @@ def test_a_defective_catalog_model_fails_naming_its_path(
 
 @pytest.mark.parametrize(
     "raw",
-    [{"max_attempts": 0}, {"breaker_recovery_s": 0}, {"planer": {"kind": "local"}}],
+    [
+        {"max_attempts": 0},
+        {"breaker_recovery_s": 0},
+        {"planer": {"kind": "local"}},
+        {"escalation": {"confidence_threshold": 1.5}},
+        {"escalation": {"confidence_threshold": -0.1}},
+        {"escalation": {"max_escalations": -1}},
+        {"escalation": {"check": "judge"}},
+        {"escalation": {"stream_policy": "hold"}},
+        {"escalation": {"check_timeout_ms": 0}},
+        {"plan_cache": {"ttl_s": 0}},
+        {"plan_cache": {"kind": "redis", "ttls": 60}},
+    ],
 )
 def test_defective_stages_fail_validation(raw: dict[str, object]) -> None:
     """Test that a misspelled stage or an out-of-range bound fails the stages' validation.
@@ -141,6 +161,9 @@ def test_defective_stages_fail_validation(raw: dict[str, object]) -> None:
     **What it tests:**
       - zero attempts, a zero breaker recovery and an unknown key each raise
         ``ValidationError``
+      - so does an escalation threshold outside ``[0, 1]``, a negative escalation bound,
+        an unknown check or stream policy, a zero check timeout, a zero plan-cache TTL
+        and an unknown plan-cache key
 
     Args:
         raw: The settings.
@@ -208,3 +231,36 @@ def test_llm_defaults_fill_only_what_an_endpoint_leaves_unset() -> None:
     ]
     assert model.served_models() == ("m-a", "m-b")
     assert dig(filled, "capabilities", "json") is True
+
+
+def test_escalation_and_plan_cache_default_to_todays_behaviour() -> None:
+    """Test that the escalation and plan-cache settings default to off.
+
+    **Why this test is important:**
+      - The defaults are the rollback switches: a config that never names either block
+        must route exactly as before (no escalation, no check, no sticky plan).
+
+    **What it tests:**
+      - ``EscalationSettings()`` is disabled, threshold 0.72, one escalation, no check,
+        a 1500 ms check timeout and the passthrough stream policy
+      - ``PlanCacheSettings()`` is the ``noop`` kind with a 900 s TTL
+      - ``RoutedStagesSetting.routed_config`` carries both blocks into ``RoutedConfig``
+        as plain mappings
+
+    """
+    escalation = EscalationSettings()
+    plan_cache = PlanCacheSettings()
+
+    assert not escalation.enabled
+    assert escalation.confidence_threshold == pytest.approx(0.72)
+    assert escalation.max_escalations == 1
+    assert escalation.check == "none"
+    assert escalation.check_timeout_ms == _DEFAULT_CHECK_TIMEOUT_MS
+    assert escalation.stream_policy == "passthrough"
+    assert plan_cache.kind == "noop"
+    assert plan_cache.ttl_s == _DEFAULT_PLAN_TTL_S
+    config = RoutedStagesSetting(
+        plan_cache=PlanCacheSettings(kind="redis", ttl_s=60)
+    ).routed_config({}, {})
+    assert dig(config.plan_cache, "kind") == "redis"
+    assert dig(config.escalation, "enabled") is False

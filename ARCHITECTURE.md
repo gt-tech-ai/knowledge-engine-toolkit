@@ -1791,6 +1791,35 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   whose `routed_config` assembles a `RoutedConfig`), so a consumer's settings load refuses a bad
   entry naming its path. `clients/embedding/memo.MemoizedEmbedding`
   embeds a text once per request, so the classifier and the semantic cache share one call.
+- **Routing — adaptive execution.** A `Plan` carries directives as well as endpoints
+  (`reasoning_level`, `context_strategy`, `tools`, `max_cost_usd`, `max_latency_ms`,
+  `escalate`, `teacher_pending`); the `overlord` planner copies them from the remote
+  `RoutingPlan`, the `local` planner leaves the neutral defaults. The gateway applies them per
+  call (`routed/directives.py`): the context strategy trims the history (`full`, `trimmed`:
+  the system messages plus the last `TRIMMED_HISTORY`, `minimal`: plus the last user message
+  only), the reasoning level reaches only an endpoint whose `Capabilities.reasoning` is set
+  (`LLMConfig.reasoning_level`), and the plan's caps drop endpoints `over_cap` on top of the
+  policy's (they only tighten). The tools directive is carried but not applied: the LLM tier
+  has no tool calling yet. `ChainExecutor`'s call now receives the endpoint it serves.
+  `routed.escalation` (`EscalationSettings`, off by default) runs through
+  `routed/adaptive.AdaptiveExecution`: a flagged or unsure plan (below
+  `confidence_threshold`) starts at the next-stronger planned endpoint by quality prior
+  (`routed/escalation.py`; a stronger model only a cap removed records
+  `escalation_blocked_by_cap`), and with `check: overlord` the draft goes to the injected
+  `RouteChecker` (`core/interfaces/routing.py`; the gRPC backend is the product's) under
+  `check_timeout_ms` before it is sent: a rejection re-runs once one step up while
+  `max_escalations` allows, a timeout or error sends the draft (`skipped`), the draft is never
+  logged, and a stream is checked only under `stream_policy: buffered`. `routed.plan_cache`
+  (`PlanCacheSettings`: `noop` by default, or `redis` over the injected KE `Cache`) wraps the
+  live planner in `routed/sticky.StickyRoutePlanner`: a call with a `conversation_id` is keyed
+  `PlanCacheKey(org, workspace, conversation, class, requirements hash, policy version)`, a
+  hit re-maps the stored endpoint keys onto this call's filtered candidates and skips the
+  planner (reason `sticky`), and a provisional plan (`teacher_pending`, fail-open, degraded
+  class) is served but not stored. The `redis` kind folds a per-org generation into every key,
+  so `invalidate(org)` drops the org's plans and the Overlord's `ConversationHintKey` hints at
+  once; a failed or breaker-open endpoint invalidates its org. Errors are misses. Metrics:
+  `routed_escalations_total{stage,reason}`, `routed_check_total{verdict}`,
+  `routed_plan_cache_total{result}`.
 
 ## Testing
 

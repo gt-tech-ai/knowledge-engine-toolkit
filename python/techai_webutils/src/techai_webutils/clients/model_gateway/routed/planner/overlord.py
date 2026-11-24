@@ -211,6 +211,7 @@ class OverlordPlanner:
             candidates=route_input.candidates,
             requirements=route_input.requirements,
             policy=route_input.policy,
+            conversation_id=ctx.conversation_id,
             team_id=ctx.team_id,
             user_id=ctx.user_id,
         )
@@ -234,7 +235,16 @@ class OverlordPlanner:
             confidence=remote.confidence,
             ordered=ordered,
             decider="overlord",
-            reason="escalated" if remote.escalate else "planned",
+            reason="planned",
+            reasoning_level=remote.reasoning_level,
+            context_strategy=remote.context_strategy,
+            tools=remote.tools or None,
+            max_cost_usd=remote.max_cost_usd,
+            max_latency_ms=remote.max_latency_ms,
+            escalate=remote.escalate,
+            escalation_reason=remote.escalation_reason,
+            requirements=remote.requirements,
+            teacher_pending=remote.teacher_pending,
         )
 
     async def _failed_open(

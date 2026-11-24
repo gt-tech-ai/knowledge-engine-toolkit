@@ -10,12 +10,23 @@
    provider is built once through the injected ``provider_factory`` and reused; closing
    the gateway drains the shadow and closes them.
 
+The plan's directives are applied per call (``directives.py``): its context strategy trims
+the history, its reasoning level reaches a reasoning endpoint, and its caps only tighten
+the policy's. With ``escalation.enabled`` an unsure or flagged plan starts one step up
+(``escalation.py``; ``routed_escalations_total{stage,reason}``), and with a ``check`` the
+draft goes to the injected ``RouteChecker`` (``check/``) before it is sent: a rejection
+re-runs once one step up; a stream is checked only under ``stream_policy: buffered``.
+With a plan cache other than ``noop`` the live planner is wrapped in
+``StickyRoutePlanner`` (``sticky.py``), and a call that saw a failed or breaker-open
+endpoint invalidates its org's plans (``routed_plan_cache_total{result=invalidated}``).
+
 Request context comes from the injected ``context_provider``; the prompt size is estimated
-as characters / 4. Every served call finalizes a ``RouteDecision`` (a stream, once fully
-consumed): attempts, served endpoint, tokens, estimated and actual cost (from the injected
-price table). The decision is readable through ``current_route_decision()``, stamped on a
-``route.decision`` span and handed to the injected ``RouteDecisionSink``; a sink failure
-is counted (``route_decision_sink_failures_total``), never raised.
+as characters / 4 (``calls.py``). Every served call finalizes a ``RouteDecision`` (a
+stream, once fully consumed): attempts, served endpoint, tokens, estimated and actual cost
+(from the injected price table). The decision is readable through
+``current_route_decision()``, stamped on a ``route.decision`` span and handed to the
+injected ``RouteDecisionSink``; a sink failure is counted
+(``route_decision_sink_failures_total``), never raised.
 """
 
 from __future__ import annotations
@@ -25,6 +36,19 @@ from typing import TYPE_CHECKING, Self, cast, final, override
 
 from opentelemetry import trace
 
+from techai_webutils.clients.model_gateway.routed.adaptive import (
+    ESCALATED,
+    AdaptiveExecution,
+    adaptive_settings,
+)
+from techai_webutils.clients.model_gateway.routed.calls import (
+    plan_decision,
+    query_of,
+    recorded,
+    replay,
+    requirements_of,
+    shadow_decision,
+)
 from techai_webutils.clients.model_gateway.routed.catalog import (
     ModelCatalog,
     parse_routes,
@@ -32,8 +56,23 @@ from techai_webutils.clients.model_gateway.routed.catalog import (
 from techai_webutils.clients.model_gateway.routed.classifier import (
     route_classifier_from_config,
 )
+from techai_webutils.clients.model_gateway.routed.dependencies import (
+    RoutedGatewayConfigDependencies,
+    RoutedGatewayDependencies,
+)
+from techai_webutils.clients.model_gateway.routed.directives import (
+    endpoint_config,
+    trim_history,
+)
 from techai_webutils.clients.model_gateway.routed.executor import ChainExecutor
 from techai_webutils.clients.model_gateway.routed.filter import filter_candidates
+from techai_webutils.clients.model_gateway.routed.plan_cache import (
+    PlanCacheKind,
+    plan_cache_from_config,
+)
+from techai_webutils.clients.model_gateway.routed.plan_cache.builder import (
+    PLAN_CACHE_METRIC,
+)
 from techai_webutils.clients.model_gateway.routed.planner import route_planner_from_config
 from techai_webutils.clients.model_gateway.routed.planner.builder import (
     RoutePlannerDependencies,
@@ -49,23 +88,25 @@ from techai_webutils.clients.model_gateway.routed.shadow import ShadowRouter
 from techai_webutils.clients.model_gateway.routed.sink import (
     route_decision_sink_from_config,
 )
+from techai_webutils.clients.model_gateway.routed.sticky import (
+    STICKY,
+    StickyRoutePlanner,
+)
 from techai_webutils.core.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.model_gateway import (
     ModelGateway,
     RouteDecision,
     set_route_decision,
 )
-from techai_webutils.core.types.routing import PlanInput, RouteRequirements
+from techai_webutils.core.types.routing import Plan, PlanInput, RouteRequirements
 from techai_webutils.foundation.logger import get_logger
 from techai_webutils.foundation.tokens.cost import estimate_cost
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+    from collections.abc import AsyncIterator, Mapping
     from decimal import Decimal
 
     from techai_webutils.clients.model_gateway.routed.config import RoutedConfig
-    from techai_webutils.core.interfaces.embedding import EmbeddingProvider
-    from techai_webutils.core.interfaces.fact_publisher import FactPublisher
     from techai_webutils.core.interfaces.llm import (
         LLMConfig,
         LLMMessage,
@@ -73,220 +114,36 @@ if TYPE_CHECKING:
         LLMResponse,
         StreamUsage,
     )
-    from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
+    from techai_webutils.core.interfaces.metrics import MetricCounter
     from techai_webutils.core.interfaces.model_gateway import (
         RouteAttempt,
         RouteContext,
-        RouteContextProvider,
     )
     from techai_webutils.core.interfaces.routing import (
         RouteClassifier,
-        RouteDecisionSink,
+        RoutePlanCache,
         RoutePlanner,
-        RoutingPolicyStore,
     )
-    from techai_webutils.core.interfaces.token_ledger import TokenLedger
-    from techai_webutils.core.types.llm import LlmConfig
-    from techai_webutils.core.types.routing import CatalogEndpointRef, Plan, Route
-    from techai_webutils.foundation.tokens.cost import PriceTable
+    from techai_webutils.core.types.routing import CatalogEndpointRef
 
 logger = get_logger(__name__)
-
-_CHARS_PER_TOKEN = 4
-"""The prompt-size estimate's characters per token (a documented approximation)."""
 
 _TRACER = trace.get_tracer(__name__)
 """Emits the ``route.decision`` span."""
 
 
-def _requirements(
-    messages: list[LLMMessage], config: LLMConfig | None, *, streaming: bool
-) -> RouteRequirements:
-    """Estimate what a call needs from its messages and per-call config.
+@dataclass(frozen=True, slots=True)
+class _Routed:
+    """A routed call before it runs: where it goes, why, and under which plan."""
 
-    Args:
-        messages: The conversation.
-        config: Per-call settings; ``None`` uses the defaults.
-        streaming: Whether the call streams.
-
-    Returns:
-        The requirements of the call.
-
-    """
-    chars = sum(len(message.content) for message in messages)
-    return RouteRequirements(
-        prompt_tokens=chars // _CHARS_PER_TOKEN,
-        max_tokens=config.max_tokens if config is not None else 0,
-        streaming=streaming,
-    )
-
-
-def _query(messages: list[LLMMessage]) -> str:
-    """Return the last user message (what a classifier reads).
-
-    Args:
-        messages: The conversation.
-
-    Returns:
-        The last user message (what a classifier reads).
-
-    """
-    return next((m.content for m in reversed(messages) if m.role == "user"), "")
-
-
-def _plan_decision(
-    plan: Plan, rejections: Mapping[str, str], mode: str
-) -> RouteDecision | None:
-    """Return the (unserved) decision ``plan`` describes; ``None`` for an empty plan.
-
-    Args:
-        plan: The planner's plan.
-        rejections: Why each filtered-out endpoint was dropped.
-        mode: The routing mode recorded on the decision.
-
-    Returns:
-        The (unserved) decision ``plan`` describes; ``None`` for an empty plan.
-
-    """
-    if not plan.ordered:
-        return None
-    first = plan.ordered[0]
-    return RouteDecision(
-        route=plan.route,
-        confidence=plan.confidence,
-        model_id=first.model_id,
-        endpoint=first.endpoint,
-        candidates=tuple(ref.key for ref in plan.ordered),
-        rejections={**rejections, **plan.rejections},
-        reason=plan.reason,
-        mode=mode,
-        decider=plan.decider,
-    )
-
-
-def _shadow_decision(plan: Plan, rejections: Mapping[str, str]) -> RouteDecision | None:
-    """Return ``plan``'s decision flagged ``shadow``.
-
-    It is never served; ``None`` for an empty plan.
-
-    Args:
-        plan: The shadow planner's plan.
-        rejections: Why each filtered-out endpoint was dropped.
-
-    Returns:
-        ``plan``'s decision flagged ``shadow``.
-
-    """
-    decision = _plan_decision(plan, rejections, mode="user")
-    return None if decision is None else replace(decision, shadow=True)
-
-
-async def _recorded(
-    items: AsyncIterator[str | StreamUsage],
-    finish: Callable[[tuple[int, int]], None],
-    *,
-    text_only: bool,
-) -> AsyncIterator[str | StreamUsage]:
-    """Re-yield ``items`` and call ``finish(usage)`` once exhausted.
-
-    Only text is re-yielded when ``text_only``.
-
-    Args:
-        items: The served stream.
-        finish: Called with the input and output token counts once the stream ends.
-        text_only: Whether to drop the ``StreamUsage`` item.
-
-    Yields:
-        Each item, text only when ``text_only``.
-
-    """
-    usage = (0, 0)
-    async for item in items:
-        if not isinstance(item, str):
-            usage = (int(item.input_tokens), int(item.output_tokens))
-            if text_only:
-                continue
-        yield item
-    finish(usage)
-
-
-@dataclass(frozen=True, kw_only=True)
-class RoutedGatewayDependencies:
-    """What ``RoutedGateway`` takes, grouped into one value."""
-
-    catalog: ModelCatalog
-    """The ``catalog`` value of ``RoutedGateway``."""
-
-    routes: Mapping[str, Route]
-    """The ``routes`` value of ``RoutedGateway``."""
-
-    default_route: str
-    """The ``default_route`` value of ``RoutedGateway``."""
-
-    policy_store: RoutingPolicyStore
-    """The ``policy_store`` value of ``RoutedGateway``."""
-
-    planner: RoutePlanner
-    """The ``planner`` value of ``RoutedGateway``."""
-
-    provider_factory: Callable[[LlmConfig], LLMProvider]
-    """The ``provider_factory`` value of ``RoutedGateway``."""
-
-    context_provider: RouteContextProvider
-    """The ``context_provider`` value of ``RoutedGateway``."""
-
-    executor: ChainExecutor | None = None
-    """The ``executor`` value of ``RoutedGateway``."""
-
-    sink: RouteDecisionSink | None = None
-    """The ``sink`` value of ``RoutedGateway``."""
-
-    prices: PriceTable | None = None
-    """The ``prices`` value of ``RoutedGateway``."""
-
-    shadow_planner: RoutePlanner | None = None
-    """The ``shadow_planner`` value of ``RoutedGateway``."""
-
-    classifiers: Sequence[RouteClassifier] = ()
-    """The ``classifiers`` value of ``RoutedGateway``."""
-
-    metrics: MetricsProvider | None = None
-    """The ``metrics`` value of ``RoutedGateway``."""
-
-
-@dataclass(frozen=True, kw_only=True)
-class RoutedGatewayConfigDependencies:
-    """What ``RoutedGateway`` takes, grouped into one value."""
-
-    provider_factory: Callable[[LlmConfig], LLMProvider]
-    """The ``provider_factory`` value of ``RoutedGateway``."""
-
-    context_provider: RouteContextProvider
-    """The ``context_provider`` value of ``RoutedGateway``."""
-
-    priced_ids: frozenset[str] | None
-    """The ``priced_ids`` value of ``RoutedGateway``."""
-
-    embedding: EmbeddingProvider | None = None
-    """The ``embedding`` value of ``RoutedGateway``."""
-
-    ledger: TokenLedger | None = None
-    """The ``ledger`` value of ``RoutedGateway``."""
-
-    prices: PriceTable | None = None
-    """The ``prices`` value of ``RoutedGateway``."""
-
-    facts: FactPublisher | None = None
-    """The ``facts`` value of ``RoutedGateway``."""
-
-    metrics: MetricsProvider | None = None
-    """The ``metrics`` value of ``RoutedGateway``."""
-
-    planner_deps: Mapping[str, object] | None = None
-    """The ``planner_deps`` value of ``RoutedGateway``."""
-
-    policy_store: RoutingPolicyStore | None = None
-    """The ``policy_store`` value of ``RoutedGateway``."""
+    ordered: tuple[CatalogEndpointRef, ...]
+    """The endpoints to try, in order (escalated when the decision says so)."""
+    decision: RouteDecision
+    """The pending decision."""
+    plan: Plan
+    """The plan whose directives apply (a neutral one for a direct choice)."""
+    requirements: RouteRequirements
+    """What the call needs."""
 
 
 @final
@@ -321,8 +178,14 @@ class RoutedGateway(ModelGateway):
         self._shadow: ShadowRouter | None = None
         if options.shadow_planner is not None:
             self._shadow = ShadowRouter(
-                options.shadow_planner, _shadow_decision, self._publish
+                options.shadow_planner, shadow_decision, self._publish
             )
+        self._adaptive = AdaptiveExecution(
+            options.escalation,
+            checker=options.checker,
+            plan_cache=options.plan_cache,
+            metrics=options.metrics,
+        )
 
     @classmethod
     def from_config(
@@ -343,10 +206,15 @@ class RoutedGateway(ModelGateway):
             The gateway.
 
         Raises:
-            AppError: ``INVALID_INPUT`` for a defective catalog, route or policy, or a
-                stage missing a collaborator it needs.
+            AppError: ``INVALID_INPUT`` for a defective catalog, route, policy,
+                escalation or plan-cache block, or a stage missing a collaborator it needs
+                (an ``overlord`` check without a checker included).
 
         """
+        escalation, cache_settings = adaptive_settings(config)
+        if escalation.check != "none" and options.checker is None:
+            msg = f"escalation check {escalation.check!r} requires a checker"
+            raise AppError(ErrorCode.INVALID_INPUT, msg)
         catalog = ModelCatalog.from_mapping(config.catalog, priced_ids=options.priced_ids)
         routes = parse_routes(config.routes, catalog)
         if config.default_route and config.default_route not in routes:
@@ -389,6 +257,21 @@ class RoutedGateway(ModelGateway):
             )
 
         planner = planner_for({})
+        plan_cache: RoutePlanCache | None = None
+        if cache_settings.kind != PlanCacheKind.NOOP:
+            plan_cache = plan_cache_from_config(
+                cache_settings, cache=options.cache, metrics=options.metrics
+            )
+            counter = (
+                None
+                if options.metrics is None
+                else options.metrics.counter(
+                    PLAN_CACHE_METRIC, "Sticky-plan cache results.", ["result"]
+                )
+            )
+            planner = StickyRoutePlanner(
+                planner, classifier=classifiers[0], cache=plan_cache, counter=counter
+            )
         shadow = (
             planner_for(cast("Mapping[str, Mapping[str, object]]", config.shadow))
             if config.shadow is not None
@@ -415,6 +298,9 @@ class RoutedGateway(ModelGateway):
                 shadow_planner=shadow,
                 classifiers=classifiers,
                 metrics=options.metrics,
+                escalation=escalation,
+                checker=options.checker,
+                plan_cache=plan_cache,
             )
         )
 
@@ -464,10 +350,8 @@ class RoutedGateway(ModelGateway):
 
     async def _decide(
         self, ctx: RouteContext, query: str, req: RouteRequirements
-    ) -> tuple[tuple[CatalogEndpointRef, ...], RouteDecision]:
-        """Filter and plan ``ctx``'s request.
-
-        Returns the endpoints to try and the decision.
+    ) -> _Routed:
+        """Filter and plan ``ctx``'s request, then apply the plan's caps and escalation.
 
         Args:
             ctx: The call's route context.
@@ -475,10 +359,11 @@ class RoutedGateway(ModelGateway):
             req: What the call needs.
 
         Returns:
-            The ordered endpoints and the routing decision.
+            The endpoints to try, the pending decision and the plan whose directives
+            apply.
 
         Raises:
-            AppError: Routing plan left no endpoint.
+            AppError: ``FORBIDDEN`` when the routing plan left no endpoint.
 
         """
         policy = self._policies.policy(ctx.tenant_id, ctx.workspace_id)
@@ -489,29 +374,33 @@ class RoutedGateway(ModelGateway):
         )
         if filtered.direct_model is not None:
             reason = "pinned" if filtered.decider == "admin_pin" else "user_choice"
-            plan_ordered, decision = filtered.kept, None
-            if plan_ordered:
-                first = plan_ordered[0]
-                decision = RouteDecision(
-                    confidence=1.0,
-                    model_id=first.model_id,
-                    endpoint=first.endpoint,
-                    candidates=tuple(ref.key for ref in plan_ordered),
-                    rejections=rejections,
-                    reason=reason,
-                    mode=policy.mode,
-                    decider=filtered.decider,
-                )
+            plan = Plan(route="", confidence=1.0, ordered=filtered.kept, reason=reason)
+            decision = plan_decision(plan, rejections, policy.mode)
+            if decision is not None:
+                decision = replace(decision, route="", decider=filtered.decider)
         else:
             if self._shadow is not None:
                 self._shadow.submit(ctx, route_input, rejections)
-            plan = await self._planner.plan(ctx, route_input)
-            plan_ordered = plan.ordered
-            decision = _plan_decision(plan, rejections, policy.mode)
+            plan = self._adaptive.escalated(
+                await self._planner.plan(ctx, route_input),
+                lambda key: self._cost(
+                    key.rsplit("@", 1)[0], req.prompt_tokens, req.max_tokens
+                ),
+                self._catalog.refs,
+            )
+            decision = plan_decision(plan, rejections, policy.mode)
         if decision is None:
             raise AppError(ErrorCode.FORBIDDEN, "routing plan left no endpoint")
-        estimate = self._cost(decision.model_id, req.prompt_tokens, req.max_tokens)
-        return plan_ordered, replace(decision, estimated_cost=estimate)
+        decision = replace(
+            decision,
+            escalated=plan.reason == ESCALATED,
+            escalation_reason=plan.escalation_reason,
+            sticky=plan.reason == STICKY,
+            estimated_cost=self._cost(
+                decision.model_id, req.prompt_tokens, req.max_tokens
+            ),
+        )
+        return _Routed(plan.ordered, decision, plan, req)
 
     def _publish(self, decision: RouteDecision, ctx: RouteContext) -> None:
         """Hand ``decision`` to the sink; count, never raise, a failure.
@@ -571,8 +460,8 @@ class RoutedGateway(ModelGateway):
 
     async def _plan_call(
         self, messages: list[LLMMessage], config: LLMConfig | None, *, streaming: bool
-    ) -> tuple[RouteContext, tuple[CatalogEndpointRef, ...], RouteDecision]:
-        """Return the request context, the endpoints to try and the pending decision.
+    ) -> tuple[RouteContext, _Routed]:
+        """Return the request context and the routed call.
 
         Args:
             messages: The conversation.
@@ -580,13 +469,12 @@ class RoutedGateway(ModelGateway):
             streaming: Whether the call streams.
 
         Returns:
-            The request context, the endpoints to try and the pending decision.
+            The request context and the routed call.
 
         """
         ctx = self._context()
-        req = _requirements(messages, config, streaming=streaming)
-        ordered, decision = await self._decide(ctx, _query(messages), req)
-        return ctx, ordered, decision
+        req = requirements_of(messages, config, streaming=streaming)
+        return ctx, await self._decide(ctx, query_of(messages), req)
 
     @override
     async def resolve(self, ctx: RouteContext) -> LLMProvider:
@@ -599,14 +487,14 @@ class RoutedGateway(ModelGateway):
             The provider the first endpoint of ``ctx``'s plan uses.
 
         """
-        ordered, _ = await self._decide(ctx, "", RouteRequirements())
-        return self._provider(ordered[0])
+        routed = await self._decide(ctx, "", RouteRequirements())
+        return self._provider(routed.ordered[0])
 
     @override
     async def complete(
         self, messages: list[LLMMessage], config: LLMConfig | None = None
     ) -> LLMResponse:
-        """Route, then complete down the planned chain.
+        """Route, complete down the planned chain, then check the draft when configured.
 
         Args:
             messages: The conversation so far, oldest first.
@@ -614,13 +502,35 @@ class RoutedGateway(ModelGateway):
                 provider's defaults.
 
         Returns:
-            The completion.
+            The completion (a re-run's, when the check rejected the first draft).
 
         """
-        ctx, ordered, decision = await self._plan_call(messages, config, streaming=False)
+        ctx, routed = await self._plan_call(messages, config, streaming=False)
+        sent = trim_history(messages, routed.plan.context_strategy)
+
+        async def call(provider: LLMProvider, ref: CatalogEndpointRef) -> LLMResponse:
+            level = routed.plan.reasoning_level
+            return await provider.complete(sent, endpoint_config(config, ref, level))
+
         response, attempts, served = await self._executor.complete(
-            ordered, self._provider, lambda provider: provider.complete(messages, config)
+            routed.ordered, self._provider, call
         )
+        decision, check = routed.decision, self._adaptive.check
+        if check is not None:
+            draft = response.content
+            verdict = await check.verdict(routed.plan, routed.requirements, draft)
+            decision = replace(decision, check_verdict=str(verdict))
+            chain = self._adaptive.rerun(routed.ordered, decision, served, verdict)
+            if chain:
+                try:
+                    response, more, served = await self._executor.complete(
+                        chain, self._provider, call
+                    )
+                    attempts = (*attempts, *more)
+                    decision = self._adaptive.rerun_decision(decision)
+                except AppError as exc:
+                    logger.warning("check re-run failed", error_code=str(exc.code))
+        await self._adaptive.after(ctx.tenant_id, attempts)
         usage = (response.input_tokens, response.output_tokens)
         self._finalize(ctx, decision, attempts, served, usage)
         return response
@@ -629,6 +539,9 @@ class RoutedGateway(ModelGateway):
         self, messages: list[LLMMessage], config: LLMConfig | None, *, text_only: bool
     ) -> AsyncIterator[str | StreamUsage]:
         """Route, open a stream down the chain, and finalize once it is consumed.
+
+        Under ``stream_policy: buffered`` with a check, the stream is read whole and its
+        text checked before any of it is returned; a rejection re-runs it one step up.
 
         Args:
             messages: The conversation.
@@ -639,13 +552,36 @@ class RoutedGateway(ModelGateway):
             The stream, finalized once consumed.
 
         """
-        ctx, ordered, decision = await self._plan_call(messages, config, streaming=True)
+        ctx, routed = await self._plan_call(messages, config, streaming=True)
+        sent = trim_history(messages, routed.plan.context_strategy)
+
+        async def open_stream(
+            provider: LLMProvider, ref: CatalogEndpointRef
+        ) -> AsyncIterator[str | StreamUsage]:
+            level = routed.plan.reasoning_level
+            return await provider.stream_with_usage(
+                sent, endpoint_config(config, ref, level)
+            )
+
         items, attempts, served = await self._executor.stream(
-            ordered,
-            self._provider,
-            lambda provider: provider.stream_with_usage(messages, config),
+            routed.ordered, self._provider, open_stream
         )
-        return _recorded(
+        decision, check = routed.decision, self._adaptive.check
+        if check is not None and self._adaptive.checks_streams:
+            held = [item async for item in items]
+            draft = "".join(item for item in held if isinstance(item, str))
+            verdict = await check.verdict(routed.plan, routed.requirements, draft)
+            decision = replace(decision, check_verdict=str(verdict))
+            items = replay(held)
+            chain = self._adaptive.rerun(routed.ordered, decision, served, verdict)
+            if chain:
+                items, more, served = await self._executor.stream(
+                    chain, self._provider, open_stream
+                )
+                attempts = (*attempts, *more)
+                decision = self._adaptive.rerun_decision(decision)
+        await self._adaptive.after(ctx.tenant_id, attempts)
+        return recorded(
             items,
             lambda usage: self._finalize(ctx, decision, attempts, served, usage),
             text_only=text_only,

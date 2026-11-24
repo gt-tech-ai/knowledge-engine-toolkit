@@ -116,7 +116,7 @@ class ChainExecutor:
         self,
         ordered: Sequence[CatalogEndpointRef],
         provider_for: Callable[[CatalogEndpointRef], LLMProvider],
-        call: Callable[[LLMProvider], Awaitable[T]],
+        call: Callable[[LLMProvider, CatalogEndpointRef], Awaitable[T]],
     ) -> tuple[T, tuple[RouteAttempt, ...], CatalogEndpointRef]:
         """Return the first endpoint's result the bound reaches.
 
@@ -126,7 +126,8 @@ class ChainExecutor:
         Args:
             ordered: The planned endpoints, in order.
             provider_for: Builds (or reuses) an endpoint's provider.
-            call: The call to make on a provider.
+            call: The call to make on a provider, given the endpoint it serves (so a
+                per-endpoint setting such as the reasoning level can follow the endpoint).
 
         Returns:
             The result, the attempts made and the endpoint that served it.
@@ -144,7 +145,7 @@ class ChainExecutor:
                 break
             try:
                 async with self._breaker(ref):
-                    result = await call(provider_for(ref))
+                    result = await call(provider_for(ref), ref)
             except CircuitOpenError:
                 self._record(attempts, RouteAttempt(ref.key, "breaker_open"))
                 continue
@@ -165,7 +166,7 @@ class ChainExecutor:
         self,
         ordered: Sequence[CatalogEndpointRef],
         provider_for: Callable[[CatalogEndpointRef], LLMProvider],
-        call: Callable[[LLMProvider], Awaitable[LLMResponse]],
+        call: Callable[[LLMProvider, CatalogEndpointRef], Awaitable[LLMResponse]],
     ) -> tuple[LLMResponse, tuple[RouteAttempt, ...], CatalogEndpointRef]:
         """Complete down the chain.
 
@@ -177,7 +178,7 @@ class ChainExecutor:
         Args:
             ordered: The planned endpoints, in order.
             provider_for: Builds (or reuses) an endpoint's provider.
-            call: The completion to make on a provider.
+            call: The completion to make on a provider, given the endpoint it serves.
 
         Returns:
             The response, the attempts made and the endpoint that served it.
@@ -189,14 +190,14 @@ class ChainExecutor:
         self,
         ordered: Sequence[CatalogEndpointRef],
         provider_for: Callable[[CatalogEndpointRef], LLMProvider],
-        open_stream: Callable[[LLMProvider], Awaitable[StreamItems]],
+        open_stream: Callable[[LLMProvider, CatalogEndpointRef], Awaitable[StreamItems]],
     ) -> tuple[StreamItems, tuple[RouteAttempt, ...], CatalogEndpointRef]:
         """Open a stream down the chain, failing over only until its first item arrives.
 
         Args:
             ordered: The planned endpoints, in order.
             provider_for: Builds (or reuses) an endpoint's provider.
-            open_stream: Opens the stream on a provider.
+            open_stream: Opens the stream on a provider, given the endpoint it serves.
 
         Returns:
             A stream down the chain, failing over only until its first item arrives.
@@ -206,17 +207,20 @@ class ChainExecutor:
 
         """
 
-        async def started(provider: LLMProvider) -> tuple[object, StreamItems]:
+        async def started(
+            provider: LLMProvider, ref: CatalogEndpointRef
+        ) -> tuple[object, StreamItems]:
             """Open ``provider``'s stream and read its first item.
 
             Args:
                 provider: The selected provider.
+                ref: The endpoint it serves.
 
             Returns:
                 The first item (or the end marker) and the rest of the stream.
 
             """
-            items = await open_stream(provider)
+            items = await open_stream(provider, ref)
             return await anext(items, _END), items
 
         (first, items), attempts, ref = await self._run(ordered, provider_for, started)

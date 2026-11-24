@@ -84,16 +84,18 @@ async def _trip(executor: ChainExecutor, ref: CatalogEndpointRef) -> None:
         )
 
 
-async def _call(provider: LLMProvider) -> LLMResponse:
+async def _call(provider: LLMProvider, ref: CatalogEndpointRef) -> LLMResponse:
     """Complete on ``provider`` with an empty prompt.
 
     Args:
         provider: The selected provider.
+        ref: The endpoint it serves (unused).
 
     Returns:
         The response.
 
     """
+    del ref
     return await provider.complete([])
 
 
@@ -275,16 +277,20 @@ async def test_stream_fails_over_before_first_token_only() -> None:
     """
     a, b = _ref("a"), _ref("b")
 
-    async def opener(provider: LLMProvider) -> AsyncIterator[str | StreamUsage]:
+    async def opener(
+        provider: LLMProvider, ref: CatalogEndpointRef
+    ) -> AsyncIterator[str | StreamUsage]:
         """Open the provider's stream.
 
         Args:
             provider: The selected provider.
+            ref: The endpoint it serves (unused).
 
         Returns:
             The stream.
 
         """
+        del ref
         return await provider.stream_with_usage([])
 
     dead, good = MagicMock(spec=LLMProvider), MagicMock(spec=LLMProvider)

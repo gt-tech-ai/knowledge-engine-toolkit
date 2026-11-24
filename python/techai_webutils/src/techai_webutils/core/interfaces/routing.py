@@ -1,7 +1,9 @@
-"""The routed gateway's stage contracts: classify, rank, plan, and the policy store.
+"""The routed gateway's stage contracts: classify, rank, plan, store, cache and check.
 
-Each stage is a small protocol with a ``Kind`` factory in the client tier, so a smarter
-stage (a semantic classifier, a cost-aware ranker, a remote planner) is a config change.
+The policy store holds tenant policy, the plan cache keeps a conversation's plan between
+turns, and the checker judges a draft before it is sent. Each stage is a small protocol
+with a ``Kind`` factory in the client tier, so a smarter stage (a semantic classifier, a
+cost-aware ranker, a remote planner) is a config change.
 """
 
 from __future__ import annotations
@@ -14,14 +16,17 @@ if TYPE_CHECKING:
     from techai_webutils.core.interfaces.model_gateway import RouteContext, RouteDecision
     from techai_webutils.core.types.routing import (
         CatalogEndpointRef,
+        CheckVerdict,
         Classification,
         Plan,
         PlanInput,
         PlanRequest,
         RankResult,
         Route,
+        RouteRequirements,
         RoutingPlan,
         RoutingPolicy,
+        StickyPlan,
     )
 
 
@@ -144,6 +149,90 @@ class RouteTransport(Protocol):
 
         Returns:
             The remote planner's plan.
+
+        """
+        ...
+
+
+class CacheKey(Protocol):
+    """A key in a ``RoutePlanCache``: its storage string and its invalidation scope.
+
+    ``PlanCacheKey`` (a conversation's plan) and ``ConversationHintKey`` (the Overlord's
+    class hint) both satisfy it, so one backend stores both.
+    """
+
+    @property
+    def scope(self) -> str:
+        """The scope an ``invalidate`` call drops the key with (its organization)."""
+        ...
+
+    def render(self) -> str:
+        """Return the key's storage string.
+
+        Returns:
+            The key's storage string.
+
+        """
+        ...
+
+
+class RoutePlanCache(Protocol):
+    """Keeps a conversation's plan so its next turns skip planning.
+
+    A backend failure is a miss, never an error: stickiness is an optimisation.
+    """
+
+    async def get(self, key: CacheKey) -> StickyPlan | None:
+        """Return the plan stored under ``key``; ``None`` when there is none.
+
+        Args:
+            key: Where the plan is stored.
+
+        Returns:
+            The stored plan, or ``None`` (absent, expired, invalidated or unreadable).
+
+        """
+        ...
+
+    async def put(self, key: CacheKey, plan: StickyPlan) -> None:
+        """Store ``plan`` under ``key`` for the configured TTL.
+
+        Args:
+            key: Where the plan is stored.
+            plan: The plan.
+
+        """
+        ...
+
+    async def invalidate(self, scope: str) -> None:
+        """Drop every plan stored under ``scope`` (an organization).
+
+        Args:
+            scope: The organization whose plans go.
+
+        """
+        ...
+
+
+class RouteChecker(Protocol):
+    """Judges a draft answer before it is sent (the routed gateway's post-check).
+
+    The gateway bounds the call with a timeout and sends the draft unchecked when it
+    times out or raises, so a checker never stops an answer.
+    """
+
+    async def check(
+        self, plan: Plan, requirements: RouteRequirements, draft: str
+    ) -> CheckVerdict:
+        """Return whether ``draft`` is good enough to send.
+
+        Args:
+            plan: The plan the draft was served under.
+            requirements: What the call needed.
+            draft: The answer the served endpoint produced (never logged).
+
+        Returns:
+            The verdict; a rejection re-runs the call one step up when the bound allows.
 
         """
         ...

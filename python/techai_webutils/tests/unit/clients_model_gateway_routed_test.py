@@ -21,7 +21,9 @@ from techai_webutils.clients.model_gateway.routed.catalog import (
     ModelCatalog,
     parse_routes,
 )
-from techai_webutils.clients.model_gateway.routed.gateway import RoutedGatewayDependencies
+from techai_webutils.clients.model_gateway.routed.dependencies import (
+    RoutedGatewayDependencies,
+)
 from techai_webutils.clients.model_gateway.routed.policy_store import (
     routing_policy_store_from_config,
 )

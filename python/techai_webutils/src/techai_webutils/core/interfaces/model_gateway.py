@@ -51,6 +51,9 @@ class RouteContext:
     only."""
     user_id: str = ""
     """The end user making the call (empty for a system call); attribution only."""
+    conversation_id: str = ""
+    """The conversation the call belongs to; empty makes the call ineligible for a
+    sticky plan."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +109,14 @@ class RouteDecision:
     """Input plus output tokens the call used."""
     outcome: str = ""
     """How the answer was judged afterwards (filled by later feedback)."""
+    escalation_reason: str = ""
+    """Why the call escalated (``low_confidence``, ``planner``, ``check_rejected``) or
+    why it could not (``escalation_blocked_by_cap``); empty when it did not try."""
+    check_verdict: str = ""
+    """The post-check's verdict: ``ok``, ``rejected``, or ``skipped`` (it timed out or
+    failed, so the draft was sent unchecked); empty when no check ran."""
+    sticky: bool = False
+    """Whether the plan came from the conversation's sticky-plan cache."""
 
 
 RouteContextProvider = Callable[[], RouteContext]

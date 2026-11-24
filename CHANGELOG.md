@@ -87,6 +87,20 @@ All notable changes to this project are recorded here. The format follows
   passes every attribute through unwrapped. A rate outside `[0, 1]` or a cap below 1 is
   `INVALID_INPUT`. Metrics: `eval_online_samples_total{outcome}`,
   `eval_online_fact_errors_total`, `eval_online_pass_rate`.
+- Python routing: adaptive execution, escalation and sticky plans (`techai-webutils`
+  0.20.23). A `Plan`'s directives are applied per call: the context strategy trims the
+  history, the reasoning level reaches an endpoint whose new `Capabilities.reasoning` is set
+  (new `LLMConfig.reasoning_level`), and the plan's cost and latency caps only tighten the
+  policy's. `routed.escalation` (`EscalationSettings`; off by default) starts a flagged or
+  unsure plan at the next-stronger endpoint, and with `check: overlord` runs the injected
+  `RouteChecker` on the draft (bounded, fail-open, never logged), re-running a rejected one
+  once one step up. `routed.plan_cache` (`PlanCacheSettings`: `noop` or `redis` over the KE
+  `Cache`) keeps a conversation on its plan, keyed by class, needs and policy version
+  (`RoutingPolicy.version`, new), and invalidated per org by generation. `RouteContext`
+  gains `conversation_id` (sent on the Overlord `PlanRequest`); `RouteDecision` gains
+  `escalation_reason`, `check_verdict` and `sticky`. Breaking: `ChainExecutor.complete` /
+  `stream` call `call(provider, ref)`, and `RoutedGatewayDependencies` /
+  `RoutedGatewayConfigDependencies` moved to `routed.dependencies`.
 ## [0.0.92] - 2026-12-07
 
 ### Added

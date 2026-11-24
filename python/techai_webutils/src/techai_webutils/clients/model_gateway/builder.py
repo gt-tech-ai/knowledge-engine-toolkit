@@ -16,7 +16,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, cast
 
 from techai_webutils.clients.model_gateway.passthrough import PassthroughGateway
-from techai_webutils.clients.model_gateway.routed.gateway import (
+from techai_webutils.clients.model_gateway.routed.dependencies import (
     RoutedGatewayConfigDependencies,
 )
 from techai_webutils.core.errors import AppError, AppValueError, ErrorCode

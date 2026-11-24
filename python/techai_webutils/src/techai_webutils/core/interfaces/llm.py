@@ -103,6 +103,11 @@ class LLMConfig:
     """Nucleus-sampling probability mass; 1.0 disables top-p truncation."""
     stop_sequences: list[str] = field(default_factory=list)
     """Sequences that, when generated, halt the completion early."""
+    reasoning_level: str = ""
+    """How hard a reasoning model should think (``low``, ``medium``, ``high``); empty
+    leaves the provider's default. The routed gateway sets it only for an endpoint whose
+    catalog capabilities declare ``reasoning``; a provider that cannot map it ignores
+    it."""
 
 
 class LLMProvider(ManagedResource, ABC):

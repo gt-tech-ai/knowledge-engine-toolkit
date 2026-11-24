@@ -8,14 +8,18 @@ identity, capabilities, priors and data-policy facts.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
+
+from techai_webutils.core.errors import AppError, ErrorCode
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from decimal import Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +36,9 @@ class Capabilities:
     """Whether the model accepts tool definitions."""
     json: bool = False
     """Whether the model has a JSON output mode."""
+    reasoning: bool = False
+    """Whether the model takes a reasoning level (``LLMConfig.reasoning_level``); a plan's
+    level is ignored on a model without it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +125,9 @@ class RoutingPolicy:
     """A hard cap on a candidate's latency prior, in milliseconds."""
     degrade_on_budget: bool = False
     """Whether a near-budget tenant may drop below a route's quality floor."""
+    version: int = 0
+    """The policy's stored version; a change invalidates the plans cached under the
+    previous one."""
 
     def allowed(self, step: str) -> tuple[str, ...]:
         """Return the ids allowed for ``step``: its own list plus ``*``.
@@ -208,24 +218,6 @@ class PlanInput:
     """The tenant's policy (objective, hard caps, quality-floor rules)."""
 
 
-@dataclass(frozen=True, slots=True)
-class Plan:
-    """A planner's answer: the endpoints to try, in order, and why."""
-
-    route: str
-    """The chosen route's name."""
-    confidence: float
-    """The classifier's confidence in ``route``."""
-    ordered: tuple[CatalogEndpointRef, ...]
-    """The endpoints to try, best first."""
-    decider: str = "local"
-    """Who planned: ``local`` or ``overlord``."""
-    reason: str = ""
-    """Why (``planned``, ``classifier_degraded``, ``planner_fail_open``, …)."""
-    rejections: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
-    """Endpoint key → why the planner's ranker dropped it."""
-
-
 class ReasoningLevel(StrEnum):
     """How much reasoning a plan asks of the model."""
 
@@ -262,6 +254,43 @@ class PlanRequirements:
     """A long context window."""
     reasoning: bool = False
     """Extended reasoning."""
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    """A planner's answer: the endpoints to try, in order, and why."""
+
+    route: str
+    """The chosen route's name."""
+    confidence: float
+    """The classifier's confidence in ``route``."""
+    ordered: tuple[CatalogEndpointRef, ...]
+    """The endpoints to try, best first."""
+    decider: str = "local"
+    """Who planned: ``local`` or ``overlord``."""
+    reason: str = ""
+    """Why (``planned``, ``classifier_degraded``, ``planner_fail_open``, …)."""
+    rejections: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    """Endpoint key → why the planner's ranker dropped it."""
+    reasoning_level: ReasoningLevel = ReasoningLevel.MEDIUM
+    """How much reasoning to ask of a model that takes a reasoning level."""
+    context_strategy: ContextStrategy = ContextStrategy.FULL
+    """How much conversation history to send."""
+    tools: tuple[str, ...] | None = None
+    """The tool names the call may use; ``None`` leaves the step's tools as they are."""
+    max_cost_usd: Decimal | None = None
+    """A per-call cost ceiling the plan imposes (it only ever tightens the policy's)."""
+    max_latency_ms: int | None = None
+    """A latency ceiling the plan imposes (it only ever tightens the policy's)."""
+    escalate: bool = False
+    """Whether the planner asks to start at a stronger model."""
+    escalation_reason: str = ""
+    """Why the planner asked to escalate."""
+    requirements: PlanRequirements = field(default_factory=PlanRequirements)
+    """What the planner decided the task needs."""
+    teacher_pending: bool = False
+    """Whether the plan is provisional (a teacher is still labelling the request); a
+    provisional plan is served but never cached."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -304,6 +333,21 @@ class RoutingPlan:
     """Keeps a conversation on one model across turns."""
     planner_version: str = ""
     """The planner build that produced the plan."""
+    teacher_pending: bool = False
+    """Whether the plan is provisional: the planner's inline classifier was unsure and a
+    teacher is still labelling the request."""
+
+
+@dataclass(frozen=True, slots=True)
+class CheckVerdict:
+    """A route checker's verdict on a draft answer."""
+
+    ok: bool
+    """Whether the draft may be sent."""
+    confidence: float = 0.0
+    """The checker's confidence in its verdict."""
+    reason: str = ""
+    """Why (coded, never the draft)."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -331,3 +375,202 @@ class PlanRequest:
     only."""
     user_id: str = ""
     """The end user making the call (empty for a system call); attribution only."""
+
+
+PLAN_KEY_PREFIX = "routed:plan:"
+"""The key prefix of a conversation's sticky plan in a ``RoutePlanCache``."""
+
+HINT_KEY_PREFIX = "overlord:hint:"
+"""The key prefix of a conversation's class hint (the Overlord's) in a
+``RoutePlanCache``; disjoint from ``PLAN_KEY_PREFIX``."""
+
+
+def requirements_hash(requirements: RouteRequirements) -> str:
+    """Return the SHA-256 of the call's capability needs, as canonical JSON.
+
+    Only what changes which models qualify is hashed (streaming, tools); the prompt size
+    changes every turn and would keep a conversation from ever being sticky.
+
+    Args:
+        requirements: What the call needs.
+
+    Returns:
+        The hex digest.
+
+    """
+    canonical = json.dumps(
+        {"streaming": requirements.streaming, "tools": requirements.tools},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class PlanCacheKey:
+    """Where a conversation's sticky plan is cached; a change to any part re-plans."""
+
+    org_id: str
+    """The verified tenant."""
+    workspace_id: str
+    """The verified workspace."""
+    conversation_id: str
+    """The conversation the plan sticks to."""
+    task_class: str
+    """The route the call was classified into."""
+    requirements_hash: str
+    """``requirements_hash`` of the call's needs."""
+    policy_version: int
+    """The routing policy's version (a mode, pin or rule change moves it)."""
+
+    @property
+    def scope(self) -> str:
+        """The invalidation scope the key belongs to (its organization)."""
+        return self.org_id
+
+    def render(self) -> str:
+        """Return the key's storage string.
+
+        Returns:
+            ``routed:plan:<org>:<workspace>:<conversation>:<class>:<hash>:<version>``.
+
+        """
+        parts = (
+            self.org_id,
+            self.workspace_id,
+            self.conversation_id,
+            self.task_class,
+            self.requirements_hash,
+            str(self.policy_version),
+        )
+        return PLAN_KEY_PREFIX + ":".join(parts)
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationHintKey:
+    """Where the Overlord keeps a conversation's class hint (its own prefix)."""
+
+    org_id: str
+    """The verified tenant."""
+    conversation_id: str
+    """The conversation the hint belongs to."""
+
+    @property
+    def scope(self) -> str:
+        """The invalidation scope the key belongs to (its organization)."""
+        return self.org_id
+
+    def render(self) -> str:
+        """Return the key's storage string.
+
+        Returns:
+            ``overlord:hint:<org>:<conversation>``.
+
+        """
+        return f"{HINT_KEY_PREFIX}{self.org_id}:{self.conversation_id}"
+
+
+@dataclass(frozen=True, slots=True)
+class StickyPlan:
+    """A cached plan: its endpoints by key and its directives, never its candidates.
+
+    The gateway maps the keys back onto the current filtered candidates, so a cached plan
+    can never serve an endpoint the policy now refuses. An Overlord class hint is a
+    ``StickyPlan`` with only ``route`` set.
+    """
+
+    route: str
+    """The task class the plan was made for."""
+    endpoints: tuple[str, ...] = ()
+    """The planned endpoint keys (``<model_id>@<endpoint>``), best first."""
+    confidence: float = 0.0
+    """The plan's confidence."""
+    decider: str = "local"
+    """Who made the plan."""
+    reasoning_level: ReasoningLevel = ReasoningLevel.MEDIUM
+    """The plan's reasoning level."""
+    context_strategy: ContextStrategy = ContextStrategy.FULL
+    """The plan's context strategy."""
+    tools: tuple[str, ...] | None = None
+    """The plan's tools (``None``: unrestricted)."""
+    max_cost_usd: Decimal | None = None
+    """The plan's cost ceiling."""
+    max_latency_ms: int | None = None
+    """The plan's latency ceiling."""
+
+    @classmethod
+    def of(cls, plan: Plan) -> StickyPlan:
+        """Return the cacheable part of ``plan``.
+
+        Args:
+            plan: A served plan.
+
+        Returns:
+            Its endpoints by key and its directives.
+
+        """
+        return cls(
+            route=plan.route,
+            endpoints=tuple(ref.key for ref in plan.ordered),
+            confidence=plan.confidence,
+            decider=plan.decider,
+            reasoning_level=plan.reasoning_level,
+            context_strategy=plan.context_strategy,
+            tools=plan.tools,
+            max_cost_usd=plan.max_cost_usd,
+            max_latency_ms=plan.max_latency_ms,
+        )
+
+    def to_json(self) -> bytes:
+        """Return the plan as JSON (a ``Decimal`` as a string).
+
+        Returns:
+            The UTF-8 JSON document.
+
+        """
+        doc = {
+            "route": self.route,
+            "endpoints": list(self.endpoints),
+            "confidence": self.confidence,
+            "decider": self.decider,
+            "reasoning_level": str(self.reasoning_level),
+            "context_strategy": str(self.context_strategy),
+            "tools": None if self.tools is None else list(self.tools),
+            "max_cost_usd": None if self.max_cost_usd is None else str(self.max_cost_usd),
+            "max_latency_ms": self.max_latency_ms,
+        }
+        return json.dumps(doc, sort_keys=True).encode()
+
+    @classmethod
+    def from_json(cls, raw: bytes) -> StickyPlan:
+        """Return the plan ``to_json`` wrote.
+
+        Args:
+            raw: The stored document.
+
+        Returns:
+            The plan.
+
+        Raises:
+            AppError: ``INVALID_INPUT`` when the document is not a stored plan.
+
+        """
+        try:
+            doc = cast("dict[str, object]", json.loads(raw))
+            tools = cast("list[str] | None", doc["tools"])
+            cost = cast("str | None", doc["max_cost_usd"])
+            latency = cast("int | None", doc["max_latency_ms"])
+            return cls(
+                route=str(doc["route"]),
+                endpoints=tuple(str(e) for e in cast("list[object]", doc["endpoints"])),
+                confidence=float(cast("float", doc["confidence"])),
+                decider=str(doc["decider"]),
+                reasoning_level=ReasoningLevel(str(doc["reasoning_level"])),
+                context_strategy=ContextStrategy(str(doc["context_strategy"])),
+                tools=None if tools is None else tuple(str(t) for t in tools),
+                max_cost_usd=None if cost is None else Decimal(cost),
+                max_latency_ms=None if latency is None else int(latency),
+            )
+        except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+            msg = "stored routing plan is malformed"
+            raise AppError(ErrorCode.INVALID_INPUT, msg) from exc
