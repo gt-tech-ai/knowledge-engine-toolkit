@@ -12,6 +12,9 @@ catalog order.
   request is ``FORBIDDEN``, never an over-cap call.
 - **Quality floor:** a candidate below the route's ``quality_floor`` is rejected as
   ``quality_floor`` unless the policy sets ``degrade_on_budget``.
+- **Distilled first:** a distilled endpoint (an evaluated student, ADR-0096 A1) that meets
+  the route's quality floor ranks ahead of every other kept candidate, whatever the
+  objective; one kept below the floor (``degrade_on_budget``) gets no preference.
 - **Budget bias:** when the tenant has used ``near_budget_ratio`` of its cost budget (the
   injected ledger's month usage against usage + remaining), the objective becomes
   ``cost``. A ledger error means no bias (fail-open).
@@ -296,7 +299,13 @@ class CostAwareRanker:
         if await self._near_budget(ctx):
             objective = "cost"
         scores = self._scores(objective, kept, route_input, prices)
-        order = sorted(range(len(kept)), key=lambda i: -scores[i])
+        order = sorted(
+            range(len(kept)),
+            key=lambda i: (
+                not (kept[i].distilled and kept[i].quality >= route.quality_floor),
+                -scores[i],
+            ),
+        )
         return RankResult(
             ordered=tuple(kept[i] for i in order), rejections=MappingProxyType(rejections)
         )

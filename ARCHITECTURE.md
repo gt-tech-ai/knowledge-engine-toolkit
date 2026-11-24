@@ -1728,7 +1728,8 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
 - **Routing:** `core/types/routing.py` (capabilities, endpoint refs, routes, `RoutingPolicy`,
   plans) and `core/interfaces/routing.py` (`RouteClassifier`, `CandidateRanker`, `RoutePlanner`,
   `RoutingPolicyStore`, `RouteDecisionSink`). `clients/model_gateway/routed` holds the
-  boot-validated catalog (each endpoint's `LlmConfig`, `fallback_model` stripped), the
+  boot-validated catalog (each endpoint's `LlmConfig`, `fallback_model` stripped; a model
+  marked `distilled` must name the `evaluation` run that measured its quality, ADR-0096 A1), the
   deterministic filter, the `config` policy store, `RefreshingPolicyStore` (a synchronous
   store over a snapshot an injected async loader refreshes on an interval; workspace, then
   tenant, then a fallback store; a failed refresh keeps the last snapshot and counts
@@ -1737,7 +1738,8 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   classifier `stub` /
   `embedding` (exemplars embedded once at the gateway's `__aenter__`; an embedder outage at
   request time degrades to the step's route), ranker `static_order` / `cost_aware` (objective,
-  hard caps that drop, quality floor, budget bias from the injected `TokenLedger`; every
+  hard caps that drop, quality floor, a distilled endpoint meeting the floor first, budget bias
+  from the injected `TokenLedger`; every
   ranker is a `PricedCandidateRanker`, whose `rank_priced` costs from a table passed per call, so
   a remote planner whose prices arrive with each request builds one ranker at boot), planner
   `local` / `overlord` (a remote `RoutingPlan` through the product's injected `RouteTransport`;

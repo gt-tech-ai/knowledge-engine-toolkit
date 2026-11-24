@@ -135,6 +135,10 @@ class CatalogModelSetting(BaseModel):
     """The model's time-to-first-token prior, in milliseconds."""
     endpoints: tuple[CatalogEndpointSetting, ...] = Field(min_length=1)
     """The endpoints that serve the model, in failover order."""
+    distilled: bool = False
+    """Whether the model is a distilled student (ADR-0096 A1); requires ``evaluation``."""
+    evaluation: str = ""
+    """The eval run id that measured a distilled model's ``quality``."""
 
     def served_models(self) -> tuple[str, ...]:
         """Return the provider model id each endpoint sets (``llm.model``).

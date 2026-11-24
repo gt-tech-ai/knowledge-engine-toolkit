@@ -26,6 +26,12 @@ All notable changes to this project are recorded here. The format follows
   and never raises into the run. `GraderConfig.judge_llm` names the judge model the eval
   composition root builds and injects; the grader is never on the request path. No judge
   model is `INVALID_INPUT`.
+- Python routing: distilled models are catalog entries (`techai-webutils` 0.20.17; ADR-0096
+  A1). A catalog model sets `distilled: true` and `evaluation: <eval run id>` (the run that
+  measured its `quality`); a distilled model with no evaluation is `INVALID_INPUT` at boot.
+  `CatalogEndpointRef` carries both fields, and the `cost_aware` ranker puts a distilled
+  endpoint that meets the route's quality floor ahead of every other kept candidate,
+  whatever the objective; one kept below the floor by `degrade_on_budget` gets no preference.
 ## [0.0.92] - 2026-12-07
 
 ### Added

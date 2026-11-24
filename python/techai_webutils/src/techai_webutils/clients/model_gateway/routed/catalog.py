@@ -187,7 +187,8 @@ def _parse_model(
         One model's endpoints into refs, recording each endpoint's config.
 
     Raises:
-        invalid: Catalog model ``model_id`` is malformed: ``exc``; catalog endpoint
+        invalid: Catalog model ``model_id`` is malformed: ``exc``; catalog model
+            ``model_id`` is distilled but names no evaluation record; catalog endpoint
             ``key`` is listed twice; catalog endpoint ``key`` has no llm config; catalog
             model ``model_id`` has no endpoints.
 
@@ -201,6 +202,11 @@ def _parse_model(
     except (KeyError, TypeError, ValueError) as exc:
         msg = f"catalog model {model_id} is malformed: {exc}"
         raise invalid(msg) from None
+    distilled = bool(spec.get("distilled", False))
+    evaluation = str(spec.get("evaluation", ""))
+    if distilled and not evaluation:
+        msg = f"catalog model {model_id} is distilled but names no evaluation record"
+        raise invalid(msg)
     refs: list[CatalogEndpointRef] = []
     for endpoint_raw in cast("Sequence[object]", spec.get("endpoints") or ()):
         endpoint = as_mapping(endpoint_raw, f"catalog model {model_id} endpoint")
@@ -222,6 +228,8 @@ def _parse_model(
                 region=str(endpoint.get("region", "")),
                 zero_retention=bool(endpoint.get("zero_retention", False)),
                 leaves_cloud_boundary=bool(endpoint.get("leaves_cloud_boundary", False)),
+                distilled=distilled,
+                evaluation=evaluation,
             )
         )
     if not refs:

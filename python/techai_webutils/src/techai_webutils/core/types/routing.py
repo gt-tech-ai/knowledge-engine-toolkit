@@ -54,6 +54,12 @@ class CatalogEndpointRef:
     """Whether the endpoint retains no prompt or completion data."""
     leaves_cloud_boundary: bool = False
     """Whether calls leave the deployment's own cloud account."""
+    distilled: bool = False
+    """Whether the model is a distilled student; the ``cost_aware`` ranker prefers it
+    while it meets the route's quality floor (ADR-0096 A1)."""
+    evaluation: str = ""
+    """The evaluation record (an eval run id) that measured a distilled model's quality
+    prior; the catalog refuses a distilled model without one."""
 
     @property
     def key(self) -> str:
