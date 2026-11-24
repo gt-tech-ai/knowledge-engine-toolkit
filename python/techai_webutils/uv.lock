@@ -4831,7 +4831,7 @@ wheels = [
 
 [[package]]
 name = "techai-webutils"
-version = "0.20.21"
+version = "0.20.22"
 source = { editable = "." }
 dependencies = [
     { name = "aiobotocore" },

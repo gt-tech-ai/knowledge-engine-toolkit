@@ -74,6 +74,19 @@ All notable changes to this project are recorded here. The format follows
   every child's verdict. A child that raises becomes a failing component scored 0
   (`grader error: <code>`) and is logged, so it never aborts its siblings. Composites nest at
   most `MAX_COMPOSITE_DEPTH` (3) deep; a malformed or deeper composite is `INVALID_INPUT`.
+- Python eval: online sampled grading (`techai-webutils` 0.20.22).
+  `EvalSamplingProxy(workflow, EvalSamplingOptions(grader=…, sink=…, capture=…,
+  sample_rate=…, max_inflight=4, metrics=…, facts=…))` returns each `answer` first, then
+  grades a `sample_rate` fraction in background tasks (at most `max_inflight`; more are
+  dropped and counted). `capture` maps a call to an `OnlineEvalCapture` (case, output,
+  tenant labels). Each grade is recorded as an `OnlineEvalSample` through an
+  `OnlineEvalSink` (`core/interfaces/online_eval`; tenant labels, trace id and grade, never
+  content; an empty `org_id` is `INVALID_INPUT`), moves the `eval_online_pass_rate` EWMA
+  gauge and publishes one `eval_results` fact with `source=online`. A grader, sink or
+  publisher failure is logged and counted, never raised into the call; 0.0 (the default)
+  passes every attribute through unwrapped. A rate outside `[0, 1]` or a cap below 1 is
+  `INVALID_INPUT`. Metrics: `eval_online_samples_total{outcome}`,
+  `eval_online_fact_errors_total`, `eval_online_pass_rate`.
 ## [0.0.92] - 2026-12-07
 
 ### Added

@@ -286,6 +286,17 @@ collaborator or zero timeout skips its layer; recovery needs none.
   decision. `AuditEnforcement` `shadow` counts
   `audit_record_failures_total` and serves; `enforced` raises (a coded error keeps its code, else
   `INTERNAL`).
+- **Python — online eval sampling.** `clients/decorators/eval_sampling.EvalSamplingProxy`
+  is the outermost layer of the AI band, inside recovery. It returns each `answer` (the
+  `EvalSamplingOptions.method`) first, then, with probability `sample_rate`, grades the call
+  in an `asyncio` task (at most `max_inflight` at once; a sample beyond is dropped and
+  counted). The injected `capture` maps the call to an `OnlineEvalCapture` (case, output,
+  tenant labels; `None` or no org skips it); the grade is recorded as a content-free,
+  tenant-scoped `OnlineEvalSample` (`core/interfaces/online_eval`) through an
+  `OnlineEvalSink`, moves the `eval_online_pass_rate` EWMA gauge and publishes one
+  `eval_results` fact with `source=online`. Nothing in the task reaches the caller (counted
+  `eval_online_samples_total{outcome=error}`); at `sample_rate` 0.0 every attribute is the
+  inner one. `drain()` awaits the running grades on shutdown.
 - **Python — semantic cache proxy.** `clients/semantic_cache/proxy.SemanticCacheProxy`
   is a read-through decorator around one bound method (`SemanticCacheBinding`: the unary `method`,
   optionally a `stream_method`, and how arguments map to a query and a `CacheNamespace`). A hit
