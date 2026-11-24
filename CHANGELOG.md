@@ -17,6 +17,15 @@ All notable changes to this project are recorded here. The format follows
   `citation_recall` (against `expected["expected_document_ids"]`) and `rubric` (a keyword and
   length proxy). The grader scores the mean and passes only when every check passes. No
   checks, an unknown check or a bad parameter is `INVALID_INPUT` when the grader is built.
+- Python eval: the `llm_judge` grader kind (`techai-webutils` 0.20.16).
+  `grader_from_config(config, llm=<judge LLMProvider>, judge_prompt=JudgePrompt(...))` grades
+  an answer with an injected judge model by a rubric prompt (an embedded default until a
+  versioned one is injected), at temperature 0. The reply must be
+  `{"score": <0..1>, "reason": "..."}` (a code fence is fine). A coded judge-call failure or
+  an unparseable reply fails that grade (score 0, the code and the raw reply in the rationale)
+  and never raises into the run. `GraderConfig.judge_llm` names the judge model the eval
+  composition root builds and injects; the grader is never on the request path. No judge
+  model is `INVALID_INPUT`.
 ## [0.0.92] - 2026-12-07
 
 ### Added

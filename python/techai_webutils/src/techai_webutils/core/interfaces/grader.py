@@ -1,7 +1,8 @@
 """``Grader`` — scores one system output against one eval case.
 
 Graders are the unit an ``Evaluator`` aggregates; ``EvalOutput`` is what they grade. The
-backends are ``clients/grader`` kinds (``stub``, ``parse``, ``ranking``, ``code``),
+backends are ``clients/grader`` kinds (``stub``, ``parse``, ``ranking``, ``code``,
+``llm_judge``),
 selected by ``grader_from_config``.
 """
 
