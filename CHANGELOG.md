@@ -43,6 +43,15 @@ All notable changes to this project are recorded here. The format follows
   `services.eval_runner.report_eval_telemetry(report, EvalTelemetry(...))` records the
   `eval_score` histogram and the `eval_score_drift` gauge for a finished run; a metrics or
   detector error is logged, never raised.
+- Python prompts: the `PromptStore` tier (`techai-webutils` 0.20.19).
+  `new_prompt_store_from_config(PromptStoreConfig(kind="static"), templates={name:
+  [LLMMessage, ...]}, backends={"registry": factory})` builds `static` (the default; serves
+  the consumer's packaged templates unchanged, one content-hash version each; `put` and
+  `pin` are `FORBIDDEN`) or a consumer-supplied kind; `registry` with no backend, or an
+  unknown kind, is `INVALID_INPUT`. `PromptTemplate.of(name, messages)` versions a template
+  by the SHA-256 of its messages (12 hex digits); `render(**vars)` fills `$name` / `${name}`
+  (`$$` is a literal dollar, any other `$` is left as written) and refuses a missing
+  variable with `INVALID_INPUT`.
 ## [0.0.92] - 2026-12-07
 
 ### Added

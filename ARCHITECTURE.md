@@ -1697,6 +1697,12 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   report becomes the `eval_score` histogram `{model, prompt_version, grader, mode}` and,
   per baselined grader, the `eval_score_drift` gauge `{model, prompt_version, grader}`,
   fail-open). Go's `foundation/dataset` (the YAML data loader) is unrelated.
+- **Prompts:** `core/interfaces/prompt_store.py` (`PromptStore`: async `get(name, version)`,
+  `list_versions`, `diff`, `put`, `pin(name, version, env)`; `PromptTemplate` of `LLMMessage`s
+  versioned by a 12-hex content hash, `render(**vars)` filling `$name` / `${name}`) and
+  `clients/prompt_store` (`static`, the default: the consumer's packaged templates, passed in
+  as `templates`, read-only (`put` / `pin` are `FORBIDDEN`); `registry` is consumer-supplied
+  through `backends`). KE holds no prompt text.
 - **Drift:** `core/interfaces/drift.py` (`DriftDetector.detect(baseline, current)`,
   `ScoreDistribution` of bucketed grader scores under a `DriftKey`, `DriftResult`) and
   `clients/drift` (`stub`, the default, never drifts; `statistical`, the population
