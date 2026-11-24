@@ -32,6 +32,17 @@ All notable changes to this project are recorded here. The format follows
   `CatalogEndpointRef` carries both fields, and the `cost_aware` ranker puts a distilled
   endpoint that meets the route's quality floor ahead of every other kept candidate,
   whatever the objective; one kept below the floor by `degrade_on_budget` gets no preference.
+- Python drift: the `DriftDetector` tier (`techai-webutils` 0.20.18).
+  `new_drift_detector_from_config(DriftConfig(kind=..., threshold=0.2, min_samples=50,
+  cube="quality_drift"), facts=<FactPublisher>)` builds `stub` (the default; statistic 0,
+  never drifted) or `statistical` (PSI over two `ScoreDistribution`s of bucketed grader
+  scores; `insufficient_samples` when either side has fewer than `min_samples` scores;
+  differently bucketed distributions are `INVALID_INPUT`). The statistical kind publishes
+  one fact per detection (dims `detector`, `dataset`, `grader`, `model`, `prompt_version`;
+  measures `drift_score`, `eval_score`, `drifted`), fail-open.
+  `services.eval_runner.report_eval_telemetry(report, EvalTelemetry(...))` records the
+  `eval_score` histogram and the `eval_score_drift` gauge for a finished run; a metrics or
+  detector error is logged, never raised.
 ## [0.0.92] - 2026-12-07
 
 ### Added

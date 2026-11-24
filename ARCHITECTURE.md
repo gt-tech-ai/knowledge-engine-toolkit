@@ -1693,7 +1693,16 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   injected judge `LLMProvider` scoring by a `JudgePrompt` rubric, built at an eval
   composition root and never on the request path), `services/evaluator.py`
   (`ThresholdEvaluator`) and `services/eval_runner.py` (`run_eval`, a dataset to an `EvalReport`
-  with per-case results and baseline regressions). Go's `foundation/dataset` (the YAML data loader) is unrelated.
+  with per-case results and baseline regressions; `report_eval_telemetry`, the one place a
+  report becomes the `eval_score` histogram `{model, prompt_version, grader, mode}` and,
+  per baselined grader, the `eval_score_drift` gauge `{model, prompt_version, grader}`,
+  fail-open). Go's `foundation/dataset` (the YAML data loader) is unrelated.
+- **Drift:** `core/interfaces/drift.py` (`DriftDetector.detect(baseline, current)`,
+  `ScoreDistribution` of bucketed grader scores under a `DriftKey`, `DriftResult`) and
+  `clients/drift` (`stub`, the default, never drifts; `statistical`, the population
+  stability index in pure Python against `threshold`, `insufficient_samples` below
+  `min_samples`, one fact per detection to the `quality_drift` cube through an injected
+  `FactPublisher`, fail-open).
 - **Safety:** `core/interfaces/safety.py` (`SafetyCheck`, `SafetyResult`, `blocked_error` →
   `FORBIDDEN`) and `clients/safety` (`noop`, `regex`, and the lazily loaded `comprehend` and
   `bedrock_guardrails`, whose aiobotocore client opens on the first scan).

@@ -6,6 +6,7 @@
   "techai_webutils.clients.chunking.factory.ChunkerConfig": {},
   "techai_webutils.clients.dataset.builder.DatasetConfig": {},
   "techai_webutils.clients.distinct_counter.builder.DistinctCounterConfig": {},
+  "techai_webutils.clients.drift.builder.DriftConfig": {},
   "techai_webutils.clients.email.builder.EmailConfig": {},
   "techai_webutils.clients.embedding.builder.EmbeddingConfig": {},
   "techai_webutils.clients.facts.builder.FactPublisherConfig": {},
