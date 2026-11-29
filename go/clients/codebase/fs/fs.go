@@ -62,7 +62,9 @@ func (*Source) Changed(context.Context, string) (map[string]bool, error) {
 	return map[string]bool{}, nil
 }
 
-// visit records one regular file, skipping the .git directory and stopping on cancel.
+// visit records one regular file, skipping the .git directory and stopping on cancel. A
+// path under the root that vanished mid-walk (a generator deleting what it wrote) is
+// skipped; a missing root, or any other error, fails the walk.
 func (s *Source) visit(
 	ctx context.Context,
 	out *[]types.File,
@@ -71,7 +73,7 @@ func (s *Source) visit(
 	err error,
 ) error {
 	if err != nil {
-		return err
+		return s.walkErr(text, err)
 	}
 
 	err = ctx.Err()
@@ -98,6 +100,16 @@ func (s *Source) visit(
 	)
 
 	return nil
+}
+
+// walkErr is the walk's answer to err at text: nil for a path under the root that no
+// longer exists, so the walk goes on without it; err itself otherwise.
+func (s *Source) walkErr(text string, err error) error {
+	if apperr.StdIs(err, iofs.ErrNotExist) && text != s.root {
+		return nil
+	}
+
+	return err
 }
 
 // ReadFile reads the repository-relative path p under root through an os.Root; a
