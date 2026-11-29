@@ -4,6 +4,21 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.89] - 2026-11-28
+
+### Added
+
+- `foundation/schemagen`: `DocsConfig.GoDirs` names extra Go packages whose config structs are
+  documented beside the `config/schema` ones. Each exported struct becomes a section keyed by
+  its `mapstructure` tags, with the field and struct doc comments as descriptions, so an app's
+  own config package reaches the generated configuration reference.
+
+### Fixed
+
+- `clients/codebase/fs`: a path that vanishes between the walk listing it and reading it (a
+  generator deleting a temp directory beside the walk) is skipped instead of failing `List`. A
+  missing root, and every other walk error, still fails.
+
 ## [0.0.88] - 2026-11-27
 
 ### Added
