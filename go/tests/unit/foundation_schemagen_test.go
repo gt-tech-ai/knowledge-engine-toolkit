@@ -200,7 +200,7 @@ func (k Kind) String() string {
 func TestFoundationSchemagen_ParseAndKinds(t *testing.T) {
 	t.Parallel()
 	cb := memoryCodebase(t, schemaSources())
-	secs, err := schemagen.ParseGoSchema(t.Context(), cb, "schema")
+	secs, err := schemagen.ParseGoSchema(t.Context(), cb, textSchema)
 	require.NoError(t, err)
 	require.Len(t, secs, 2)
 	assert.Equal(
@@ -238,14 +238,14 @@ func TestFoundationSchemagen_ParseAndKinds(t *testing.T) {
 		Values: []string{"memory", "postgres"},
 	}}, kinds)
 
-	docs, err := schemagen.Comments(t.Context(), cb, "schema", "example.com/cfg")
+	docs, err := schemagen.Comments(t.Context(), cb, textSchema, "example.com/cfg")
 	require.NoError(t, err)
 	assert.Equal(t, "Config configures b.", docs["example.com/cfg/b.Config"])
 	assert.Equal(t, "Timeout bounds a call | in seconds.",
 		docs["example.com/cfg/a.Config.Timeout"])
 
 	_, err = schemagen.ParseGoSchema(t.Context(),
-		memoryCodebase(t, map[string]string{"schema/x.go": "package"}), "schema")
+		memoryCodebase(t, map[string]string{"schema/x.go": "package"}), textSchema)
 	assert.Equal(t, apperr.CodeInvalidInput, apperr.Code(err))
 }
 
@@ -296,7 +296,7 @@ func TestFoundationSchemagen_ConfigDocs(t *testing.T) {
 	cfg := schemagen.DocsConfig{
 		Path:      "docs/config.md",
 		Preamble:  "# Config\n\n",
-		SchemaDir: "schema",
+		SchemaDir: textSchema,
 		Python: []schemagen.PythonSettingsRef{
 			{Dir: textSvc, Module: "app.settings", Class: "Settings"},
 			{Dir: textGone, Module: textX, Class: "Gone"},
@@ -359,6 +359,57 @@ func TestFoundationSchemagen_ConfigDocs(t *testing.T) {
 	_, err = schemagen.AuditContract(t.Context(), memoryCodebase(t, files), cfg, deps)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Broken")
+}
+
+// TestFoundationSchemagen_ConfigDocsGoDirs tests the Go config directories documented
+// beside the schema directory.
+//
+// Why this test is important:
+//   - A service keeps its own config structs beside its code, not under the shared
+//     schema directory; a reference that read only that directory would leave those
+//     keys undocumented and the audit blind to their missing doc comments.
+//
+// What it tests:
+//   - A struct under a GoDirs entry renders as its own section beside the schema
+//     directory's, sorted among them by title.
+//   - Inputs lists the GoDirs entry, so a change there re-runs the generator.
+//   - AuditContract flags its undocumented field.
+func TestFoundationSchemagen_ConfigDocsGoDirs(t *testing.T) {
+	t.Parallel()
+	files := schemaSources()
+	files["svc/config/retention.go"] = `package config
+
+// RetentionConfig configures the sweep.
+type RetentionConfig struct {
+	// Grace is how old a row must be before it may go.
+	Grace int ` + "`mapstructure:\"grace\"`" + `
+
+	Interval int ` + "`mapstructure:\"interval\"`" + `
+}
+`
+	cfg := schemagen.DocsConfig{
+		Path: "docs/config.md", Preamble: "# Config\n\n", SchemaDir: textSchema,
+		GoDirs: []string{"svc/config"}, PythonPrelude: "", Python: nil,
+		GoKinds: nil, PythonKinds: nil,
+	}
+	deps := schemagen.DocsDeps{Runner: nil, Root: textRepo}
+	g := schemagen.NewConfigDocs(cfg, deps)
+
+	assert.Contains(t, g.Inputs().Roots, "svc/config")
+
+	out, err := g.Render(t.Context(), memoryCodebase(t, files))
+	require.NoError(t, err)
+	doc := string(out["docs/config.md"])
+	assert.Contains(t, doc, "## config.RetentionConfig (go)\n")
+	assert.Contains(t, doc, "| `Grace` | `int` | `grace` |  | "+
+		"Grace is how old a row must be before it may go. |\n")
+	assert.Less(t, strings.Index(doc, "## b.Config"),
+		strings.Index(doc, "## config.RetentionConfig"))
+
+	violations, err := schemagen.AuditContract(
+		t.Context(), memoryCodebase(t, files), cfg, deps)
+	require.NoError(t, err)
+	assert.Contains(t, violations, "RetentionConfig.Interval: missing doc comment")
 }
 
 // TestFoundationSchemagen_RejectsPythonNames tests the names spliced into Python.

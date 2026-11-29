@@ -396,6 +396,9 @@ const (
 	// textSub is the literal "sub".
 	textSub = "sub"
 
+	// textSchema is the literal "schema".
+	textSchema = "schema"
+
 	// textSumInputCount is the literal "sum(tokens_in)".
 	textSumInputCount = "sum(tokens_in)"
 

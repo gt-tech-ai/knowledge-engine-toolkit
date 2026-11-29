@@ -84,6 +84,10 @@ type DocsConfig struct {
 	// SchemaDir is the Go config schema directory; empty documents no Go structs.
 	SchemaDir string `yaml:"schema_dir"`
 
+	// GoDirs are more Go config directories (a service's own config package),
+	// documented beside SchemaDir's structs.
+	GoDirs []string `yaml:"go_dirs"`
+
 	// PythonPrelude are Python statements run before a settings class is imported
 	// (e.g. pointing its config loader at an empty directory).
 	PythonPrelude string `yaml:"python_prelude"`
@@ -150,6 +154,25 @@ func ParseGoSchema(
 			l.section.Fields[i].Default = defaults[l.pkgDir][l.section.Name][l.section.Fields[i].Name]
 		}
 		sections = append(sections, l.section)
+	}
+	sort.SliceStable(sections, func(i, j int) bool {
+		return sections[i].Title() < sections[j].Title()
+	})
+	return sections, nil
+}
+
+// goSections returns the sections of cfg's SchemaDir and every GoDirs entry, sorted by
+// title.
+func goSections(ctx context.Context, cb interfaces.Codebase, cfg DocsConfig) (
+	[]Section, error,
+) {
+	var sections []Section
+	for _, dir := range append([]string{cfg.SchemaDir}, cfg.GoDirs...) {
+		secs, err := ParseGoSchema(ctx, cb, dir)
+		if err != nil {
+			return nil, err
+		}
+		sections = append(sections, secs...)
 	}
 	sort.SliceStable(sections, func(i, j int) bool {
 		return sections[i].Title() < sections[j].Title()
@@ -370,6 +393,7 @@ func (d *docs) Inputs() types.FileSelector {
 	if d.cfg.SchemaDir != "" {
 		roots = append(roots, d.cfg.SchemaDir)
 	}
+	roots = append(roots, d.cfg.GoDirs...)
 	for _, r := range d.cfg.Python {
 		roots = append(roots, r.Dir)
 	}
@@ -392,7 +416,7 @@ func (d *docs) Render(
 	if err := d.cfg.validatePython(); err != nil {
 		return nil, err
 	}
-	goSecs, err := ParseGoSchema(ctx, cb, d.cfg.SchemaDir)
+	goSecs, err := goSections(ctx, cb, d.cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +448,7 @@ func AuditContract(
 	if err := cfg.validatePython(); err != nil {
 		return nil, err
 	}
-	goSecs, err := ParseGoSchema(ctx, cb, cfg.SchemaDir)
+	goSecs, err := goSections(ctx, cb, cfg)
 	if err != nil {
 		return nil, err
 	}
