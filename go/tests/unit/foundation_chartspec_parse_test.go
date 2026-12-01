@@ -232,7 +232,9 @@ func npsEncoding(channel, value string) string {
 //   - the NPS spec parses, with a derived label
 //   - an unknown input, a dimension input, a disallowed aggregate, count_distinct,
 //     expr together with field, a derived detail entry and a derived color, size or
-//     shape encoding are each CodeInvalidInput naming the field or expression
+//     shape encoding are each CodeInvalidInput naming the field or expression, and a
+//     sort key naming the derived expression is CodeInvalidInput at Parse, as Compile
+//     would refuse it
 //   - Parse leaves a typed caller's spec unchanged.
 func TestChartSpecParse_DerivedRefs(t *testing.T) {
 	t.Parallel()
@@ -253,6 +255,7 @@ func TestChartSpecParse_DerivedRefs(t *testing.T) {
 		"color":          npsEncoding("color", countSum),
 		"size":           npsEncoding("size", countSum),
 		"shape":          npsEncoding("shape", countSum),
+		"sort key":       `,"sort":[{"field":"` + exprNPS + `"}]`,
 	}
 
 	for want, members := range cases {

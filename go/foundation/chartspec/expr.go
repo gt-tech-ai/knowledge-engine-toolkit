@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
 )
@@ -37,8 +38,9 @@ type Expr struct {
 }
 
 // ParseExpr parses a derived measure's text. It accepts only binary + - * /, unary + and
-// -, parentheses, decimal numbers and calls agg(field) of a known aggregate other than
-// count_distinct over a bare field name, and needs at least one such call. Empty text,
+// -, parentheses, decimal numbers (no digit separators or hex, octal or binary forms)
+// and calls agg(field) of a known aggregate other than count_distinct over a bare
+// field name, and needs at least one such call. Empty text,
 // text over MaxExprLen, anything else Go's expression grammar allows (a string, an
 // index, a comparison, a nested call, …) and a number out of float64 range are
 // CodeInvalidInput with a "chartspec: expression:" message; the parser's own message is
@@ -246,10 +248,12 @@ func callRef(node *ast.CallExpr) (types.FieldRef, error) {
 	return types.FieldRef{Name: arg.Name, Agg: agg, Expr: ""}, nil
 }
 
-// constant compiles a decimal number literal; any other literal, or a number out of
-// float64 range, is refused.
+// constant compiles a decimal number literal (digits, an optional fraction and an
+// optional exponent); any other literal, a Go-only number form (digit separators, hex,
+// hex float, octal or binary prefixes), or a number out of float64 range, is refused.
 func constant(lit *ast.BasicLit) (exprEval, error) {
-	if lit.Kind != token.INT && lit.Kind != token.FLOAT {
+	if lit.Kind != token.INT && lit.Kind != token.FLOAT ||
+		strings.ContainsFunc(lit.Value, notDecimalRune) {
 		return nil, exprInvalid("allows only decimal numbers as constants")
 	}
 
@@ -259,6 +263,12 @@ func constant(lit *ast.BasicLit) (exprEval, error) {
 	}
 
 	return func(ExprInput) (float64, bool) { return v, true }, nil
+}
+
+// notDecimalRune reports whether r cannot appear in a decimal number literal. Within
+// a Go INT or FLOAT literal this excludes exactly the separator and prefix forms.
+func notDecimalRune(r rune) bool {
+	return !strings.ContainsRune("0123456789.eE+-", r)
 }
 
 // exprAggregate reports whether agg may appear in an expression: every aggregate except

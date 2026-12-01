@@ -82,7 +82,9 @@ func ApplyMinCell(
 		}
 	}
 
-	return Complement(out), nil
+	complementInPlace(out)
+
+	return out, nil
 }
 
 // rowSeparator joins a row's key elements; a NUL cannot appear in a dimension value a
@@ -98,12 +100,17 @@ const rowSeparator = "\x00"
 // otherwise the hidden value is the row total minus the visible ones.
 func Complement(cells []Cell) []Cell {
 	out := slices.Clone(cells)
-
-	for _, members := range rowsOf(out) {
-		hideNextSmallest(out, members)
-	}
+	complementInPlace(out)
 
 	return out
+}
+
+// complementInPlace applies Complement's suppression to cells themselves, for a
+// caller (ApplyMinCell) that already owns a copy.
+func complementInPlace(cells []Cell) {
+	for _, members := range rowsOf(cells) {
+		hideNextSmallest(cells, members)
+	}
 }
 
 // rowsOf groups the indexes of cells by row, in input order within each row; a cell

@@ -72,7 +72,10 @@ func invalid(msg string) error {
 // shelves nest at most MaxShelfDepth levels; the grain, mark, time range must be valid; a
 // sort key must name a dimension or aggregated measure the spec places (shelves, detail,
 // encodings); a nil m is rejected; and the filter tree is compiled with
-// listquery.ParseFilter. Every rejection is CodeInvalidInput.
+// listquery.ParseFilter. A shelf leaf or an encoding may instead be a derived measure
+// ({"expr": …}, see ParseExpr): its expression must parse and each of its aggregate
+// inputs must pass the same measure check; it may not be a detail entry, the color, size
+// or shape encoding, or a sort key. Every rejection is CodeInvalidInput.
 func Parse(b []byte, fieldMap *listquery.Map) (types.ChartSpec, error) {
 	var spec types.ChartSpec
 
@@ -212,10 +215,20 @@ func validateEncodings(
 			return err
 		}
 
-		keys[ref.Key()] = true
+		recordSortKey(keys, ref)
 	}
 
 	return nil
+}
+
+// recordSortKey marks ref's Key as a valid sort key. A derived ref is skipped: Compile
+// computes it after the group-by, so the store query can never sort by it.
+func recordSortKey(keys map[string]bool, ref types.FieldRef) {
+	if ref.IsDerived() {
+		return
+	}
+
+	keys[ref.Key()] = true
 }
 
 // validateDerivedChannels refuses a derived measure as the color, size or shape
@@ -325,7 +338,7 @@ func validateShelfOperator(
 }
 
 // validateShelfLeaf checks a field or expression leaf carries no operator and records
-// its Key.
+// its Key as a sort key unless it is derived (recordSortKey).
 func validateShelfLeaf(
 	algebraExpr *types.AlgebraExpr,
 	fieldMap *listquery.Map,
@@ -335,7 +348,7 @@ func validateShelfLeaf(
 		return invalid("a shelf node is one of a field, an expression or an operator")
 	}
 
-	keys[algebraExpr.Field.Key()] = true
+	recordSortKey(keys, *algebraExpr.Field)
 
 	return validateRef(*algebraExpr.Field, fieldMap)
 }

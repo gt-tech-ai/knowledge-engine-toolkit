@@ -216,10 +216,12 @@ func compileNPS(t *testing.T, members string) (chartspec.Plan, error) {
 // What it tests:
 //   - the NPS spec's query measures are sum(promoters), sum(detractors), sum(count),
 //     in that order, and its group-by is empty
+//   - the plan carries the parsed NPS expression under its Key, with those inputs, so
+//     a reducer evaluates it without parsing the text again
 //   - a spec with a sum(count) label beside the NPS column still fetches three
 //     measures
-//   - a sort on the expression text is CodeInvalidInput: the derived value is not a
-//     column of the store query
+//   - a typed spec sorted on the expression text (one that skipped Parse, which refuses
+//     it too) is CodeInvalidInput: the derived value is not a column of the store query
 func TestCompile_DerivedInputsJoinTheQuery(t *testing.T) {
 	t.Parallel()
 
@@ -233,6 +235,10 @@ func TestCompile_DerivedInputsJoinTheQuery(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, plan.Query.Measures)
 	assert.Empty(t, plan.Query.GroupBy)
+	require.Len(t, plan.Derived, 1)
+	assert.Equal(t, []types.FieldRef{
+		exprSum(fieldPromoters), exprSum(fieldDetractors), exprSum(fieldCount),
+	}, plan.Derived[exprNPS].Refs())
 
 	label := npsEncoding("label", `{"field":"count","agg":"sum"}`)
 
@@ -240,7 +246,14 @@ func TestCompile_DerivedInputsJoinTheQuery(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, plan.Query.Measures)
 
-	_, err = compileNPS(t, `,"sort":[{"field":"`+exprNPS+`"}]`)
+	spec, err := chartspec.Parse([]byte(npsSpec("")), npsCubeMap())
+	require.NoError(t, err)
+
+	spec.Sort = []types.OrderField{fixtures.Build(func(row *types.OrderField) {
+		row.Field = exprNPS
+	})}
+
+	_, err = chartspec.Compile(&spec, npsCube())
 	require.Error(t, err)
 	assert.Equal(t, apperr.CodeInvalidInput, apperr.Code(err))
 }

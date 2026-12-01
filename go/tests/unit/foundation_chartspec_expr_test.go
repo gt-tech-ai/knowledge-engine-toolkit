@@ -58,7 +58,7 @@ func exprLookup(values map[string]float64) func(types.FieldRef) (float64, bool) 
 
 // exprValidCases are expressions ParseExpr accepts.
 func exprValidCases() []string {
-	return []string{exprNPS, exprRatio, "-sum(a)", "(sum(a))", "2.5*avg(x)"}
+	return []string{exprNPS, exprRatio, "-sum(a)", "(sum(a))", "2.5*avg(x)", "sum(a)*1e3"}
 }
 
 // exprInvalidCases are expressions ParseExpr refuses.
@@ -67,6 +67,7 @@ func exprInvalidCases() []string {
 		"a", "sum(a,b)", "sum(a.b)", "foo(a)", "count_distinct(a)", "sum(sum(a))",
 		`"x"`, "a[0]", "1+2", "", "sum(a)+" + strings.Repeat("1", chartspec.MaxExprLen),
 		"sum(a) % 2", "sum(a) == 1", "sum(type)", "sum(a...)", "sum(a)+1i",
+		"sum(a)*1_000", "sum(a)*0x10", "sum(a)*0x1p-2", "sum(a)*0o17", "sum(a)*0b11",
 	}
 }
 
@@ -78,13 +79,14 @@ func exprInvalidCases() []string {
 //     index, a comparison, a nested aggregate) can reach evaluation
 //
 // What it tests:
-//   - the NPS expression, a ratio, a negation, a parenthesised call and a scaled
-//     average parse; a bare field, a two-argument or dotted call, an unknown or
-//     count_distinct aggregate, a nested aggregate, a string, an index, a
-//     constants-only expression, empty text, text over MaxExprLen, modulo, a
-//     comparison, a Go keyword input, a variadic call and an imaginary literal are each
-//     CodeInvalidInput with the "chartspec: expression:" prefix and no wrapped cause,
-//     so the raw parser message never reaches the caller.
+//   - the NPS expression, a ratio, a negation, a parenthesised call, a scaled average
+//     and an exponent-form decimal parse; a bare field, a two-argument or dotted call,
+//     an unknown or count_distinct aggregate, a nested aggregate, a string, an index, a
+//     constants-only expression, empty text, text over MaxExprLen, modulo, a comparison,
+//     a Go keyword input, a variadic call, an imaginary literal and a non-decimal number
+//     (digit separators, hex, hex float, octal, binary) are each CodeInvalidInput with
+//     the "chartspec: expression:" prefix and no wrapped cause, so the raw parser
+//     message never reaches the caller.
 func TestChartspecExpr_ParseAcceptsOnlyArithmeticOverAggregates(t *testing.T) {
 	t.Parallel()
 

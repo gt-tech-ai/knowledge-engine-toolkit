@@ -581,20 +581,25 @@ the population, which `core/interfaces.CountSource` answers (a mock ships in `te
 population below the floor is `FAILED_PRECONDITION`, and a floor with no count source is
 `INVALID_INPUT`.
 
-`Complement` is complementary suppression. One hidden cell beside visible ones is the row total minus
-the rest, so in a row with exactly one suppressed cell and at least one visible cell, the visible cell
-with the smallest `Count` (the first, on a tie) is hidden too. A row is the cells whose `Cell.Key`
-agrees on every element but the last, so the caller orders `Key` with the column dimension last; a
-one-element key makes the whole pane one row, and a zero-length key is a row of its own.
+`Complement` is complementary suppression. One hidden cell beside visible ones is the row total
+minus the rest, so in a row with exactly one suppressed cell and at least one visible cell, the
+visible cell with the smallest `Count` (the first, on a tie) is hidden too. A row is the cells whose
+`Cell.Key` agrees on every element but the last, so the caller orders `Key` with the column
+dimension last; a one-element key makes the whole pane one row, and a zero-length key is a row of
+its own. The guarantee is per row only: a column marginal shown by another chart (the column's total
+over every row) can still back out a hidden cell, so a caller that publishes marginals suppresses
+them too.
 
 A field reference can also be a derived measure: `FieldRef.Expr` (wire key `expr`, with `Name` and
 `Agg` empty) holds arithmetic over the same cube's aggregates, such as
 `100 * (sum(promoters) - sum(detractors)) / sum(count)`. `ParseExpr` is a whitelist over Go's
-expression parser: binary `+ - * /`, unary `+` and `-`, parentheses, decimal numbers and
-`agg(field)` calls of any aggregate but `count_distinct`, where the field is a Go identifier that is
-not a keyword (`sum(type)` is refused); text is at most `MaxExprLen` bytes. `Parse` checks every input
-is a measure that permits its aggregate, and `Compile` adds the inputs to the query as measures. The
-caller's reducer evaluates `Expr.Eval` after the group-by from the row's own aggregates; a missing input, a
+expression parser: binary `+ - * /`, unary `+` and `-`, parentheses, decimal numbers (digits, an
+optional fraction and exponent; no digit separators or hex, octal or binary forms) and `agg(field)` calls of any aggregate but
+`count_distinct`, where the field is a Go identifier that is not a keyword (`sum(type)` is refused);
+text is at most `MaxExprLen` bytes. `Parse` checks every input is a measure that permits its
+aggregate, and `Compile` adds the inputs to the query as measures, deduplicated with the other
+measures, and puts each parsed expression in `Plan.Derived`, keyed by the ref's `Key`. The caller's
+reducer evaluates `Expr.Eval` after the group-by from the row's own aggregates; a missing input, a
 zero divisor or a non-finite result is no value, never `Inf`, `NaN` or 0. A derived ref is
 quantitative for mark inference, may sit on a shelf or be the label, and cannot be a sort key, a
 drill target, a detail field or a colour, size or shape encoding.
