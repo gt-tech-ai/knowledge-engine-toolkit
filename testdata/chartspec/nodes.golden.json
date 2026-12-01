@@ -71,6 +71,12 @@
       "node": {"kind": "filter_clause", "fields": {"field": "model", "op": "in", "value": ["m-1", 2.50, true]}},
       "canonical": "{\"fields\":{\"field\":\"model\",\"op\":\"in\",\"value\":[\"m-1\",2.5,true]},\"kind\":\"filter_clause\"}",
       "hash": "d2accaa22efb7ea0cf5d8c6817e01efc244d8e88b2025eb7297db511b5ca7d2b"
+    },
+    {
+      "name": "derived field ref",
+      "node": {"kind": "chart_field_ref", "fields": {"expr": "100 * (sum(promoters) - sum(detractors)) / sum(count)"}},
+      "canonical": "{\"fields\":{\"expr\":\"100 * (sum(promoters) - sum(detractors)) / sum(count)\"},\"kind\":\"chart_field_ref\"}",
+      "hash": "a4583ec2a72875459dfc85bd9faa5cc464cd52a76d946b902033734650d50252"
     }
   ]
 }

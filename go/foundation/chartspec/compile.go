@@ -203,8 +203,13 @@ type queryBuilder struct {
 	query types.AggregateQuery
 }
 
-// add files ref as a group-by or a measure, once each; count_distinct is rejected.
+// add files ref as a group-by or a measure, once each; count_distinct is rejected. A
+// derived ref adds its inputs instead (see addDerived).
 func (b *queryBuilder) add(ref types.FieldRef) error {
+	if ref.IsDerived() {
+		return b.addDerived(ref)
+	}
+
 	if ref.Agg == types.AggNone {
 		if !slices.Contains(b.query.GroupBy, ref.Name) {
 			b.query.GroupBy = append(b.query.GroupBy, ref.Name)
@@ -219,7 +224,30 @@ func (b *queryBuilder) add(ref types.FieldRef) error {
 
 	if !b.seenMeasure[ref.Key()] {
 		b.seenMeasure[ref.Key()] = true
-		b.query.Measures = append(b.query.Measures, types.MeasureRef(ref))
+		b.query.Measures = append(
+			b.query.Measures,
+			types.MeasureRef{Name: ref.Name, Agg: ref.Agg},
+		)
+	}
+
+	return nil
+}
+
+// addDerived adds each aggregate input of a derived ref as a measure, deduplicated with
+// every other measure by Key. The derived ref itself is not a store column: the
+// reducer computes it after the group-by, so it is neither a measure nor a sort key of
+// the query.
+func (b *queryBuilder) addDerived(ref types.FieldRef) error {
+	expr, err := ParseExpr(ref.Expr)
+	if err != nil {
+		return err
+	}
+
+	for _, input := range expr.Refs() {
+		err := b.add(input)
+		if err != nil {
+			return err
+		}
 	}
 
 	return nil

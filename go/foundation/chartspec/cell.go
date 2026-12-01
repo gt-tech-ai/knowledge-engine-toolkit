@@ -2,6 +2,8 @@ package chartspec
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
@@ -30,7 +32,8 @@ type MinCellPolicy struct {
 }
 
 // ApplyMinCell hides every cell backed by fewer than policy.Min observations,
-// setting it Suppressed with value zero, and returns the cells in a new slice. A
+// setting it Suppressed with value zero, then applies Complement so no hidden cell
+// can be backed out of its row's total, and returns the cells in a new slice. A
 // population (cube under filter) smaller than the floor is refused whole with
 // CodeFailedPrecondition, because every cell of it would be too small to show. A
 // floor with no count source is CodeInvalidInput. A floor of zero returns the
@@ -79,7 +82,79 @@ func ApplyMinCell(
 		}
 	}
 
-	return out, nil
+	return Complement(out), nil
+}
+
+// rowSeparator joins a row's key elements; a NUL cannot appear in a dimension value a
+// chart shows, so two different rows never join to the same text.
+const rowSeparator = "\x00"
+
+// Complement applies complementary suppression (ADR-0095 A1) and returns the cells in
+// a new slice, leaving cells unchanged. A row is the cells whose Key agrees on every
+// element but the last, so the caller orders Key with the column last: a one-element
+// Key puts the whole pane in one row, and a zero-length Key is a row of its own. In a
+// row with exactly one suppressed cell and at least one visible cell, the visible cell
+// with the smallest Count (the first, on a tie) is suppressed too, with value zero:
+// otherwise the hidden value is the row total minus the visible ones.
+func Complement(cells []Cell) []Cell {
+	out := slices.Clone(cells)
+
+	for _, members := range rowsOf(out) {
+		hideNextSmallest(out, members)
+	}
+
+	return out
+}
+
+// rowsOf groups the indexes of cells by row, in input order within each row; a cell
+// with a zero-length Key is a row of one, which Complement never changes, so it is
+// left out.
+func rowsOf(cells []Cell) map[string][]int {
+	rows := map[string][]int{}
+
+	for index, cell := range cells {
+		if len(cell.Key) == 0 {
+			continue
+		}
+
+		row := strings.Join(cell.Key[:len(cell.Key)-1], rowSeparator)
+
+		rows[row] = append(rows[row], index)
+	}
+
+	return rows
+}
+
+// hideNextSmallest suppresses the smallest visible cell of one row when the row has
+// exactly one suppressed cell.
+func hideNextSmallest(cells []Cell, members []int) {
+	suppressed, smallest := smallestVisible(cells, members)
+	if suppressed != 1 || smallest < 0 {
+		return
+	}
+
+	cells[smallest].Suppressed = true
+	cells[smallest].Value = 0
+}
+
+// smallestVisible counts the row's suppressed cells and finds the index of its visible
+// cell with the smallest Count, the first on a tie, or -1 when none is visible.
+func smallestVisible(cells []Cell, members []int) (suppressed, smallest int) {
+	smallest = -1
+
+	for _, index := range members {
+		if cells[index].Suppressed {
+			suppressed++
+
+			continue
+		}
+
+		if smallest < 0 || cells[index].Count < cells[smallest].Count {
+			smallest = index
+		}
+	}
+
+	return suppressed, smallest
 }
 
 // PercentOfTotal replaces each visible cell's value with its share of the visible

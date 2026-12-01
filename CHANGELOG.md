@@ -4,6 +4,31 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.90] - 2026-12-01
+
+### Added
+
+- Chart engine: derived measures. `core/types.FieldRef` gains `Expr` (wire key `expr`),
+  `IsDerived` and an `Expr`-based `Key`. `chartspec.ParseExpr` parses `+ - * /`, unary `+`
+  and `-`, parentheses, decimal numbers and `agg(field)` calls (any aggregate but
+  `count_distinct`, over a field name that is a Go identifier and not a keyword); `Expr.Refs`
+  lists the inputs and `Expr.Eval` computes the value after the group-by, giving no value
+  on a missing input, a zero divisor or a non-finite result. `Parse` checks each input
+  against the cube, `Compile` adds the inputs to the query as measures, a derived ref is
+  quantitative for mark inference, and `Encode` carries `expr` as a scalar member, so a spec
+  without one keeps its hash. A derived ref cannot be a sort key, a drill target, a detail
+  field or a colour, size or shape encoding.
+- `chartspec.Complement`: complementary suppression over a pane's cells. A row is the cells
+  whose `Key` agrees on all but its last element; in a row with exactly one suppressed cell
+  beside visible ones, the visible cell with the smallest `Count` is hidden too.
+
+### Changed
+
+- `chartspec.ApplyMinCell`, and so `Plan.Shape`, now apply `Complement` after the floor: a row
+  with one cell under `min_cell` also hides its next-smallest cell, so the hidden value
+  cannot be recovered from the row total (ADR-0095 A1 in vertiva_ekp). Charts that showed
+  that cell before now show it suppressed.
+
 ## [0.0.89] - 2026-11-28
 
 ### Added

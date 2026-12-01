@@ -70,6 +70,18 @@
       },
       "root": "5122932204c0970c38f68e040cef4486654f55830570d1a3eaac0ea1373c5df5",
       "nodes": 6
+    },
+    {
+      "name": "derived measure",
+      "spec": {
+        "cube": "interview_answers",
+        "rows": {"field": "segment_1"},
+        "columns": {"expr": "100 * (sum(promoters) - sum(detractors)) / sum(count)"},
+        "encodings": {"label": {"expr": "sum(count)"}},
+        "mark": "text"
+      },
+      "root": "8f6f984376b5a77bd96bb148647f75db9c535f23f0d8ee8dc0ea947f51179252",
+      "nodes": 5
     }
   ]
 }

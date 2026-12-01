@@ -26,10 +26,10 @@ type randShelf struct {
 // shelfLeaves returns the field references random shelves draw from.
 func shelfLeaves() []types.FieldRef {
 	return []types.FieldRef{
-		{Name: textTeam, Agg: ""},
-		{Name: textModel, Agg: ""},
-		{Name: textWorkspace, Agg: ""},
-		{Name: textTokensIn, Agg: types.AggSum},
+		{Name: textTeam, Agg: "", Expr: ""},
+		{Name: textModel, Agg: "", Expr: ""},
+		{Name: textWorkspace, Agg: "", Expr: ""},
+		{Name: textTokensIn, Agg: types.AggSum, Expr: ""},
 	}
 }
 
@@ -130,15 +130,15 @@ func TestAlgebra_CrossDistributesOverConcat(t *testing.T) {
 	)
 
 	team, model, algebraExpr := &types.AlgebraExpr{
-		Field: &types.FieldRef{Name: textTeam, Agg: ""},
+		Field: &types.FieldRef{Name: textTeam, Agg: "", Expr: ""},
 		Op:    "",
 		Args:  nil,
 	}, &types.AlgebraExpr{
-		Field: &types.FieldRef{Name: textModel, Agg: ""},
+		Field: &types.FieldRef{Name: textModel, Agg: "", Expr: ""},
 		Op:    "",
 		Args:  nil,
 	}, &types.AlgebraExpr{
-		Field: &types.FieldRef{Name: textWorkspace, Agg: ""},
+		Field: &types.FieldRef{Name: textWorkspace, Agg: "", Expr: ""},
 		Op:    "",
 		Args:  nil,
 	}
@@ -207,11 +207,11 @@ func testAlgebraNestIsSubsetOfCrossRunsProperty(t *testing.T) {
 	)
 
 	team, model := &types.AlgebraExpr{
-		Field: &types.FieldRef{Name: textTeam, Agg: ""},
+		Field: &types.FieldRef{Name: textTeam, Agg: "", Expr: ""},
 		Op:    "",
 		Args:  nil,
 	}, &types.AlgebraExpr{
-		Field: &types.FieldRef{Name: textModel, Agg: ""},
+		Field: &types.FieldRef{Name: textModel, Agg: "", Expr: ""},
 		Op:    "",
 		Args:  nil,
 	}

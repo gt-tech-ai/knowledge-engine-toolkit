@@ -27,7 +27,7 @@ func chartCube() listquery.Schema {
 // leaf builds a shelf leaf.
 func leaf(name string, agg types.Aggregate) *types.AlgebraExpr {
 	return &types.AlgebraExpr{
-		Field: &types.FieldRef{Name: name, Agg: agg},
+		Field: &types.FieldRef{Name: name, Agg: agg, Expr: ""},
 		Op:    "",
 		Args:  nil,
 	}
@@ -185,6 +185,135 @@ func TestCompile_DerivesOneAggregateQuery(t *testing.T) {
 	)
 }
 
+// npsCube is the interview test cube: the NPS allow-list with no hierarchy or grain.
+func npsCube() listquery.Schema {
+	return listquery.Schema{
+		Name:        "interview_answers",
+		Fields:      npsCubeMap(),
+		Hierarchies: nil,
+		Grains:      nil,
+	}
+}
+
+// compileNPS parses and compiles the NPS spec with the given extra JSON members.
+func compileNPS(t *testing.T, members string) (chartspec.Plan, error) {
+	t.Helper()
+
+	spec, err := chartspec.Parse([]byte(npsSpec(members)), npsCubeMap())
+	require.NoError(t, err)
+
+	return chartspec.Compile(&spec, npsCube())
+}
+
+// TestCompile_DerivedInputsJoinTheQuery tests the measures a derived ref adds to the
+// aggregate query.
+//
+// Why this test is important:
+//   - A derived value is computed after the group-by from the row's own aggregates; an
+//     input the query does not fetch leaves every row with no value, and a duplicate
+//     fetch wastes a partial
+//
+// What it tests:
+//   - the NPS spec's query measures are sum(promoters), sum(detractors), sum(count),
+//     in that order, and its group-by is empty
+//   - a spec with a sum(count) label beside the NPS column still fetches three
+//     measures
+//   - a sort on the expression text is CodeInvalidInput: the derived value is not a
+//     column of the store query
+func TestCompile_DerivedInputsJoinTheQuery(t *testing.T) {
+	t.Parallel()
+
+	want := []types.MeasureRef{
+		{Name: fieldPromoters, Agg: types.AggSum},
+		{Name: fieldDetractors, Agg: types.AggSum},
+		{Name: fieldCount, Agg: types.AggSum},
+	}
+
+	plan, err := compileNPS(t, "")
+	require.NoError(t, err)
+	assert.Equal(t, want, plan.Query.Measures)
+	assert.Empty(t, plan.Query.GroupBy)
+
+	label := npsEncoding("label", `{"field":"count","agg":"sum"}`)
+
+	plan, err = compileNPS(t, label)
+	require.NoError(t, err)
+	assert.Equal(t, want, plan.Query.Measures)
+
+	_, err = compileNPS(t, `,"sort":[{"field":"`+exprNPS+`"}]`)
+	require.Error(t, err)
+	assert.Equal(t, apperr.CodeInvalidInput, apperr.Code(err))
+}
+
+// TestCompile_DerivedRefIsQuantitative tests the mark a derived column infers.
+//
+// Why this test is important:
+//   - A derived ref has no name in the cube and no aggregate of its own; read as a
+//     dimension it would infer a text table and pass as a cell-grid shelf
+//
+// What it tests:
+//   - the NPS column alone infers bar (Q alone), and an explicit text mark wins
+//   - segment_1 × NPS infers bar (O×Q)
+//   - a cell mark with the NPS column on a shelf is CodeInvalidInput
+func TestCompile_DerivedRefIsQuantitative(t *testing.T) {
+	t.Parallel()
+
+	segmentRows := `,"rows":{"field":"` + npsSegment + `"}`
+
+	for members, want := range map[string]types.Mark{
+		"":               types.MarkBar,
+		`,"mark":"text"`: types.MarkText,
+		segmentRows:      types.MarkBar,
+	} {
+		plan, err := compileNPS(t, members)
+		require.NoError(t, err, members)
+		require.Len(t, plan.Panes, 1, members)
+		assert.Equal(t, want, plan.Marks[plan.Panes[0]], members)
+	}
+
+	cell := segmentRows + `,"mark":"cell"` +
+		npsEncoding("color", `{"field":"count","agg":"sum"}`)
+
+	_, err := compileNPS(t, cell)
+	require.Error(t, err)
+	assert.Equal(t, apperr.CodeInvalidInput, apperr.Code(err))
+}
+
+// TestDrill_KeepsDerivedRef pins how Drill treats a derived ref.
+//
+// Why this test is important:
+//   - Drilling a segment beside an NPS column must keep the expression; dropping it
+//     would silently turn the column into an empty field
+//
+// What it tests:
+//   - drilling segment_1 in segment_1 × NPS yields segment_2 × NPS with Expr intact
+//   - drilling on the expression text is CodeInvalidInput: it is in no hierarchy
+func TestDrill_KeepsDerivedRef(t *testing.T) {
+	t.Parallel()
+
+	const segmentChild = "segment_2"
+
+	cube := npsCube()
+	cube.Fields.Add(listquery.String(segmentChild))
+
+	cube.Hierarchies = [][]string{{npsSegment, segmentChild}}
+
+	spec, err := chartspec.Parse(
+		[]byte(npsSpec(`,"rows":{"field":"`+npsSegment+`"}`)),
+		cube.Fields,
+	)
+	require.NoError(t, err)
+
+	drilled, err := chartspec.Drill(&spec, cube, npsSegment)
+	require.NoError(t, err)
+	assert.Equal(t, segmentChild, drilled.Rows.Field.Name)
+	assert.Equal(t, exprNPS, drilled.Columns.Field.Expr)
+
+	_, err = chartspec.Drill(&spec, cube, exprNPS)
+	require.Error(t, err)
+	assert.Equal(t, apperr.CodeInvalidInput, apperr.Code(err))
+}
+
 // TestCompile_RejectsWithCodedInvalidInput tests the compile-time rejections.
 //
 // Why this test is important:
@@ -264,7 +393,7 @@ func TestDrill_TeamToWorkspace(t *testing.T) {
 			Args:  []*types.AlgebraExpr{leaf(textTeam, ""), leaf(textModel, "")},
 			Field: nil,
 		}
-		row.Detail = []types.FieldRef{{Name: textTeam, Agg: ""}}
+		row.Detail = []types.FieldRef{{Name: textTeam, Agg: "", Expr: ""}}
 		row.Sort = []types.OrderField{
 			fixtures.Build(func(row *types.OrderField) {
 				row.Field = textTeam
@@ -315,20 +444,28 @@ func testDrillTeamToWorkspaceChecksSpec(t *testing.T,
 
 	assert.Equal(
 		t,
-		&types.FieldRef{Name: textWorkspace, Agg: ""},
+		&types.FieldRef{Name: textWorkspace, Agg: "", Expr: ""},
 		drilled.Rows.Args[0].Field,
 	)
-	assert.Equal(t, &types.FieldRef{Name: textModel, Agg: ""}, drilled.Rows.Args[1].Field)
-	assert.Equal(t, []types.FieldRef{{Name: textWorkspace, Agg: ""}}, drilled.Detail)
 	assert.Equal(
 		t,
-		&types.FieldRef{Name: textTeam, Agg: ""},
+		&types.FieldRef{Name: textModel, Agg: "", Expr: ""},
+		drilled.Rows.Args[1].Field,
+	)
+	assert.Equal(
+		t,
+		[]types.FieldRef{{Name: textWorkspace, Agg: "", Expr: ""}},
+		drilled.Detail,
+	)
+	assert.Equal(
+		t,
+		&types.FieldRef{Name: textTeam, Agg: "", Expr: ""},
 		spec.Rows.Args[0].Field,
 		"input spec unchanged",
 	)
 	assert.Equal(
 		t,
-		[]types.FieldRef{{Name: textTeam, Agg: ""}},
+		[]types.FieldRef{{Name: textTeam, Agg: "", Expr: ""}},
 		spec.Detail,
 		"input detail unchanged",
 	)
@@ -370,7 +507,7 @@ func shapeSpec(mode types.Stack) types.ChartSpec {
 		row.Columns = leaf(textTokensIn, types.AggSum)
 		row.Mark = types.MarkBar
 		row.Stack = mode
-		row.Encodings.Color = &types.FieldRef{Name: shapeSentiment, Agg: ""}
+		row.Encodings.Color = &types.FieldRef{Name: shapeSentiment, Agg: "", Expr: ""}
 	})
 }
 
@@ -392,7 +529,11 @@ func TestCompile_CellMarkNeedsDimensionsAndAMeasureColour(t *testing.T) {
 			row.Rows = leaf(textTeam, "")
 			row.Columns = leaf(textModel, "")
 			row.Mark = types.MarkCell
-			row.Encodings.Color = &types.FieldRef{Name: textTokensIn, Agg: types.AggSum}
+			row.Encodings.Color = &types.FieldRef{
+				Name: textTokensIn,
+				Agg:  types.AggSum,
+				Expr: "",
+			}
 			edit(row)
 		})
 	}
@@ -408,7 +549,7 @@ func TestCompile_CellMarkNeedsDimensionsAndAMeasureColour(t *testing.T) {
 			row.Columns = leaf(textTokensIn, types.AggSum)
 		}),
 		"colour is a dimension": cellSpec(func(row *types.ChartSpec) {
-			row.Encodings.Color = &types.FieldRef{Name: textTeam, Agg: ""}
+			row.Encodings.Color = &types.FieldRef{Name: textTeam, Agg: "", Expr: ""}
 		}),
 		"no colour": cellSpec(func(row *types.ChartSpec) {
 			row.Encodings.Color = nil

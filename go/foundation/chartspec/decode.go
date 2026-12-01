@@ -301,7 +301,7 @@ func (d decoder) fieldRef(h Hash) (*types.FieldRef, error) {
 	return fieldRefOf(n)
 }
 
-// fieldRefOf reads a fetched chart_field_ref node.
+// fieldRefOf reads a fetched chart_field_ref node, a derived measure's expr included.
 func fieldRefOf(node Node) (*types.FieldRef, error) {
 	name, err := fieldOf[string](node, memberField)
 	if err != nil {
@@ -313,7 +313,12 @@ func fieldRefOf(node Node) (*types.FieldRef, error) {
 		return nil, err
 	}
 
-	return &types.FieldRef{Name: name, Agg: types.Aggregate(agg)}, nil
+	expr, err := fieldOf[string](node, memberExpr)
+	if err != nil {
+		return nil, err
+	}
+
+	return &types.FieldRef{Name: name, Agg: types.Aggregate(agg), Expr: expr}, nil
 }
 
 // shelf decodes the shelf expression at h, at depth; callers skip an absent shelf.

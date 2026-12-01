@@ -72,17 +72,32 @@ const (
 	MarkCell Mark = "cell"
 )
 
-// FieldRef references one cube field on a shelf; Agg is set for a measure and empty for a
-// dimension. Wire form: {"field":"team"} or {"field":"tokens_in","agg":"sum"}.
+// FieldRef references one cube field on a shelf, or a measure derived from several. Agg
+// is set for a measure and empty for a dimension; Expr, when set, makes the reference a
+// derived measure (arithmetic over the same cube's aggregates, parsed by
+// chartspec.ParseExpr) and Name and Agg stay empty. Wire form: {"field":"team"},
+// {"field":"tokens_in","agg":"sum"} or {"expr":"sum(a) / sum(b)"}.
 type FieldRef struct {
-	// Name is the cube field name.
-	Name string `json:"field"`
-	// Agg is the aggregation for a measure; empty for a dimension.
+	// Name is the cube field name; empty for a derived measure.
+	Name string `json:"field,omitempty"`
+	// Agg is the aggregation for a measure; empty for a dimension or a derived measure.
 	Agg Aggregate `json:"agg,omitempty"`
+	// Expr is a derived measure's expression text; empty for a cube field.
+	Expr string `json:"expr,omitempty"`
 }
 
-// Key renders the reference as a stable label: "team" or "sum(tokens_in)".
+// IsDerived reports whether the reference is a derived measure (Expr is set).
+func (r FieldRef) IsDerived() bool {
+	return r.Expr != ""
+}
+
+// Key renders the reference as a stable label: "team", "sum(tokens_in)", or a derived
+// measure's expression text verbatim.
 func (r FieldRef) Key() string {
+	if r.IsDerived() {
+		return r.Expr
+	}
+
 	if r.Agg == AggNone {
 		return r.Name
 	}
@@ -98,6 +113,8 @@ type algebraWire struct {
 	Field string `json:"field,omitempty"`
 	// Agg is the leaf's aggregation.
 	Agg Aggregate `json:"agg,omitempty"`
+	// Expr is a derived-measure leaf's expression text.
+	Expr string `json:"expr,omitempty"`
 	// Args are the operator's operands.
 	Args []*AlgebraExpr `json:"args,omitempty"`
 }

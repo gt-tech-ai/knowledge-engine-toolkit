@@ -186,27 +186,66 @@ func validateFields(
 		return nil, err
 	}
 
-	for _, ref := range spec.Encodings.Fields() {
-		err := validateRef(ref, fieldMap)
-		if err != nil {
-			return nil, err
-		}
-
-		keys[ref.Key()] = true
+	err = validateEncodings(spec.Encodings, fieldMap, keys)
+	if err != nil {
+		return nil, err
 	}
 
 	return keys, nil
 }
 
-// validateDetail checks that each detail field is a declared, unaggregated dimension.
+// validateEncodings checks every encoding's field reference, refusing a derived
+// color, size or shape, and records each Key in keys.
+func validateEncodings(
+	enc types.Encodings,
+	fieldMap *listquery.Map,
+	keys map[string]bool,
+) error {
+	err := validateDerivedChannels(enc)
+	if err != nil {
+		return err
+	}
+
+	for _, ref := range enc.Fields() {
+		err := validateRef(ref, fieldMap)
+		if err != nil {
+			return err
+		}
+
+		keys[ref.Key()] = true
+	}
+
+	return nil
+}
+
+// validateDerivedChannels refuses a derived measure as the color, size or shape
+// encoding, which group or scale marks by a field; a derived label is allowed.
+func validateDerivedChannels(enc types.Encodings) error {
+	for _, ref := range []*types.FieldRef{enc.Color, enc.Size, enc.Shape} {
+		if ref != nil && ref.IsDerived() {
+			return invalid(
+				"derived field " + ref.Expr + " cannot color, size or shape marks",
+			)
+		}
+	}
+
+	return nil
+}
+
+// validateDetail checks that each detail field is a declared, unaggregated dimension;
+// a derived measure is refused.
 func validateDetail(
 	detail []types.FieldRef,
-	m *listquery.Map,
+	fieldMap *listquery.Map,
 	keys map[string]bool,
 ) error {
 	for _, ref := range detail {
-		f, ok := m.Lookup(ref.Name)
-		if !ok || f.Role == listquery.RoleMeasure || ref.Agg != types.AggNone {
+		if ref.IsDerived() {
+			return invalid("detail field " + ref.Expr + " is derived, not a dimension")
+		}
+
+		field, found := fieldMap.Lookup(ref.Name)
+		if !found || field.Role == listquery.RoleMeasure || ref.Agg != types.AggNone {
 			return invalid("detail field " + ref.Name + " is not a declared dimension")
 		}
 
@@ -285,14 +324,15 @@ func validateShelfOperator(
 	return nil
 }
 
-// validateShelfLeaf checks a field leaf carries no operator and records its Key.
+// validateShelfLeaf checks a field or expression leaf carries no operator and records
+// its Key.
 func validateShelfLeaf(
 	algebraExpr *types.AlgebraExpr,
 	fieldMap *listquery.Map,
 	keys map[string]bool,
 ) error {
 	if algebraExpr.Op != "" || len(algebraExpr.Args) > 0 {
-		return invalid("a shelf node is either a field or an operator")
+		return invalid("a shelf node is one of a field, an expression or an operator")
 	}
 
 	keys[algebraExpr.Field.Key()] = true
@@ -301,29 +341,86 @@ func validateShelfLeaf(
 }
 
 // validateRef checks one field reference against m: allow-listed, and aggregated
-// iff it is a measure, with a permitted aggregate.
+// iff it is a measure, with a permitted aggregate. A derived measure is checked by
+// validateDerived instead.
 func validateRef(ref types.FieldRef, m *listquery.Map) error {
+	if ref.IsDerived() {
+		return validateDerived(ref, m)
+	}
+
 	field, ok := m.Lookup(ref.Name)
 	if !ok {
 		return invalid("unknown field " + ref.Name)
 	}
 
 	if field.Role == listquery.RoleMeasure {
-		if ref.Agg == types.AggNone {
-			return invalid("measure " + ref.Name + " needs an aggregate")
-		}
-
-		if !field.Allows(ref.Agg) {
-			return invalid(
-				"aggregate " + string(ref.Agg) + " is not permitted on " + ref.Name,
-			)
-		}
-
-		return nil
+		return validateMeasure(ref, &field)
 	}
 
 	if ref.Agg != types.AggNone {
 		return invalid("aggregate " + string(ref.Agg) + " on non-measure " + ref.Name)
+	}
+
+	return nil
+}
+
+// validateMeasure checks a measure reference carries an aggregate field permits.
+func validateMeasure(ref types.FieldRef, field *listquery.Field) error {
+	if ref.Agg == types.AggNone {
+		return invalid("measure " + ref.Name + " needs an aggregate")
+	}
+
+	if !field.Allows(ref.Agg) {
+		return invalid(
+			"aggregate " + string(ref.Agg) + " is not permitted on " + ref.Name,
+		)
+	}
+
+	return nil
+}
+
+// validateDerived checks a derived measure against fieldMap: it sets only Expr, the
+// text parses (ParseExpr), and every input is a declared measure that permits its
+// aggregate.
+func validateDerived(ref types.FieldRef, fieldMap *listquery.Map) error {
+	if ref.Name != "" || ref.Agg != types.AggNone {
+		return invalid("derived field " + ref.Expr + " sets expr only")
+	}
+
+	expr, err := ParseExpr(ref.Expr)
+	if err != nil {
+		return err
+	}
+
+	for _, input := range expr.Refs() {
+		err := validateDerivedInput(input, ref.Expr, fieldMap)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// validateDerivedInput checks one input of the derived measure text is a declared
+// measure of fieldMap that permits its aggregate.
+func validateDerivedInput(
+	input types.FieldRef,
+	text string,
+	fieldMap *listquery.Map,
+) error {
+	field, ok := fieldMap.Lookup(input.Name)
+	if !ok || field.Role != listquery.RoleMeasure {
+		return invalid(
+			"measure input " + input.Name + " in " + text + " is not a declared measure",
+		)
+	}
+
+	if !field.Allows(input.Agg) {
+		return invalid(
+			"aggregate " + string(input.Agg) + " is not permitted on " +
+				input.Name + " in " + text,
+		)
 	}
 
 	return nil

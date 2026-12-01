@@ -575,10 +575,29 @@ by a measure; `Compile` rejects a measure on a shelf or a colour that is not a m
 dimension has none). `Reduce` carries `percent: percent_of_total` and `min_cell`. Both travel as
 scalar members of the spec node, so a spec without them keeps its hash. `(*Plan).Shape` applies them
 to the cells a query returned, in order: `ApplyMinCell` suppresses each cell backed by fewer than
-`min_cell` observations (value 0, `Suppressed` set), `PercentOfTotal` turns the visible values into
-shares, and `StackCells` returns each cell's `Segment`. The floor needs the population, which
-`core/interfaces.CountSource` answers (a mock ships in `tests/mocks`); a population below the floor is
-`FAILED_PRECONDITION`, and a floor with no count source is `INVALID_INPUT`.
+`min_cell` observations (value 0, `Suppressed` set) and then applies `Complement`, `PercentOfTotal`
+turns the visible values into shares, and `StackCells` returns each cell's `Segment`. The floor needs
+the population, which `core/interfaces.CountSource` answers (a mock ships in `tests/mocks`); a
+population below the floor is `FAILED_PRECONDITION`, and a floor with no count source is
+`INVALID_INPUT`.
+
+`Complement` is complementary suppression. One hidden cell beside visible ones is the row total minus
+the rest, so in a row with exactly one suppressed cell and at least one visible cell, the visible cell
+with the smallest `Count` (the first, on a tie) is hidden too. A row is the cells whose `Cell.Key`
+agrees on every element but the last, so the caller orders `Key` with the column dimension last; a
+one-element key makes the whole pane one row, and a zero-length key is a row of its own.
+
+A field reference can also be a derived measure: `FieldRef.Expr` (wire key `expr`, with `Name` and
+`Agg` empty) holds arithmetic over the same cube's aggregates, such as
+`100 * (sum(promoters) - sum(detractors)) / sum(count)`. `ParseExpr` is a whitelist over Go's
+expression parser: binary `+ - * /`, unary `+` and `-`, parentheses, decimal numbers and
+`agg(field)` calls of any aggregate but `count_distinct`, where the field is a Go identifier that is
+not a keyword (`sum(type)` is refused); text is at most `MaxExprLen` bytes. `Parse` checks every input
+is a measure that permits its aggregate, and `Compile` adds the inputs to the query as measures. The
+caller's reducer evaluates `Expr.Eval` after the group-by from the row's own aggregates; a missing input, a
+zero divisor or a non-finite result is no value, never `Inf`, `NaN` or 0. A derived ref is
+quantitative for mark inference, may sit on a shelf or be the label, and cannot be a sort key, a
+drill target, a detail field or a colour, size or shape encoding.
 
 `core/interfaces.AnalyticsStore` (`Aggregate` → a pull-based, page-at-a-time `RowStream`; idempotent
 `Write`; optional `AnalyticsCompactor`) is built by `clients/analytics` (`KindStub` default,
