@@ -36,6 +36,10 @@ type Plan struct {
 	// Reduce is the privacy floor and share Shape applies; its zero value does
 	// neither.
 	Reduce types.Reduce
+	// Derived is each derived ref's parsed expression, keyed by its FieldRef.Key (the
+	// expression text): a reducer evaluates it over a row's aggregates after the
+	// group-by. Empty when the spec has no derived ref.
+	Derived map[string]Expr
 	// Query is the store query answering every pane.
 	Query types.AggregateQuery
 }
@@ -43,8 +47,11 @@ type Plan struct {
 // Compile turns a parsed spec into its Plan: the pane table is rows × columns of
 // the normalized shelves; the query groups by every shelf dimension (and the time
 // field) plus Detail and encoded dimensions, computes every shelf and encoded
-// measure, and carries the filter, range, grain and sort. Each pane's mark is the
-// spec's Mark or the inference O×O→text, O×Q→bar, T×Q→line, Q×Q→point. A cube
+// measure, and carries the filter, range, grain and sort. A derived ref is not a
+// store column: the query fetches each of its aggregate inputs once (deduplicated with
+// the other measures by Key), and Plan.Derived carries its parsed expression for the
+// reducer. Each pane's mark is the spec's Mark or the inference O×O→text, O×Q→bar,
+// T×Q→line, Q×Q→point, a derived ref counting as quantitative. A cube
 // mismatch, a cube without Fields, an undeclared grain, a count_distinct measure
 // (which additive partials cannot answer), a cell mark without dimension shelves and a
 // measure colour, a diverging stack whose colour dimension declares no valid polarity,
@@ -67,13 +74,14 @@ func Compile(specRef *types.ChartSpec, cube listquery.Schema) (Plan, error) {
 		return Plan{}, err
 	}
 
-	query, err := aggregateQuery(&spec, rows, cols)
+	query, derived, err := aggregateQuery(&spec, rows, cols)
 	if err != nil {
 		return Plan{}, err
 	}
 
 	plan := Plan{
 		Query:    query,
+		Derived:  derived,
 		Marks:    make(map[PaneKey]types.Mark, len(rows)*len(cols)),
 		Panes:    nil,
 		Filter:   spec.FilterTree,
@@ -151,12 +159,13 @@ func addRowPanes(
 	}
 }
 
-// aggregateQuery derives the group-by and measure lists of the spec's one query
-// and checks that every sort key is one of them.
+// aggregateQuery derives the group-by and measure lists of the spec's one query, and
+// the parsed derived expressions by Key, and checks that every sort key is one of the
+// group-by or measure keys.
 func aggregateQuery(
 	specRef *types.ChartSpec,
 	rows, cols []Tuple,
-) (types.AggregateQuery, error) {
+) (types.AggregateQuery, map[string]Expr, error) {
 	spec := *specRef
 
 	currentQueryBuilder := queryBuilder{
@@ -173,25 +182,26 @@ func aggregateQuery(
 			Limit:       0,
 		},
 		seenMeasure: map[string]bool{},
+		derived:     map[string]Expr{},
 	}
 
 	for _, ref := range queryRefs(&spec, rows, cols) {
 		err := currentQueryBuilder.add(ref)
 		if err != nil {
-			return types.AggregateQuery{}, err
+			return types.AggregateQuery{}, nil, err
 		}
 	}
 
 	for _, o := range spec.Sort {
 		if !slices.Contains(currentQueryBuilder.query.GroupBy, o.Field) &&
 			!currentQueryBuilder.seenMeasure[o.Field] {
-			return types.AggregateQuery{}, invalid(
+			return types.AggregateQuery{}, nil, invalid(
 				"sort key " + o.Field + " is neither grouped by nor computed",
 			)
 		}
 	}
 
-	return currentQueryBuilder.query, nil
+	return currentQueryBuilder.query, currentQueryBuilder.derived, nil
 }
 
 // queryBuilder accumulates the group-by and measure lists of a query.
@@ -199,12 +209,20 @@ type queryBuilder struct {
 	// seenMeasure holds the measure keys already added.
 	seenMeasure map[string]bool
 
+	// derived holds each derived ref's parsed expression by Key.
+	derived map[string]Expr
+
 	// query is the query built so far.
 	query types.AggregateQuery
 }
 
-// add files ref as a group-by or a measure, once each; count_distinct is rejected.
+// add files ref as a group-by or a measure, once each; count_distinct is rejected. A
+// derived ref adds its inputs instead (see addDerived).
 func (b *queryBuilder) add(ref types.FieldRef) error {
+	if ref.IsDerived() {
+		return b.addDerived(ref)
+	}
+
 	if ref.Agg == types.AggNone {
 		if !slices.Contains(b.query.GroupBy, ref.Name) {
 			b.query.GroupBy = append(b.query.GroupBy, ref.Name)
@@ -219,8 +237,33 @@ func (b *queryBuilder) add(ref types.FieldRef) error {
 
 	if !b.seenMeasure[ref.Key()] {
 		b.seenMeasure[ref.Key()] = true
-		b.query.Measures = append(b.query.Measures, types.MeasureRef(ref))
+		b.query.Measures = append(
+			b.query.Measures,
+			types.MeasureRef{Name: ref.Name, Agg: ref.Agg},
+		)
 	}
+
+	return nil
+}
+
+// addDerived adds each aggregate input of a derived ref as a measure, deduplicated with
+// every other measure by Key, and records the parsed expression under the ref's Key.
+// The derived ref itself is not a store column: the reducer computes it after the
+// group-by, so it is neither a measure nor a sort key of the query.
+func (b *queryBuilder) addDerived(ref types.FieldRef) error {
+	expr, err := ParseExpr(ref.Expr)
+	if err != nil {
+		return err
+	}
+
+	for _, input := range expr.Refs() {
+		err := b.add(input)
+		if err != nil {
+			return err
+		}
+	}
+
+	b.derived[ref.Key()] = expr
 
 	return nil
 }

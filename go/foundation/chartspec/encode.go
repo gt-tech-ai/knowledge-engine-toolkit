@@ -50,6 +50,7 @@ const (
 	memberArgs      = "args"
 	memberField     = "field"
 	memberAgg       = "agg"
+	memberExpr      = "expr"
 	memberColor     = "color"
 	memberSize      = "size"
 	memberShape     = "shape"
@@ -271,7 +272,8 @@ func (e *encoder) sortList(sorts []types.OrderField) ([]Hash, error) {
 	return out, nil
 }
 
-// fieldRef encodes a field reference; nil is absent.
+// fieldRef encodes a field reference, a derived measure's expr included; nil is
+// absent. A zero member is omitted, so a plain field's node hashes as it always has.
 func (e *encoder) fieldRef(ref *types.FieldRef) (Hash, error) {
 	if ref == nil {
 		return Hash{}, nil
@@ -280,6 +282,7 @@ func (e *encoder) fieldRef(ref *types.FieldRef) (Hash, error) {
 	n := Node{Kind: kindFieldRef, Fields: nil, Children: nil, Lists: nil}
 	setField(&n, memberField, ref.Name)
 	setField(&n, memberAgg, string(ref.Agg))
+	setField(&n, memberExpr, ref.Expr)
 
 	return e.put(n)
 }

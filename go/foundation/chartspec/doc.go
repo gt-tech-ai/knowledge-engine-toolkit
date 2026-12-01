@@ -8,6 +8,15 @@
 // child in the cube's hierarchy; and the reducer (Partial, Merge, Finalize)
 // combines additive partials and mergeable DDSketch quantile sketches.
 //
+// A field reference may be a derived measure (types.FieldRef.Expr): ParseExpr reads
+// + - * / over aggregates of the cube's own fields and decimal numbers, where each
+// input is agg(field) with a field name that is a Go identifier and not a keyword
+// (sum(type) is refused). Compile adds the inputs to the query and the parsed
+// expressions to Plan.Derived, and Expr.Eval computes the value after the group-by,
+// giving no value on a zero divisor. Shaping hides cells under the min_cell floor
+// with ApplyMinCell, which also applies Complement so no lone hidden cell can be
+// backed out of its row's total.
+//
 // Encode splits a spec into content-addressed Nodes, each addressed by the SHA-256 of
 // its RFC 8785 canonical JSON, so equal subtrees share one node and a leaf change
 // re-addresses only the nodes on its path to the root. Decode rebuilds a spec from a

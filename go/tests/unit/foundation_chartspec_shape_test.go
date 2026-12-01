@@ -23,8 +23,6 @@ const (
 	shapeTestTiny = int64(4)
 	// shapeTestTolerance is the float comparison slack.
 	shapeTestTolerance = 1e-9
-	// shapeTestQuarter is the share of the visible total the smaller cell holds.
-	shapeTestQuarter = 0.25
 	// shapeTestWhole is the span a normalized group fills.
 	shapeTestWhole = 1.0
 	// shapeTestZero is the line a diverging stack grows away from.
@@ -78,7 +76,9 @@ func shapeCells() []chartspec.Cell {
 //
 // What it tests:
 //   - counts 3, 10 and 30 under min_cell 5 with percent of total suppress the
-//     3-cell and give shares 0.25 and 0.75, stacked end to end
+//     3-cell and, by complementary suppression, the 10-cell beside it; the 30-cell
+//     holds the whole share, so a zero stack ends at 1 and the hidden cells draw
+//     segments of no length
 //   - a normalized stack of the shares ends at 1
 //   - a diverging stack of a negative and a positive cell puts the negative below 0
 //     and the positive above it
@@ -95,8 +95,9 @@ func TestChartspecShape_AppliesFloorPercentThenStack(t *testing.T) {
 	require.Len(t, shaped.Cells, len(shapeCells()))
 	require.Len(t, shaped.Segments, len(shapeCells()))
 	assert.True(t, shaped.Cells[0].Suppressed)
-	assert.InDelta(t, shapeTestQuarter, shaped.Cells[1].Value, shapeTestTolerance)
-	assert.InDelta(t, shapeTestQuarter, shaped.Segments[1].End, shapeTestTolerance)
+	assert.True(t, shaped.Cells[1].Suppressed)
+	assert.InDelta(t, shapeTestZero, shaped.Segments[1].End, shapeTestTolerance)
+	assert.InDelta(t, shapeTestWhole, shaped.Cells[2].Value, shapeTestTolerance)
 	assert.InDelta(t, shapeTestWhole, shaped.Segments[2].End, shapeTestTolerance)
 
 	normal := shapeReduced(t, types.StackNormalize)

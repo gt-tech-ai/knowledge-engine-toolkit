@@ -163,3 +163,50 @@ const (
 	// stackMinCell is the min_cell of cellSpecJSON.
 	stackMinCell = 5
 )
+
+// TestChartSpec_DerivedFieldRoundTrip tests the JSON form of a shelf leaf: a field, an
+// aggregated field and a derived expression.
+//
+// Why this test is important:
+//   - A derived measure is saved and reopened as a shelf leaf; one that loses its
+//     expression, or decodes as a field, would draw a different chart than was saved
+//
+// What it tests:
+//   - {"field":"team"}, {"field":"tokens","agg":"sum"} and {"expr":"sum(a)/sum(b)"}
+//     decode to the matching FieldRef (only the last is derived, keyed by its text)
+//     and encode back to the same JSON
+//   - a leaf with both field and expr, or with neither and no op, is CodeInvalidInput.
+func TestChartSpec_DerivedFieldRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	derivedWire := `{"expr":"sum(a)/sum(b)"}`
+	leaves := map[string]types.FieldRef{
+		`{"field":"team"}`: {Name: textTeam, Agg: types.AggNone, Expr: ""},
+		`{"field":"tokens","agg":"sum"}`: {
+			Name: "tokens", Agg: types.AggSum, Expr: "",
+		},
+		derivedWire: {Name: "", Agg: types.AggNone, Expr: exprRatio},
+	}
+
+	for wire, want := range leaves {
+		var leaf types.AlgebraExpr
+
+		require.NoError(t, json.Unmarshal([]byte(wire), &leaf), wire)
+		require.NotNil(t, leaf.Field, wire)
+		assert.Equal(t, want, *leaf.Field, wire)
+		assert.Equal(t, want.Expr != "", leaf.Field.IsDerived(), wire)
+
+		out, err := json.Marshal(leaf)
+		require.NoError(t, err, wire)
+		assert.JSONEq(t, wire, string(out), wire)
+	}
+
+	assert.Equal(t, exprRatio, leaves[derivedWire].Key())
+
+	for _, wire := range []string{`{"field":"a","expr":"sum(a)"}`, `{"agg":"sum"}`} {
+		var leaf types.AlgebraExpr
+
+		err := json.Unmarshal([]byte(wire), &leaf)
+		assert.Equal(t, apperr.CodeInvalidInput, apperr.Code(err), wire)
+	}
+}

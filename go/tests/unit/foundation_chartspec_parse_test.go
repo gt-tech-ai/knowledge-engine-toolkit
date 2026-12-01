@@ -63,14 +63,26 @@ func TestChartSpecParse_AcceptsValidSpec(t *testing.T) {
 
 	assert.Equal(t, textGenaiCalls, spec.Cube)
 	assert.Equal(t, types.AlgebraCross, spec.Rows.Op)
-	assert.Equal(t, &types.FieldRef{Name: textTeam, Agg: ""}, spec.Rows.Args[0].Field)
 	assert.Equal(
 		t,
-		&types.FieldRef{Name: textTokensIn, Agg: types.AggSum},
+		&types.FieldRef{Name: textTeam, Agg: "", Expr: ""},
+		spec.Rows.Args[0].Field,
+	)
+	assert.Equal(
+		t,
+		&types.FieldRef{Name: textTokensIn, Agg: types.AggSum, Expr: ""},
 		spec.Columns.Field,
 	)
-	assert.Equal(t, []types.FieldRef{{Name: textWorkspace, Agg: ""}}, spec.Detail)
-	assert.Equal(t, &types.FieldRef{Name: textModel, Agg: ""}, spec.Encodings.Color)
+	assert.Equal(
+		t,
+		[]types.FieldRef{{Name: textWorkspace, Agg: "", Expr: ""}},
+		spec.Detail,
+	)
+	assert.Equal(
+		t,
+		&types.FieldRef{Name: textModel, Agg: "", Expr: ""},
+		spec.Encodings.Color,
+	)
 	assert.Equal(
 		t,
 		[]types.OrderField{
@@ -177,6 +189,89 @@ func TestChartSpecParse_RejectsWithCodedInvalidInput(t *testing.T) {
 	assert.Equal(t, apperr.CodeInvalidInput, apperr.Code(err), "nil allow-list")
 }
 
+// npsCubeMap is an interview-shaped allow-list: a segment dimension and the promoter,
+// detractor and answer counts as sum-only measures.
+func npsCubeMap() *listquery.Map {
+	return listquery.NewMap().Add(
+		listquery.String(npsSegment),
+		new(listquery.Float(fieldPromoters)).AsMeasure(types.AggSum),
+		new(listquery.Float(fieldDetractors)).AsMeasure(types.AggSum),
+		new(listquery.Float(fieldCount)).AsMeasure(types.AggSum),
+	)
+}
+
+// npsSpec is an interview spec whose columns are the NPS expression and whose rows,
+// detail and encodings are the given JSON members (each with a leading comma, or "").
+func npsSpec(members string) string {
+	return `{"cube":"interview_answers","columns":` + npsDerived(exprNPS) + members + "}"
+}
+
+// npsDerived is the JSON of a derived field over the expression text.
+func npsDerived(text string) string {
+	return `{"expr":"` + text + `"}`
+}
+
+// npsRows is the rows member placing the derived field over text.
+func npsRows(text string) string {
+	return `,"rows":` + npsDerived(text)
+}
+
+// npsEncoding is the encodings member putting the field JSON value on channel.
+func npsEncoding(channel, value string) string {
+	return `,"encodings":{"` + channel + `":` + value + "}"
+}
+
+// TestChartSpecParse_DerivedRefs tests the allow-list check of derived measures.
+//
+// Why this test is important:
+//   - An expression names its own inputs; without the check an input could reach the
+//     store unlisted, or a derived value could be grouped or scaled by as if it were a
+//     field
+//
+// What it tests:
+//   - the NPS spec parses, with a derived label
+//   - an unknown input, a dimension input, a disallowed aggregate, count_distinct,
+//     expr together with field, a derived detail entry and a derived color, size or
+//     shape encoding are each CodeInvalidInput naming the field or expression, and a
+//     sort key naming the derived expression is CodeInvalidInput at Parse, as Compile
+//     would refuse it
+//   - Parse leaves a typed caller's spec unchanged.
+func TestChartSpecParse_DerivedRefs(t *testing.T) {
+	t.Parallel()
+
+	countSum := npsDerived(exprCountSum)
+	label := npsEncoding("label", countSum)
+	spec, err := chartspec.Parse([]byte(npsSpec(label)), npsCubeMap())
+	require.NoError(t, err)
+	assert.Equal(t, exprNPS, spec.Columns.Field.Key())
+
+	cases := map[string]string{
+		"nope":           npsRows("sum(nope)"),
+		npsSegment:       npsRows("sum(" + npsSegment + ")"),
+		"avg":            npsRows("avg(promoters)"),
+		"count_distinct": npsRows("count_distinct(promoters)"),
+		"sets expr only": npsEncoding("label", `{"field":"count","expr":"sum(count)"}`),
+		"detail":         `,"detail":[` + countSum + `]`,
+		"color":          npsEncoding("color", countSum),
+		"size":           npsEncoding("size", countSum),
+		"shape":          npsEncoding("shape", countSum),
+		"sort key":       `,"sort":[{"field":"` + exprNPS + `"}]`,
+	}
+
+	for want, members := range cases {
+		_, parseErr := chartspec.Parse([]byte(npsSpec(members)), npsCubeMap())
+		require.Error(t, parseErr, want)
+		assert.Equal(t, apperr.CodeInvalidInput, apperr.Code(parseErr), want)
+		assert.Contains(t, parseErr.Error(), want)
+	}
+
+	typed := spec
+
+	_, err = chartspec.Validate(&typed, npsCubeMap())
+	require.NoError(t, err)
+	assert.Equal(t, spec, typed)
+}
+
 // TestParse_StructuredFilterEqualsGrammarFilter tests that a spec whose filter is built
 // as a FilterNode tree and one whose filter arrives as grammar JSON compile to the same
 // Plan.
@@ -269,7 +364,7 @@ func TestChartSpecValidate_MatchesParse(t *testing.T) {
 
 	decoded.Rows = &types.AlgebraExpr{
 		Op:    types.AlgebraCross,
-		Field: &types.FieldRef{Name: textTeam, Agg: ""},
+		Field: &types.FieldRef{Name: textTeam, Agg: "", Expr: ""},
 		Args:  nil,
 	}
 	_, err = chartspec.Validate(&decoded, chartCubeMap())

@@ -17,15 +17,16 @@ const (
 	kindTemporal
 )
 
-// kindOf classifies a tuple by its innermost field: an aggregated reference is
-// quantitative, the cube's time field temporal, anything else (or no field) ordinal.
+// kindOf classifies a tuple by its innermost field: an aggregated or derived reference
+// is quantitative, the cube's time field temporal, anything else (or no field)
+// ordinal.
 func kindOf(t Tuple, fields *listquery.Map) fieldKind {
 	if len(t.Fields) == 0 {
 		return kindOrdinal
 	}
 
 	last := t.Fields[len(t.Fields)-1]
-	if last.Agg != types.AggNone {
+	if last.Agg != types.AggNone || last.IsDerived() {
 		return kindQuantitative
 	}
 

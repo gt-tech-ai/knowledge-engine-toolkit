@@ -180,7 +180,8 @@ func TestEncode_ReorderChangesOnlyParent(t *testing.T) {
 //
 // What it tests:
 //   - each corpus spec encodes to its pinned root hash and distinct-node count, and the
-//     root is one of the tree's nodes.
+//     root is one of the tree's nodes; the derived-measure case gives each expression
+//     its own chart_field_ref node, and the cases without one keep their old roots.
 func TestEncode_GoldenSpecRoots(t *testing.T) {
 	t.Parallel()
 

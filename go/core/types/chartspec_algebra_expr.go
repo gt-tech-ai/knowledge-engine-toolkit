@@ -21,12 +21,18 @@ type AlgebraExpr struct {
 
 // MarshalJSON renders the flattened wire form of the expression.
 func (e AlgebraExpr) MarshalJSON() ([]byte, error) {
-	w := algebraWire{Op: e.Op, Args: e.Args, Field: "", Agg: ""}
+	wire := algebraWire{Op: e.Op, Args: e.Args, Field: "", Agg: "", Expr: ""}
 	if e.Field != nil {
-		w = algebraWire{Field: e.Field.Name, Agg: e.Field.Agg, Op: "", Args: nil}
+		wire = algebraWire{
+			Field: e.Field.Name,
+			Agg:   e.Field.Agg,
+			Expr:  e.Field.Expr,
+			Op:    "",
+			Args:  nil,
+		}
 	}
 
-	out, err := json.Marshal(w)
+	out, err := json.Marshal(wire)
 	if err != nil {
 		return nil, apperr.Wrap(err, apperr.CodeInvalidInput, "chartspec: encode shelf")
 	}
@@ -34,12 +40,13 @@ func (e AlgebraExpr) MarshalJSON() ([]byte, error) {
 	return out, nil
 }
 
-// UnmarshalJSON decodes the flattened wire form: an object with "field" is a
-// leaf, one with "op" an operator node; anything else is CodeInvalidInput.
+// UnmarshalJSON decodes the flattened wire form: an object with "field" is a field
+// leaf, one with "expr" a derived-measure leaf, one with "op" an operator node; any
+// other shape (field and expr together, or none of the three) is CodeInvalidInput.
 func (e *AlgebraExpr) UnmarshalJSON(b []byte) error {
-	var currentAlgebraWire algebraWire
+	var wire algebraWire
 
-	err := json.Unmarshal(b, &currentAlgebraWire)
+	err := json.Unmarshal(b, &wire)
 	if err != nil {
 		return apperr.Wrap(
 			err,
@@ -48,28 +55,45 @@ func (e *AlgebraExpr) UnmarshalJSON(b []byte) error {
 		)
 	}
 
-	switch {
-	case currentAlgebraWire.Field != "" && currentAlgebraWire.Op == "" &&
-		len(currentAlgebraWire.Args) == 0:
-		*e = AlgebraExpr{
-			Field: &FieldRef{Name: currentAlgebraWire.Field, Agg: currentAlgebraWire.Agg},
-			Op:    "",
-			Args:  nil,
-		}
-	case currentAlgebraWire.Field == "" && currentAlgebraWire.Op != "":
-		*e = AlgebraExpr{
-			Op:    currentAlgebraWire.Op,
-			Args:  currentAlgebraWire.Args,
-			Field: nil,
-		}
-	default:
+	node, ok := wire.node()
+	if !ok {
 		return apperr.New(
 			apperr.CodeInvalidInput,
-			"chartspec: a shelf node is either a field or an operator",
+			"chartspec: a shelf node is one of a field, an expression or an operator",
 		)
 	}
 
+	*e = node
+
 	return nil
+}
+
+// node is the expression the wire form describes, or false when it is not exactly one
+// of a field leaf, an expression leaf or an operator node.
+func (w *algebraWire) node() (AlgebraExpr, bool) {
+	if w.Op != "" || len(w.Args) > 0 {
+		valid := w.Op != "" && w.Field == "" && w.Expr == ""
+
+		return AlgebraExpr{Op: w.Op, Args: w.Args, Field: nil}, valid
+	}
+
+	ref, valid := w.leaf()
+
+	return AlgebraExpr{Field: ref, Op: "", Args: nil}, valid
+}
+
+// leaf is the field reference of a leaf: a field (with its aggregate) or an
+// expression (with none), never both.
+func (w *algebraWire) leaf() (*FieldRef, bool) {
+	if w.Field != "" && w.Expr == "" {
+		return &FieldRef{Name: w.Field, Agg: w.Agg, Expr: ""}, true
+	}
+
+	if w.Expr != "" && w.Field == "" && w.Agg == AggNone {
+		return &FieldRef{Name: "", Agg: AggNone, Expr: w.Expr}, true
+	}
+
+	return nil, false
 }
 
 // Shelf is a Rows or Columns shelf: a table-algebra expression (nil = empty shelf).
