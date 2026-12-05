@@ -11,13 +11,14 @@
 //	}
 //	l.Info("application started")
 //
-// Shared utilities (WithCorrelationID, CorrelationID, RedactPII) are available from this
-// package.
+// Shared utilities (WithCorrelationID, CorrelationID, WithAttrs, Attrs, RedactPII) are
+// available from this package.
 package logger
 
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
@@ -147,3 +148,26 @@ func SpanID(ctx context.Context) string {
 func RedactPII(s string) string {
 	return logctx.RedactPII(s)
 }
+
+// MaxContextAttrs is the most attributes one context carries through WithAttrs; a new
+// key past it is dropped.
+const MaxContextAttrs = logctx.MaxAttrs
+
+// WithAttrs returns a child of ctx carrying args (alternating key/value pairs or
+// slog.Attr values, as slog.Logger.With takes them), so every line logged with the
+// child carries them beside its correlation, trace and span ids: through
+// Logger.WithContext, which every decorator's logging layer calls, and through a
+// *slog.Logger from NewSlog given the child (InfoContext and friends). Bind a unit of
+// work's ids once, where it starts:
+//
+//	ctx = logger.WithAttrs(ctx, "document_id", id)
+//
+// Keys are a fixed vocabulary chosen by the code, never derived from data; rebinding
+// a key replaces its value; at most MaxContextAttrs keys are kept
+// (ARCHITECTURE.md#logging).
+func WithAttrs(ctx context.Context, args ...any) context.Context {
+	return logctx.WithAttrs(ctx, args...)
+}
+
+// Attrs returns the attributes WithAttrs bound to ctx, in first-bound order, or nil.
+func Attrs(ctx context.Context) []slog.Attr { return logctx.Attrs(ctx) }

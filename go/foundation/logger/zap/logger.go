@@ -122,22 +122,28 @@ func (l *Logger) With(keysAndValues ...any) interfaces.Logger {
 	return &Logger{inner: l.inner.With(keysAndValues...)}
 }
 
+// contextFieldArgs is the With arguments the correlation, trace and span ids take
+// at most (a key and a value each).
+const contextFieldArgs = 6
+
 // WithContext returns a logger enriched with the correlation, trace, and span
-// IDs found in ctx. The receiver is returned unchanged when none are present.
+// IDs found in ctx, and the attributes logctx.WithAttrs bound to it. The receiver is
+// returned unchanged when none are present.
 func (l *Logger) WithContext(ctx context.Context) interfaces.Logger {
 	// Extract all context fields independently - do NOT early-return on any single empty
 	// field
 	correlationID := logctx.CorrelationID(ctx)
 	traceID := logctx.TraceID(ctx)
 	spanID := logctx.SpanID(ctx)
+	bound := logctx.AttrArgs(ctx)
 
 	// If all fields are empty, return unchanged logger
-	if correlationID == "" && traceID == "" && spanID == "" {
+	if correlationID == "" && traceID == "" && spanID == "" && len(bound) == 0 {
 		return l
 	}
 
 	// Build field list with non-empty values
-	var fields []any
+	fields := make([]any, 0, len(bound)+contextFieldArgs)
 
 	if correlationID != "" {
 		fields = append(fields, textCorrelationID, correlationID)
@@ -150,6 +156,8 @@ func (l *Logger) WithContext(ctx context.Context) interfaces.Logger {
 	if spanID != "" {
 		fields = append(fields, "span_id", spanID)
 	}
+
+	fields = append(fields, bound...)
 
 	return &Logger{inner: l.inner.With(fields...)}
 }

@@ -2,6 +2,7 @@ package interfaces
 
 import (
 	"context"
+	"time"
 )
 
 // MessagePublisher publishes messages (typically domain events) to a message broker
@@ -36,6 +37,16 @@ type CountingPublisher interface {
 // PartitionKeyAttribute is the message attribute (SQS) or metadata key (memory) a
 // KeyedPublisher carries a message's key in, so a consumer can read it back.
 const PartitionKeyAttribute = "partition_key"
+
+// EnqueuedAtAttribute is the message attribute (SQS) and Message.Metadata key carrying
+// when the message entered the pipeline at its source, formatted with EnqueuedAtLayout
+// in UTC: for an outbox record, the row's CreatedAt, not the time the relay sent it.
+// A consumer measures end-to-end lag as now minus its parsed value.
+const EnqueuedAtAttribute = "enqueued_at"
+
+// EnqueuedAtLayout is the time layout of EnqueuedAtAttribute (RFC 3339 with
+// nanoseconds); time.Parse(EnqueuedAtLayout, v) reads it back.
+const EnqueuedAtLayout = time.RFC3339Nano
 
 // KeyedPayload is one message of a keyed batch: its partition key and body.
 type KeyedPayload struct {

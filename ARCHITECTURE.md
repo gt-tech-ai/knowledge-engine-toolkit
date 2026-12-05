@@ -211,7 +211,8 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `RESOURCE_EXHAUSTED`, HTTP 429, found through the cause chain); the Go layer does not yet. Its spans are
   `<name>.<op>` with `<tier>.name` / `<tier>.operation`. The clients tier uses the same engine:
   `client.Tier()` and `client.Base` (`Exec`, `ExecOnce`, `Do`, `DoOnce`, `Stream` and `Open`
-  for a stream, bounded by its op's timeout), with the `Producer()`, `Handler()` and
+  for a stream, bounded by its op's timeout, and `Lifetime`, which observes a stream until it
+  ends), with the `Producer()`, `Handler()` and
   `AtMostOnce()` options, and each decorated family's `Decorate(base, decs, name, opts…)`, which
   `client.Kinds.Build` calls; its series are `client_*` labelled `{client, operation}`.
 - **Go — every decorator is configurable.** The `decoration` config section
@@ -341,7 +342,7 @@ Outermost → innermost:
 | Message handler | `go/clients/messaging/{sqs,redis}` | the Client tier as `<name>.handler` (`client.NewWireBase` with `client.Handler()`) in CONSUMER spans, each publish in a PRODUCER span (`client.Producer()`; a Redis publish, at-most-once, is never retried — `Kinds.AtMostOnce`): a handler is never retried, broken or bulkheaded — the broker's redelivery is the retry. The publisher's trace context (`tracer.Inject` / `Extract`) rides SQS message attributes and memory-broker metadata, so the handler continues the publisher's trace; Redis Pub/Sub carries the payload alone, so a trace stops at a Redis channel |
 | Controller | `go/transport` (`Tier`; `Base.Handler` for a REST/RPC handler) | Tracing (server span) → Metrics → Logging → Recovery → RateLimit → Bulkhead (sheds when `bulkhead.shed`, the controllers' default) → Auth (`<controller>.<op>`) → Timeout — switched and tuned by `decoration.controllers` |
 | Connect server | `go/transport/connect/interceptors.ServerInterceptors` (connect-go v2 `connect.ServerInterceptor`s for `connect.NewServer`) | the Controller tier via `transport.Interceptors`, op `pkg.Service/Method`: Connect-native Tracing (continues the caller's trace, sets `traceresponse` before the handler runs, so a failed RPC carries it too), Metrics (`connect_rpc_*`, by status code) and Logging (status-aware access line) stand in for the tier's; `Edge.Authn` (service auth, gateway-header auth, the consumer's principal and tenant-scope interceptors) runs just before Auth; `Edge.Inner` (retry budget, validation) after the tier. Any non-unary RPC gets no timeout; a handler's error is returned verbatim, a tier rejection becomes a `*connect.Error` of its code. The read limit is the consumer's `connecthttp.Mount` option (v2 bounds a message at 4 MiB by default). An interceptor that must read a unary request (v2 hands it a stream) uses `go/transport/connect/peek.Unary`, which receives the request and returns a stream that replays it to the handler |
-| gRPC / Connect client | `go/clients/rpc/grpc/interceptors.ClientOptions` (installed by `rpc.NewFromConfig`), `go/clients/rpc/connect/interceptors.ClientInterceptors` (connect-go v2 `connect.ClientInterceptor`s for `connect.NewClient`) | the Client tier under the client's name, op `pkg.Service/Method`; per attempt the trace context (and, gRPC, the service token) rides the outgoing metadata. A Connect unary call runs the whole exchange (open, send, receive) as one tier operation, each attempt on a fresh stream; a Connect stream only carries the trace context. A server status is coded by `clients/rpc/wire` for the tier and returned verbatim; a tier-made failure becomes the status of its code. A gRPC stream's open runs through `client.Base.Open` (never retried; the timeout bounds only the open) |
+| gRPC / Connect client | `go/clients/rpc/grpc/interceptors.ClientOptions` (installed by `rpc.NewFromConfig`), `go/clients/rpc/connect/interceptors.ClientInterceptors` (connect-go v2 `connect.ClientInterceptor`s for `connect.NewClient`) | the Client tier under the client's name, op `pkg.Service/Method`; per attempt the trace context (and, gRPC, the service token) rides the outgoing metadata. A Connect unary call runs the whole exchange (open, send, receive) as one tier operation, each attempt on a fresh stream; a Connect stream only carries the trace context. A server status is coded by `clients/rpc/wire` for the tier and returned verbatim; a tier-made failure becomes the status of its code. A gRPC stream runs through `client.Base.Lifetime`: its span, metrics and log line cover the whole stream and end when `RecvMsg` returns `io.EOF` or an error, a non-server-streaming call's response arrives, or the stream's context ends, recording the final status's code; the open alone is gated (bulkhead, breaker and rate limit admit only the open, never retried, the timeout bounds only the open), so a long-lived stream holds no bulkhead slot. Python's `grpc.aio` client opens a stream lazily and leaves it undecorated (it only carries the metadata), so it has no counterpart |
 | gRPC server | `go/transport/grpc/interceptors.ServerOptions` | the Controller tier as for Connect, op `pkg.Service/Method`, for unary and stream RPCs: gRPC-native Tracing (continues the trace from the incoming metadata), Metrics (`grpc_server_*`) and Logging stand in for the tier's; `Edge.Authn` / `Edge.StreamAuthn` run just before Auth. A stream gets no timeout; a handler's error is returned verbatim, a tier rejection becomes the sanitized status of its code (`wire.SanitizeGRPC`) |
 | Repository | `go/repos/repository` (`Tier`) | Tracing → Metrics → Logging → Timeout → CircuitBreaker → Retry (→ `Cached` beneath) |
 | Store | `go/stores/store` (`Tier`; `Decorate`, `Base`) | Tracing → Metrics → Logging → Timeout |
@@ -359,7 +360,9 @@ Each tier is a `decorate.Tier` (its name, span kind and `Order`); `Tier.Chain` l
 walk the same `Order` through `transport.Interceptors`, standing in a protocol-native interceptor
 for tracing, metrics and logging. In the client tier Retry sits outside the breaker, so each attempt
 is observed; a non-idempotent op runs on `Deps.WithoutRetry`, and `client.Base.Open` (a stream's
-open) is never retried. Custom repository and service ops (`Base.Exec`) run the same chain as their
+open) is never retried. `client.Base.Lifetime` runs the operation on the subject's `Observed()`
+chain for the stream's whole life and the open inside it on its `Gated()` chain (the streaming chain
+without tracing, metrics and logging), so each stream is gated once and observed once. Custom repository and service ops (`Base.Exec`) run the same chain as their
 tier's CRUD. Tests pin each tier's order in its `<tier>_test.go` (`clients_client_test.go`,
 `transport_controllers_test.go`, …), `foundation_decorate_test.go` proves `Tier.Chain` applies an
 order, and `transport_server_options_test.go` drives the Connect and gRPC servers end to end.
@@ -654,7 +657,14 @@ an injected SDK client: SQS routes each row by its `route` attribute through a c
 map with per-queue failure isolation (a `.fifo` queue gets group id `Key`, else `Tenant`, else
 `Lane`, and deduplication id `ID`; a standard queue named in `FairQueues` is an SQS fair queue and
 gets the same group id with no deduplication id, so one group's backlog does not delay the others;
-a non-empty `Key` also rides every message as the `partition_key` attribute); the sinks keep an SDK error's code (`errors.CodeOr`); S3 writes
+a non-empty `Key` also rides every message as the `partition_key` attribute, the record's
+`traceparent` / `tracestate` attributes (`types.OutboxTraceParentAttribute`,
+`types.OutboxTraceStateAttribute`) ride as the same-named String attributes so the SQS subscriber's
+`tracer.Extract` continues the writing request's trace, and a non-zero `CreatedAt` rides as
+`enqueued_at` (`interfaces.EnqueuedAtAttribute`, UTC, `interfaces.EnqueuedAtLayout` = RFC 3339
+nano), which the subscriber hands the handler in `Message.Metadata` for end-to-end lag; at most
+seven of SQS's ten attributes). The S3 sink writes an archive object, not a message a handler
+consumes, so it carries neither. Python has no outbox sink; the sinks keep an SDK error's code (`errors.CodeOr`); S3 writes
 one object per row by key template with a SHA-256 checksum (Object Lock) and optional SSE-KMS.
 `go/tests/fixtures/outboxtest` is the store and routing conformance suites (`Run`, `RunRouting`),
 run against the `postgres` store kind.
@@ -861,7 +871,16 @@ bound with `With` / `bind` too; v1 keeps the legacy keys.
   `exc_info` (`logger.exception`) folds into `error`, `error_code` and `stacktrace` rather than
   a nested `exception` object; and stdlib `logging` records (library lines) render through a
   `ProcessorFormatter` with the same processors, so they carry the v2 fields too.
+- **Context-scoped fields.** Go `logger.WithAttrs(ctx, "document_id", id, …)` returns a child
+  context carrying those attributes; every line logged with it carries them beside the
+  correlation, trace and span ids, through `Logger.WithContext` (which each decorator's logging
+  layer calls) and through the shared `logctx` handler for a `*slog.Logger` given the context
+  (`InfoContext`). `logger.Attrs(ctx)` reads them back. Keys are a fixed vocabulary chosen by the
+  code, rebinding a key replaces its value, and at most `logger.MaxContextAttrs` (16) keys are kept.
+  Python's counterpart is `foundation.logger.context.log_context(**fields)` (structlog context
+  variables, scoped to a `with` block, merged by the structlog kind only).
 - **Parity gap.** The Go `stdlib` kind does not emit `git_sha`; the `zap` kind and Python do.
+  Python's `log_context` has no key cap.
 
 ## Stub-first backends
 

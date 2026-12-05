@@ -14,6 +14,17 @@ const minHashPartitions = 2
 // record's destination (e.g. one queue per event type).
 const OutboxRouteAttribute = "route"
 
+// OutboxTraceParentAttribute is the record attribute holding the W3C traceparent of
+// the request that wrote the record. The SQS sink sends it as the message's
+// traceparent attribute, so the consumer's handler continues that request's trace
+// across the outbox and the queue.
+const OutboxTraceParentAttribute = "traceparent"
+
+// OutboxTraceStateAttribute is the record attribute holding the W3C tracestate that
+// accompanies OutboxTraceParentAttribute; the SQS sink sends it as the message's
+// tracestate attribute.
+const OutboxTraceStateAttribute = "tracestate"
+
 // OutboxPartition is the relay partition of a record with key when a lane is split
 // into partitions: fnv32a(key) mod partitions. It is the one definition every writer
 // uses at insert (the engine's store, or a product's own INSERT), and the store never

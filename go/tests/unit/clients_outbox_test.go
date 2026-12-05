@@ -182,7 +182,7 @@ func testOutboxSinkFromConfigDefaultsToStubAndRejectsIncompleteBackendsSQSBacken
 //   - 12 records go out as batches of 10 and 2 against the queue URL resolved
 //     once (GetQueueUrl "audit-events", then cached)
 //   - each entry carries Id = its batch index, the payload as the body and the
-//     outbox_id, tenant and lane string attributes
+//     outbox_id, tenant, lane and enqueued_at string attributes
 //   - in batch 1, entry 3 (sender fault) is INVALID_INPUT, entry 7 (server
 //     fault) UNAVAILABLE, and the rest succeed; batch 2's request error fails
 //     both its records UNAVAILABLE
@@ -380,6 +380,12 @@ func testSQSSinkMapsPartialBatchFailureToRecordsChecksRecordsFirstRequest(
 			row.DataType = aws.String("String")
 			row.StringValue = aws.String(textAudit)
 		}),
+		interfaces.EnqueuedAtAttribute: fixtures.Build(
+			func(row *sqstypes.MessageAttributeValue) {
+				row.DataType = aws.String("String")
+				row.StringValue = aws.String(textSinkEnqueuedAt)
+			},
+		),
 	}, (*first).Entries[3].MessageAttributes)
 }
 
@@ -937,7 +943,8 @@ func testSQSSinkPacksBatchesWithinSQSByteLimitsChecksBatches(t *testing.T) {
 //     store without tenants would fail on every attempt and park
 //
 // What it tests:
-//   - a record with no Tenant carries only the outbox_id and lane attributes
+//   - a record with no Tenant carries only the outbox_id, lane and enqueued_at
+//     attributes
 func TestSQSSink_OmitsEmptyStringAttributes(t *testing.T) {
 	t.Parallel()
 
@@ -991,6 +998,12 @@ func TestSQSSink_OmitsEmptyStringAttributes(t *testing.T) {
 			row.DataType = aws.String("String")
 			row.StringValue = aws.String(textAudit)
 		}),
+		interfaces.EnqueuedAtAttribute: fixtures.Build(
+			func(row *sqstypes.MessageAttributeValue) {
+				row.DataType = aws.String("String")
+				row.StringValue = aws.String(textSinkEnqueuedAt)
+			},
+		),
 	}, sent.Entries[0].MessageAttributes)
 }
 

@@ -139,7 +139,7 @@ languages share one engine:
 | Tier | Order (outermost first) | Go base | Python base |
 | --- | --- | --- | --- |
 | Controller | Tracing → Metrics → Logging → Recovery → RateLimit → Bulkhead → Auth → Timeout | `transport.Base` (`Handler`, `Exec`) | `controllers.ControllerBase` (`handler`, `exec`) |
-| Client | Bulkhead → Retry → CircuitBreaker → Timeout → Tracing → Metrics → Logging | `client.Base` (`Exec`, `ExecOnce`, `Do`, `DoOnce`, `Stream`, `Open`); `NewWireBase` | `clients.client.ClientBase` (`exec`, `exec_once`); `ClientBase.wire` |
+| Client | Bulkhead → Retry → CircuitBreaker → Timeout → Tracing → Metrics → Logging | `client.Base` (`Exec`, `ExecOnce`, `Do`, `DoOnce`, `Stream`, `Open`, `Lifetime`); `NewWireBase` | `clients.client.ClientBase` (`exec`, `exec_once`); `ClientBase.wire` |
 | Workflow | Recovery → Logging → Tracing → Metrics → Timeout | `workflow.Base` (`Exec`, `ExecTx`, `InTx`); `workflow.Entity` | `workflows.WorkflowBase` (`exec`, `exec_tx`, `in_tx`, `crud`) |
 | Pipeline | Recovery → Logging → Tracing → Metrics → Timeout | `pipeline.Base` (`Stage`, `FanOut`; `Stage.Then`); `pipeline.Entity` | `pipelines.PipelineBase` (`stage`, `fan_out`, `crud`; `Stage.then`) |
 | Service | Recovery → Tracing → Metrics → Logging → Auth → Timeout | `service.Base` (`Exec`); `service.Entity` | `services.ServiceBase` (`exec`, `crud`) |

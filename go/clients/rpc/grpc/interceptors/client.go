@@ -5,12 +5,14 @@ package interceptors
 
 import (
 	"context"
+	"io"
 	"strings"
 
 	"google.golang.org/grpc"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/client"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/rpc/wire"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 )
 
 // ClientOptions returns the dial options that run every call on a connection through
@@ -20,8 +22,10 @@ import (
 //   - A unary call runs as the operation named by its method ("pkg.Service/Method"),
 //     retried when the tier retries; each attempt gets the tier's deadline, span,
 //     metrics and log line.
-//   - A stream's open runs through base.Open: never retried, the tier's timeout bounding
-//     only the open, so a long-lived stream outlives any call budget.
+//   - A stream runs through base.Lifetime: its span, metrics and log line cover the
+//     whole stream, ending with its final status, while the open alone is gated (never
+//     retried, the tier's timeout bounding only the open), so a long-lived stream
+//     outlives any call budget and holds no bulkhead slot.
 //
 // Inside each attempt the active trace context is injected into the outgoing metadata
 // (so the server continues this trace) and, when serviceToken is set, the
@@ -65,7 +69,9 @@ func unaryClient(baseRef *client.Base, token string) grpc.UnaryClientInterceptor
 	}
 }
 
-// streamClient opens each stream through base.Open.
+// streamClient opens each stream through base.Lifetime, so the stream's client span,
+// metrics and log line cover the stream until it ends (see observedStream), while the
+// open alone is gated, never retried and bounded by the client's timeout.
 func streamClient(baseRef *client.Base, token string) grpc.StreamClientInterceptor {
 	base := *baseRef
 
@@ -77,7 +83,7 @@ func streamClient(baseRef *client.Base, token string) grpc.StreamClientIntercept
 		streamer grpc.Streamer,
 		opts ...grpc.CallOption,
 	) (grpc.ClientStream, error) {
-		stream, err := base.Open(ctx, operation(method), func(
+		stream, end, err := base.Lifetime(ctx, operation(method), func(
 			ctx context.Context,
 		) (grpc.ClientStream, error) {
 			s, err := streamer(outgoing(ctx, token), desc, clientConn, method, opts...)
@@ -88,8 +94,46 @@ func streamClient(baseRef *client.Base, token string) grpc.StreamClientIntercept
 			return nil, wire.ToGRPC(err)
 		}
 
-		return stream, nil
+		return &observedStream{
+			ClientStream:  stream,
+			end:           end,
+			serverStreams: desc.ServerStreams,
+		}, nil
 	}
+}
+
+// observedStream is a client stream that ends its operation (client.Base.Lifetime)
+// when the stream ends: RecvMsg returning io.EOF (a clean end) or an error, or a
+// non-server-streaming call's one response arriving. A failed SendMsg needs no hook:
+// gRPC reports the stream's status through the RecvMsg that follows it, and the
+// stream's context ending ends the operation too, inside Lifetime. Every call's result
+// reaches the caller unchanged.
+type observedStream struct {
+	grpc.ClientStream
+
+	// end ends the stream's operation with its final error (nil for a clean end).
+	end func(error)
+
+	// serverStreams is set for a server or bidirectional stream, whose end is io.EOF;
+	// otherwise the stream ends with its one response.
+	serverStreams bool
+}
+
+// RecvMsg receives the next message, ending the operation when the stream is done.
+func (s *observedStream) RecvMsg(m any) error {
+	err := s.ClientStream.RecvMsg(m)
+
+	switch {
+	case apperr.StdIs(err, io.EOF):
+		s.end(nil)
+	case err != nil:
+		s.end(wire.FromError(err))
+	case !s.serverStreams:
+		s.end(nil)
+	default:
+	}
+
+	return err
 }
 
 // outgoing returns ctx carrying the active trace context and the service token in its

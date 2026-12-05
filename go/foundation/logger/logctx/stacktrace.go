@@ -60,10 +60,16 @@ func (h *stacktraceHandler) Enabled(ctx context.Context, level slog.Level) bool 
 	return h.inner.Enabled(ctx, level)
 }
 
-// Handle attaches a stack trace to records at or above the configured level
-// before forwarding them to the wrapped handler. It prefers an origin stack
-// carried by a logged error and falls back to capturing the current stack.
+// Handle attaches the attributes WithAttrs bound to ctx to every record, and a
+// stack trace to records at or above the configured level, before forwarding them
+// to the wrapped handler. It prefers an origin stack carried by a logged error and
+// falls back to capturing the current stack.
 func (h *stacktraceHandler) Handle(ctx context.Context, record slog.Record) error {
+	if bound := Attrs(ctx); len(bound) > 0 {
+		record = record.Clone()
+		record.AddAttrs(bound...)
+	}
+
 	if record.Level < h.level {
 		return h.inner.Handle(ctx, h.shape(&record))
 	}
