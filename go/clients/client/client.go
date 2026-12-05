@@ -8,6 +8,7 @@ package client
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
@@ -39,7 +40,7 @@ func Tier() decorate.Tier {
 // method of the client's contract, decorated as the client's name plus the method's
 // snake_case name. Its embedded Subject supplies Name, Exec (an idempotent operation,
 // retried when the tier retries) and ExecOnce (one that must never be replayed); Do,
-// DoOnce, Stream and Open cover the rest. The zero Base runs every operation
+// DoOnce, Stream, Open and Lifetime cover the rest. The zero Base runs every operation
 // undecorated.
 type Base struct {
 	// Subject runs the client's operations; it supplies Name, Exec and ExecOnce.
@@ -186,14 +187,101 @@ func (b *Base) Open[R any](
 	operation string,
 	open func(context.Context) (R, error),
 ) (R, error) {
-	timeout := b.Timeout(operation)
-	if timeout <= 0 {
-		return new(b.Streaming()).Exec(ctx, operation, open)
+	return b.openOn(ctx, new(b.Streaming()), operation, open)
+}
+
+// Lifetime opens a stream as the operation op and observes the operation for the
+// stream's whole life: its span, metrics and log line start before the open and end
+// when the caller calls end with the stream's final error (nil for a clean end), or
+// when ctx ends, recording that outcome's code. The open is gated as Open gates it —
+// the bulkhead, breaker and rate limit admit the open only, it is never retried, and
+// the client's timeout bounds the open, never the stream — so a long-lived stream
+// holds no bulkhead slot and outlives any call budget. On error the operation has
+// already ended and end is a no-op; end is safe to call more than once (only the first
+// call counts) and from any goroutine.
+func (b *Base) Lifetime[R any](
+	ctx context.Context,
+	operation string,
+	open func(context.Context) (R, error),
+) (stream R, end func(error), err error) {
+	outcome := make(chan opened[R], 1)
+	ended := make(chan error, 1)
+
+	go b.live(ctx, operation, open, outcome, ended)
+
+	res := <-outcome
+	if res.err != nil {
+		var zero R
+
+		return zero, func(error) {}, res.err
 	}
 
-	return new(b.Streaming()).Exec(ctx, operation, func(ctx context.Context) (R, error) {
+	var once sync.Once
+
+	return res.stream, func(err error) { once.Do(func() { ended <- err }) }, nil
+}
+
+// live runs the operation op on the observed chain for one Lifetime: it opens the
+// stream on the gated chain, hands the outcome to outcome, and, once opened, holds the
+// operation until the stream's end arrives on ended or its context ends.
+func (b *Base) live[R any](
+	ctx context.Context,
+	operation string,
+	open func(context.Context) (R, error),
+	outcome chan<- opened[R],
+	ended <-chan error,
+) {
+	_, err := new(b.Observed()).Exec(ctx, operation,
+		func(ctx context.Context) (struct{}, error) {
+			stream, openErr := b.openOn(ctx, new(b.Gated()), operation, open)
+			outcome <- opened[R]{stream: stream, err: openErr}
+
+			if openErr != nil {
+				return struct{}{}, openErr
+			}
+
+			return struct{}{}, awaitEnd(ctx, ended)
+		})
+	if err == nil {
+		return
+	}
+
+	var zero R
+
+	select { // the open never ran: report why
+	case outcome <- opened[R]{stream: zero, err: err}:
+	default:
+	}
+}
+
+// openOn runs open as the operation op on subject, bounding only the open by the
+// client's timeout (see Open).
+func (b *Base) openOn[R any](
+	ctx context.Context,
+	subject *decorate.Subject,
+	operation string,
+	open func(context.Context) (R, error),
+) (R, error) {
+	timeout := b.Timeout(operation)
+	if timeout <= 0 {
+		return subject.Exec(ctx, operation, open)
+	}
+
+	return subject.Exec(ctx, operation, func(ctx context.Context) (R, error) {
 		return openWithin(ctx, timeout, operation, open)
 	})
+}
+
+// awaitEnd waits for the stream's end: the error handed to ended, or ctx's coded
+// cancellation once the stream's context ends first.
+func awaitEnd(ctx context.Context, ended <-chan error) error {
+	select {
+	case err := <-ended:
+		return err
+	case <-ctx.Done():
+		return apperr.Wrap(ctx.Err(), apperr.CodeOr(ctx.Err(), apperr.CodeCanceled),
+			"stream ended with its context")
+	}
 }
 
 // opened is one open's outcome, handed from its goroutine to openWithin.

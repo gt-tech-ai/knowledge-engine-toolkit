@@ -4,6 +4,39 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.91] - 2026-12-05
+
+### Added
+
+- `clients/outbox/sqs`: the sink sends a record's W3C trace context and enqueue time. The record
+  attributes `types.OutboxTraceParentAttribute` (`traceparent`) and
+  `types.OutboxTraceStateAttribute` (`tracestate`) ride as the same-named String message
+  attributes when non-empty, so the SQS subscriber's `tracer.Extract` continues the trace of the
+  request that wrote the record; a non-zero `CreatedAt` rides as `enqueued_at`
+  (`interfaces.EnqueuedAtAttribute`), in UTC with `interfaces.EnqueuedAtLayout`
+  (`time.RFC3339Nano`), which the subscriber hands the handler in `Message.Metadata` so a
+  consumer measures lag from the write, not the relay's send. A message carries at most seven of
+  SQS's ten attributes. The S3 sink is unchanged: its archive objects are not consumed by a
+  handler.
+- `foundation/logger`: context-scoped log attributes. `logger.WithAttrs(ctx, key, value, …)`
+  (also `logctx.WithAttrs`) returns a child context whose attributes every line logged with it
+  carries, through `Logger.WithContext` (both kinds) and the shared `logctx` handler for a
+  `*slog.Logger` given the context; `logger.Attrs(ctx)` reads them back. Rebinding a key replaces
+  its value, and at most `logger.MaxContextAttrs` (16) keys are kept.
+- `client.Base.Lifetime`: opens a stream as one operation observed for the stream's whole life
+  (span, metrics and log line end when the caller's `end(err)` runs or the context ends), with the
+  open gated as `Open` gates it. `decorate.Subject.Gated()` runs an operation on its gates only
+  (no retry, timeout or observability layers).
+
+### Changed
+
+- `clients/rpc/grpc/interceptors`: a gRPC stream's client span, `client_*` series and log line
+  now cover the whole stream, ending when `RecvMsg` returns `io.EOF` or an error, when a
+  non-server-streaming call's response arrives, or when the stream's context ends, and record the
+  final status's code. Before, they covered only the open. The open keeps its semantics: never
+  retried, the timeout bounds only the open, and the bulkhead, breaker and rate limit admit only
+  the open. `client_operation_duration_seconds` for a stream method now measures the stream.
+
 ## [0.0.90] - 2026-12-01
 
 ### Added

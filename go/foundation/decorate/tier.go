@@ -2,6 +2,7 @@ package decorate
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
@@ -305,13 +306,28 @@ func (t Tier) chains(name string, deps *Deps) chains {
 			},
 		),
 		streaming: t.Chain(name, &streaming),
+		gated:     t.unobserved().Chain(name, &streaming),
 		timeout:   deps.Timeout,
 	}
 }
 
+// unobserved returns t without its tracing, metrics and logging layers: the gates
+// (bulkhead, breaker, rate limit, auth, recovery) that run inside an operation another
+// chain observes.
+func (t Tier) unobserved() Tier {
+	out := t
+
+	out.Order = slices.DeleteFunc(slices.Clone(t.Order), func(layer Layer) bool {
+		return layer == LayerTracing || layer == LayerMetrics || layer == LayerLogging
+	})
+
+	return out
+}
+
 // chains are one operation's middleware chains: as configured, with the retry layer off
-// (a write that must not replay), and with the observability layers only (a statement
-// inside a caller's transaction, which must not time out, break or retry on its own).
+// (a write that must not replay), with the observability layers only (a statement
+// inside a caller's transaction, which must not time out, break or retry on its own),
+// and without retry and timeout (a stream's open), with or without observability.
 type chains struct {
 	// full is the chain as configured.
 	full OpMiddleware
@@ -326,12 +342,16 @@ type chains struct {
 	// deadline the caller owns.
 	streaming OpMiddleware
 
+	// gated is streaming without the observability layers, for opening a stream whose
+	// whole life the observed chain covers (client.Base.Lifetime).
+	gated OpMiddleware
+
 	// timeout is the operation's configured deadline (zero: none).
 	timeout time.Duration
 }
 
 // pick returns the chain v selects.
-func (c chains) pick(v view) OpMiddleware {
+func (c *chains) pick(v view) OpMiddleware {
 	switch v {
 	case viewOnce:
 		return c.once
@@ -339,6 +359,8 @@ func (c chains) pick(v view) OpMiddleware {
 		return c.observed
 	case viewStreaming:
 		return c.streaming
+	case viewGated:
+		return c.gated
 	case viewFull:
 		return c.full
 	}
@@ -361,6 +383,9 @@ const (
 
 	// viewStreaming runs an operation without the retry and timeout layers.
 	viewStreaming
+
+	// viewGated runs an operation without the retry, timeout and observability layers.
+	viewGated
 )
 
 // Subject runs one component's operations through its tier's chains. Built by
@@ -423,6 +448,19 @@ func (s *Subject) Streaming() Subject {
 	out := *s
 
 	out.view = viewStreaming
+
+	return out
+}
+
+// Gated returns s running every operation without its retry, timeout and
+// observability layers: only its gates (bulkhead, breaker, rate limit, auth, recovery),
+// for opening a stream inside an operation that Observed runs for the stream's whole
+// life, so the stream is gated once at its open yet traced, measured and logged until
+// it ends.
+func (s *Subject) Gated() Subject {
+	out := *s
+
+	out.view = viewGated
 
 	return out
 }

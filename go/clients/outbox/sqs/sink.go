@@ -90,9 +90,10 @@ type Config struct {
 
 // Sink delivers outbox records to SQS queues chosen by each record's route.
 // Each message's body is the record's payload (which must therefore be valid SQS
-// message text) and it carries the outbox_id string attribute, plus tenant and
-// lane when non-empty (SQS rejects an empty attribute value), so a consumer can
-// deduplicate an at-least-once redelivery by outbox_id.
+// message text) and it carries the outbox_id string attribute, so a consumer can
+// deduplicate an at-least-once redelivery by outbox_id, plus, when non-empty (SQS
+// rejects an empty attribute value), tenant, lane, partition_key, the record's trace
+// context (traceparent, tracestate) and enqueued_at (see messageAttributes).
 type Sink struct {
 	// api is the (decorated) SQS client.
 	api Calls
@@ -485,28 +486,55 @@ func groupID(rec *types.OutboxRecord) string {
 	return rec.Lane
 }
 
-// messageAttributes is rec's outbox_id, tenant, lane and partition_key (its Key)
-// String attributes. SQS rejects an attribute with an empty value, so an empty
-// tenant, lane or key is omitted.
+// messageAttributes is rec's String message attributes: outbox_id; tenant, lane and
+// partition_key (its Key); traceparent and tracestate (its
+// types.OutboxTraceParentAttribute and types.OutboxTraceStateAttribute attributes), so
+// the consumer continues the trace of the request that wrote the record; and
+// enqueued_at (interfaces.EnqueuedAtAttribute: its CreatedAt in UTC, formatted with
+// interfaces.EnqueuedAtLayout), so the consumer measures lag from the write. That is at
+// most seven of SQS's ten attributes per message. SQS rejects an attribute with an
+// empty value, so an empty one, and enqueued_at for a zero CreatedAt, is omitted.
 func messageAttributes(
 	rec *types.OutboxRecord,
 ) map[string]sqstypes.MessageAttributeValue {
 	attrs := map[string]sqstypes.MessageAttributeValue{
 		"outbox_id": stringAttr(rec.ID.String()),
 	}
-	if rec.Tenant != "" {
-		attrs["tenant"] = stringAttr(rec.Tenant)
+
+	for _, attr := range []namedValue{
+		{name: "tenant", value: rec.Tenant},
+		{name: "lane", value: rec.Lane},
+		{name: interfaces.PartitionKeyAttribute, value: rec.Key},
+		{
+			name:  types.OutboxTraceParentAttribute,
+			value: rec.Attributes[types.OutboxTraceParentAttribute],
+		},
+		{
+			name:  types.OutboxTraceStateAttribute,
+			value: rec.Attributes[types.OutboxTraceStateAttribute],
+		},
+	} {
+		if attr.value != "" {
+			attrs[attr.name] = stringAttr(attr.value)
+		}
 	}
 
-	if rec.Lane != "" {
-		attrs["lane"] = stringAttr(rec.Lane)
-	}
-
-	if rec.Key != "" {
-		attrs[interfaces.PartitionKeyAttribute] = stringAttr(rec.Key)
+	if !rec.CreatedAt.IsZero() {
+		attrs[interfaces.EnqueuedAtAttribute] = stringAttr(
+			rec.CreatedAt.UTC().Format(interfaces.EnqueuedAtLayout),
+		)
 	}
 
 	return attrs
+}
+
+// namedValue is one optional message attribute: its name and its (possibly empty)
+// value.
+type namedValue struct {
+	// name is the attribute's name.
+	name string
+	// value is the attribute's value ("" = omitted).
+	value string
 }
 
 // stringAttr is a String message attribute.
