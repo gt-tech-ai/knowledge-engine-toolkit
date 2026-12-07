@@ -15,6 +15,20 @@ All notable changes to this project are recorded here. The format follows
   chunker left unranged, without mutating them. The `page_range` chunker now uses `page_index` and
   `page_range_of` in place of its private lookup, with unchanged output. Python only: Go has no
   document page spans.
+- `core.interfaces.messaging`: `KeyedPublisher.publish_keyed(..., *, group=None)` and
+  `publish_batch_keyed(..., *, groups=None)` (a list parallel to the items; a wrong length is
+  `INVALID_INPUT`), and `MESSAGE_GROUP_METADATA`. `clients/messaging`: `SQSConfig.fair_queues`,
+  the topics whose queue is an SQS fair queue; a keyed publish to one sends its group, else its
+  key, as `MessageGroupId`, matching Go's outbox sink `FairQueues`. The memory backend records the
+  group and the decorated publisher forwards it. Existing callers are unchanged: both arguments
+  are keyword-only and default to grouping by key, and no group id is sent unless a topic is
+  named in `fair_queues`.
+
+### Changed
+
+- Integration fixtures (Go `tests/fixtures/dbtest/elasticmq`, Python `tests/integration`) run
+  `softwaremill/elasticmq:1.7.1`, up from 1.6.6, which rejects a `MessageGroupId` on a standard
+  queue; 1.7.1 accepts it, as SQS fair queues do.
 
 ### Fixed
 

@@ -1012,6 +1012,14 @@ The messaging contracts are broker-neutral, and each Kind maps them onto its bro
   - `LeaseExtender.extend` keeps a long handler's message leased; on SQS it is
     `ChangeMessageVisibility`.
   - `SQSConfig.topic_queue_urls` maps topics to queues.
+  - `SQSConfig.fair_queues` names the topics whose queue is an SQS fair queue (a standard queue
+    whose messages carry a group id). A keyed publish to one sends its `group` (keyword-only on
+    `publish_keyed`; a `groups` list parallel to the items on `publish_batch_keyed`), else its
+    key, as `MessageGroupId`, so the queue shares its consumers between groups and one tenant's
+    backlog does not delay another's. Other topics get no group id. The memory backend records
+    the group under `MESSAGE_GROUP_METADATA`; Go's outbox sink groups the same way through its
+    `FairQueues`. ElasticMQ accepts a group id on a standard queue from 1.7.1 (1.6.6 rejects
+    it), the version both languages' integration fixtures run.
   - `MessagingConfig.max_payload_bytes` (256 KiB) rejects a larger payload with `INVALID_INPUT`
     before it is sent.
 - **Backlog.** `BacklogProbe.backlog(topic)` returns `Backlog(messages, oldest_age_seconds)`, and

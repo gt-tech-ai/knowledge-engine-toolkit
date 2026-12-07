@@ -13,7 +13,9 @@ from typing import TYPE_CHECKING, final, override
 
 from techai_webutils.clients.messaging.config import DEFAULT_MAX_PAYLOAD_BYTES
 from techai_webutils.clients.messaging.payload import check_payload_size
+from techai_webutils.core.errors import AppValueError
 from techai_webutils.core.interfaces.messaging import (
+    MESSAGE_GROUP_METADATA,
     PARTITION_KEY_ATTRIBUTE,
     KeyedPublisher,
     Message,
@@ -22,6 +24,8 @@ from techai_webutils.foundation.lifecycle import NoOpAsyncResource
 from techai_webutils.foundation.tracer.propagate import inject
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from techai_webutils.clients.messaging.memory.broker import InMemoryBroker
 
 
@@ -72,30 +76,49 @@ class InMemoryPublisher(NoOpAsyncResource, KeyedPublisher):
         await self._enqueue(topic, {}, payload)
 
     @override
-    async def publish_keyed(self, topic: str, key: str, payload: bytes) -> None:
-        """Enqueue ``payload`` on ``topic`` with ``key`` in its metadata.
+    async def publish_keyed(
+        self, topic: str, key: str, payload: bytes, *, group: str | None = None
+    ) -> None:
+        """Enqueue ``payload`` on ``topic`` with ``key`` and its group in its metadata.
 
         Args:
             topic: The destination topic or queue.
             key: The ordering key; messages with one key are delivered in order.
             payload: The message body.
+            group: The message's fair-queue group; ``None`` records ``key``.
 
         """
-        await self._enqueue(topic, {PARTITION_KEY_ATTRIBUTE: key}, payload)
+        metadata = {
+            PARTITION_KEY_ATTRIBUTE: key,
+            MESSAGE_GROUP_METADATA: group if group is not None else key,
+        }
+        await self._enqueue(topic, metadata, payload)
 
     @override
     async def publish_batch_keyed(
-        self, topic: str, items: list[tuple[str, bytes]]
+        self,
+        topic: str,
+        items: list[tuple[str, bytes]],
+        *,
+        groups: Sequence[str | None] | None = None,
     ) -> None:
         """Enqueue each ``(key, payload)`` item on ``topic`` in order.
 
         Args:
             topic: The destination topic or queue.
             items: ``(key, payload)`` pairs, in order.
+            groups: Each item's fair-queue group, parallel to ``items``.
+
+        Raises:
+            AppValueError: ``groups`` is not as long as ``items``.
 
         """
-        for key, payload in items:
-            await self.publish_keyed(topic, key, payload)
+        if groups is not None and len(groups) != len(items):
+            msg = f"{len(groups)} groups for {len(items)} items"
+            raise AppValueError(msg)
+        per_item = groups if groups is not None else [None] * len(items)
+        for (key, payload), group in zip(items, per_item, strict=True):
+            await self.publish_keyed(topic, key, payload, group=group)
 
     @property
     @override

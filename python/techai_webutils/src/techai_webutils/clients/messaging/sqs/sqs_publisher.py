@@ -7,7 +7,10 @@ trace. ``publish_batch`` sends batches of ten with at most
 list: rejected entries are resent once, and entries rejected again raise a coded
 ``UNAVAILABLE`` error rather than being dropped. A keyed publish carries its key as the
 ``partition_key`` string attribute; a standard queue does not order by it, so
-``ordered_per_key`` is ``False``.
+``ordered_per_key`` is ``False``. To a topic in ``SQSConfig.fair_queues`` a keyed publish
+also sends its group, else its key, as ``MessageGroupId``: an SQS fair queue (a standard
+queue whose messages carry a group id) shares its consumers between groups, so one
+tenant's backlog does not delay another's.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ import aiobotocore.session
 
 from techai_webutils.clients.messaging.config import DEFAULT_MAX_PAYLOAD_BYTES
 from techai_webutils.clients.messaging.payload import check_payload_size
-from techai_webutils.core.errors import AppRuntimeError, UnavailableError
+from techai_webutils.core.errors import AppRuntimeError, AppValueError, UnavailableError
 from techai_webutils.core.interfaces.messaging import (
     PARTITION_KEY_ATTRIBUTE,
     KeyedPublisher,
@@ -27,6 +30,7 @@ from techai_webutils.core.interfaces.messaging import (
 from techai_webutils.foundation.tracer.propagate import inject
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from types import TracebackType
 
     from aiobotocore.session import AioSession
@@ -112,21 +116,27 @@ class SQSPublisher(KeyedPublisher):
             payload: The message body.
 
         """
-        await self._send_one(topic, payload, _attributes(topic))
+        await self._send_one(topic, payload, _attributes(topic), None)
 
     @override
-    async def publish_keyed(self, topic: str, key: str, payload: bytes) -> None:
+    async def publish_keyed(
+        self, topic: str, key: str, payload: bytes, *, group: str | None = None
+    ) -> None:
         """Send a message to the configured SQS queue.
 
-        ``key`` is its ``partition_key``.
+        ``key`` is its ``partition_key``; on a fair queue ``group`` (else ``key``) is its
+        ``MessageGroupId``.
 
         Args:
             topic: The destination topic or queue.
             key: The ordering key; messages with one key are delivered in order.
             payload: The message body.
+            group: The message's fair-queue group; ``None`` groups it by ``key``.
 
         """
-        await self._send_one(topic, payload, _attributes(topic, key))
+        await self._send_one(
+            topic, payload, _attributes(topic, key), self._group(topic, key, group)
+        )
 
     @override
     async def publish_batch(self, topic: str, payloads: list[bytes]) -> None:
@@ -142,15 +152,22 @@ class SQSPublisher(KeyedPublisher):
             payloads: The message bodies, in order.
 
         """
-        await self._publish_entries(topic, [(p, _attributes(topic)) for p in payloads])
+        await self._publish_entries(
+            topic, [(p, _attributes(topic), None) for p in payloads]
+        )
 
     @override
     async def publish_batch_keyed(
-        self, topic: str, items: list[tuple[str, bytes]]
+        self,
+        topic: str,
+        items: list[tuple[str, bytes]],
+        *,
+        groups: Sequence[str | None] | None = None,
     ) -> None:
         """Send ``(key, payload)`` items like ``publish_batch``.
 
-        Each carries its key attribute.
+        Each carries its key attribute and, on a fair queue, its group (else its key) as
+        its ``MessageGroupId``.
 
         A callee raises ``UnavailableError``: Some entries were rejected twice; the rest
         were sent.
@@ -158,10 +175,22 @@ class SQSPublisher(KeyedPublisher):
         Args:
             topic: The destination topic or queue.
             items: ``(key, payload)`` pairs, in order.
+            groups: Each item's fair-queue group, parallel to ``items``.
+
+        Raises:
+            AppValueError: ``groups`` is not as long as ``items``.
 
         """
+        if groups is not None and len(groups) != len(items):
+            msg = f"{len(groups)} groups for {len(items)} items"
+            raise AppValueError(msg)
+        per_item = groups if groups is not None else [None] * len(items)
         await self._publish_entries(
-            topic, [(p, _attributes(topic, key)) for key, p in items]
+            topic,
+            [
+                (p, _attributes(topic, key), self._group(topic, key, group))
+                for (key, p), group in zip(items, per_item, strict=True)
+            ],
         )
 
     @property
@@ -170,11 +199,28 @@ class SQSPublisher(KeyedPublisher):
         """``False``: a standard SQS queue does not order messages by key."""
         return False
 
+    def _group(self, topic: str, key: str, group: str | None) -> str | None:
+        """Return the ``MessageGroupId`` a keyed message to ``topic`` is sent with.
+
+        Args:
+            topic: The topic.
+            key: The message's key.
+            group: The message's group, if the caller named one.
+
+        Returns:
+            ``group``, else ``key``, when ``topic`` is in ``fair_queues``; else ``None``.
+
+        """
+        if topic not in self._config.fair_queues:
+            return None
+        return group if group is not None else key
+
     async def _send_one(
         self,
         topic: str,
         payload: bytes,
         attributes: dict[str, MessageAttributeValueTypeDef],
+        group: str | None,
     ) -> None:
         """Send one message with ``attributes`` to ``topic``'s queue.
 
@@ -185,21 +231,31 @@ class SQSPublisher(KeyedPublisher):
             topic: The topic.
             payload: The message's bytes.
             attributes: The message attributes.
+            group: Its ``MessageGroupId``; ``None`` sends none.
 
         """
         check_payload_size(payload, self._max_payload_bytes)
-        _ = await self._require_client().send_message(
-            QueueUrl=self._config.queue_url_for(topic),
-            MessageBody=payload.decode("utf-8"),
+        client = self._require_client()
+        queue_url = self._config.queue_url_for(topic)
+        body = payload.decode("utf-8")
+        if group is None:
+            _ = await client.send_message(
+                QueueUrl=queue_url, MessageBody=body, MessageAttributes=attributes
+            )
+            return
+        _ = await client.send_message(
+            QueueUrl=queue_url,
+            MessageBody=body,
             MessageAttributes=attributes,
+            MessageGroupId=group,
         )
 
     async def _publish_entries(
         self,
         topic: str,
-        messages: list[tuple[bytes, dict[str, MessageAttributeValueTypeDef]]],
+        messages: list[tuple[bytes, dict[str, MessageAttributeValueTypeDef], str | None]],
     ) -> None:
-        """Send ``(payload, attributes)`` messages to ``topic``'s queue.
+        """Send ``(payload, attributes, group)`` messages to ``topic``'s queue.
 
         They go ten per call, with the calls bounded in flight.
 
@@ -211,19 +267,19 @@ class SQSPublisher(KeyedPublisher):
 
         Args:
             topic: The topic.
-            messages: Each message's bytes and attributes.
+            messages: Each message's bytes, attributes and ``MessageGroupId`` (``None``
+                for none).
 
         Raises:
             UnavailableError: Some entries were rejected twice; the rest were sent.
 
         """
         _ = self._require_client()
-        for payload, _ in messages:
+        for payload, _, _ in messages:
             check_payload_size(payload, self._max_payload_bytes)
         queue_url = self._config.queue_url_for(topic)
-        entries: list[SendMessageBatchRequestEntryTypeDef] = [
-            {"Id": str(i), "MessageBody": p.decode("utf-8"), "MessageAttributes": attrs}
-            for i, (p, attrs) in enumerate(messages)
+        entries = [
+            _entry(i, p, attrs, group) for i, (p, attrs, group) in enumerate(messages)
         ]
         # Batches go out concurrently (a burst costs about one round trip, not one per
         # batch), but at most publish_max_in_flight at once, so a large burst cannot
@@ -300,6 +356,34 @@ class SQSPublisher(KeyedPublisher):
             msg = "SQSPublisher not initialized. Use as async context manager."
             raise AppRuntimeError(msg)
         return self._client
+
+
+def _entry(
+    index: int,
+    payload: bytes,
+    attributes: dict[str, MessageAttributeValueTypeDef],
+    group: str | None,
+) -> SendMessageBatchRequestEntryTypeDef:
+    """Return one ``SendMessageBatch`` entry.
+
+    Args:
+        index: The entry's position in the call, its ``Id``.
+        payload: The message's bytes.
+        attributes: The message attributes.
+        group: Its ``MessageGroupId``; ``None`` sends none.
+
+    Returns:
+        The entry.
+
+    """
+    entry: SendMessageBatchRequestEntryTypeDef = {
+        "Id": str(index),
+        "MessageBody": payload.decode("utf-8"),
+        "MessageAttributes": attributes,
+    }
+    if group is not None:
+        entry["MessageGroupId"] = group
+    return entry
 
 
 def _attributes(
