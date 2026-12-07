@@ -1504,13 +1504,15 @@ server starts. `parser_from_config(..., metrics=)` records each child's start ti
 `parse_child_start_seconds` histogram, labelled by `operation` (`parse_document`,
 `page_count_path`, `parse_pages_path`, `render_page_png`, ...).
 
-`MarkItDownParser`, which `isolated` runs in the child, converts every format with markitdown and
-also extracts a PDF's per-page text with pymupdf for citations. markitdown extracts a whole PDF
-with pdfplumber once a single page looks like a form or a table, and pdfplumber drops the
-inter-word spaces of tightly typeset text, so a typeset book indexed about half its words run
-together. When a PDF's Markdown holds under 80% of the page text's words, the page text, one
-block per page, becomes the Markdown, as `parse_pages` already produces, and the parser logs a
-warning with both counts.
+`MarkItDownParser`, which `isolated` runs in the child, converts every format but PDF with
+markitdown. A PDF is read with pymupdf: its per-page text, one block per page, is the Markdown on
+every lane (`parse`, `parse_path`, `parse_pages`), and markitdown converts a PDF only when pymupdf
+extracts no pages from it. markitdown's PDF output runs the words of tightly typeset text together
+(pdfplumber, chosen once a page looks like a form or a table) and writes `(cid:N)` for glyphs it
+cannot map; a word-count comparison did not catch it, because the run-together text kept nearly
+as many tokens. The tables pdfplumber recovered are lost with it, so a PDF whose tables matter goes
+to the layout parser. Page text is NFKC-normalized, so ligatures (`ﬁ`), full-width forms and
+superscripts index as the text a query types.
 
 Some typesetters put ligatures (`c_t`, `T_h`), small caps and oldstyle figures at Private Use
 Area code points, so a word such as "fact" indexes as "fa" plus a character no query matches.

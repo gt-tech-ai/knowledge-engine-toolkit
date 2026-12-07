@@ -4,6 +4,23 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.92] - 2026-12-07
+
+### Fixed
+
+- `clients/parsing/isolated`: `MarkItDownParser` indexes every PDF from its pymupdf page text, one
+  block per page, on the bytes (`parse`), path (`parse_path`) and page-range (`parse_pages`)
+  lanes; markitdown converts a PDF only when pymupdf extracts no pages. markitdown's PDF output ran
+  the words of tightly typeset text together and wrote `(cid:N)` placeholders, and the 0.0.82
+  fallback (page text when the Markdown held under 80% of its words) missed it, because the
+  run-together text kept nearly as many tokens; the fallback (`_prefer_page_text`) is removed. Page
+  text is NFKC-normalized after the Private Use Area glyphs are spelled, so ligatures, full-width
+  forms and superscripts index as the text a query types. Breaking for a consumer that relied on
+  it: the Markdown tables pdfplumber recovered from a PDF no longer appear; parse a PDF whose
+  tables matter with the layout parser.
+
+`techai-webutils` 0.20.15.
+
 ## [0.0.91] - 2026-12-05
 
 ### Added
