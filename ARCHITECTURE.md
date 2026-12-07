@@ -1448,6 +1448,14 @@ inside its last page, else where that page ends; a run reaching the last page ta
 with no page range. The constructor (and so the factory) refuses `unit_pages < 1`, which is the
 config default, and an out-of-range `overlap_pages`.
 
+The page lookup is shared. `core.domain.page_index(spans, offset)` is the index of the last page
+starting at or before an offset (text in a gap between located pages belongs to the page before;
+text before the first page to the first), and `page_range_of(spans, start, end)` is a chunk's
+`(page_start, page_end)` by that rule, its last page taken from `end - 1`; it is `None` with no
+spans or a negative offset. `core.interfaces.chunker.with_page_ranges(chunks, spans)` stamps that range onto every chunk
+a chunker left unranged (a ranged chunk keeps its own, and new chunks come back), so a consumer
+can cite pages whatever chunker ran. These are Python-only: Go has no document page spans.
+
 ## Structured parse and the layout parser
 
 `core.domain.document_ir` is the parse IR: `DocumentBlock`s in reading order, typed by `BlockType`

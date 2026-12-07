@@ -6,6 +6,16 @@ All notable changes to this project are recorded here. The format follows
 
 ## [0.0.92] - 2026-12-07
 
+### Added
+
+- `core.domain`: `page_index(spans, offset)` and `page_range_of(spans, start, end)`, and
+  `core.interfaces.chunker.with_page_ranges(chunks, spans)`. They turn offsets in a parsed document's Markdown into the
+  pages they sit on (the last page starting at or before an offset; a chunk's last page from
+  `end - 1`; `None` with no spans or a negative offset) and stamp those pages onto the chunks a
+  chunker left unranged, without mutating them. The `page_range` chunker now uses `page_index` and
+  `page_range_of` in place of its private lookup, with unchanged output. Python only: Go has no
+  document page spans.
+
 ### Fixed
 
 - `clients/parsing/isolated`: `MarkItDownParser` indexes every PDF from its pymupdf page text, one
