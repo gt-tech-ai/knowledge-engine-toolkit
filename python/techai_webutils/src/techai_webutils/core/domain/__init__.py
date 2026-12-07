@@ -17,6 +17,11 @@ from techai_webutils.core.domain.document_ir import (
     blocks_to_json,
 )
 from techai_webutils.core.domain.metadata import DocumentMetadata
+from techai_webutils.core.domain.parse_quality import (
+    ParseQuality,
+    regressions,
+    score_parse,
+)
 from techai_webutils.core.domain.parser import (
     PARSED_FORMAT_VERSION,
     DocumentFormat,
@@ -41,6 +46,7 @@ __all__ = [
     "DocumentMetadata",
     "Page",
     "PageSpan",
+    "ParseQuality",
     "ParsedDocument",
     "TableCell",
     "Turn",
@@ -52,4 +58,6 @@ __all__ = [
     "page_spans",
     "parsed_from_json",
     "parsed_to_json",
+    "regressions",
+    "score_parse",
 ]

@@ -1460,9 +1460,26 @@ The page lookup is shared. `core.domain.page_index(spans, offset)` is the index 
 starting at or before an offset (text in a gap between located pages belongs to the page before;
 text before the first page to the first), and `page_range_of(spans, start, end)` is a chunk's
 `(page_start, page_end)` by that rule, its last page taken from `end - 1`; it is `None` with no
-spans or a negative offset. `core.interfaces.chunker.with_page_ranges(chunks, spans)` stamps that range onto every chunk
-a chunker left unranged (a ranged chunk keeps its own, and new chunks come back), so a consumer
-can cite pages whatever chunker ran. These are Python-only: Go has no document page spans.
+spans or a negative offset. `core.interfaces.chunker.with_page_ranges(chunks, spans)` stamps
+that range onto every chunk a chunker left unranged (a ranged chunk keeps its own, and new chunks
+come back), so a consumer can cite pages whatever chunker ran. These are Python-only: Go has no
+document page spans.
+
+## Parse quality
+
+`core.domain.parse_quality` scores a parse on signals that need no hand-written answer, so a
+pinned corpus of real-world files can gate a parser change. `score_parse(doc, *, has_tables,
+chunk_pages=None, baseline_chars=None)` returns a `ParseQuality`: the `(cid:N)` placeholders in
+the Markdown, the share of visible characters that are U+FFFD or Private Use Area code points,
+the share of word tokens of `MERGED_WORD_LETTERS` (15) or more letters (a vocabulary-free proxy
+for words run together), the pipe rows in a document known to have no tables, the share of chunks
+with a page range (`None` with no chunks), and the stripped length over a baseline's (`None`
+without one). `regressions(score, baseline, tolerance=DEFAULT_TOLERANCE)` names the signals that
+got worse: a fault count whose baseline is zero fails on any rise, another fails above
+`baseline * (1 + tolerance)` (5% by default), page coverage fails on any drop, and the length
+ratio fails below `baseline * (1 - tolerance)`; either fails when it was measured and no longer
+is. The scorer is a pure function of the parse; the corpus, its licences and its baselines belong
+to the consumer. Python-only, like the parsers it scores.
 
 ## Structured parse and the layout parser
 

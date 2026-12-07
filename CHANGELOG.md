@@ -9,8 +9,8 @@ All notable changes to this project are recorded here. The format follows
 ### Added
 
 - `core.domain`: `page_index(spans, offset)` and `page_range_of(spans, start, end)`, and
-  `core.interfaces.chunker.with_page_ranges(chunks, spans)`. They turn offsets in a parsed document's Markdown into the
-  pages they sit on (the last page starting at or before an offset; a chunk's last page from
+  `core.interfaces.chunker.with_page_ranges(chunks, spans)`. They turn offsets in a parsed
+  document's Markdown into the pages they sit on (the last page starting at or before an offset; a chunk's last page from
   `end - 1`; `None` with no spans or a negative offset) and stamp those pages onto the chunks a
   chunker left unranged, without mutating them. The `page_range` chunker now uses `page_index` and
   `page_range_of` in place of its private lookup, with unchanged output. Python only: Go has no
@@ -23,6 +23,12 @@ All notable changes to this project are recorded here. The format follows
   group and the decorated publisher forwards it. Existing callers are unchanged: both arguments
   are keyword-only and default to grouping by key, and no group id is sent unless a topic is
   named in `fair_queues`.
+- `core.domain`: `score_parse(doc, *, has_tables, chunk_pages=None, baseline_chars=None)` and
+  `regressions(score, baseline, tolerance=DEFAULT_TOLERANCE)`, with `ParseQuality` and
+  `MERGED_WORD_LETTERS`. They score a parse on `(cid:N)` placeholders, unreadable characters,
+  run-together words, invented table rows, page coverage and length against a baseline, and name
+  the signals worse than a pinned baseline (zero stays zero; others may worsen by 5%). Python
+  only: the parsers it scores are Python.
 
 ### Changed
 
