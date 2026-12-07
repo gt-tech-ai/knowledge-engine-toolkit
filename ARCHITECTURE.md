@@ -1719,6 +1719,16 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   report becomes the `eval_score` histogram `{model, prompt_version, grader, mode}` and,
   per baselined grader, the `eval_score_drift` gauge `{model, prompt_version, grader}`,
   fail-open). Go's `foundation/dataset` (the YAML data loader) is unrelated.
+- **Eval-gated promotion:** `core/interfaces/eval_gate.py` (`EvalGate.check(candidate) ->
+  GateDecision{passed, offline_pass_rate, online_pass_rate, threshold, reason}`,
+  `OnlinePassRateSource.pass_rate(candidate, window)`, `OfflineEvalRun`) and
+  `services/eval_gate` (`stub`, the default, passes every candidate with the reason "no
+  baseline"; `threshold` runs the injected offline suite as a parity gate (pass rate at the
+  threshold, no baseline regression) and reads the online sampled pass rate over
+  `canary_window_s` (an empty window fails), naming every failed check in `reason`). The
+  candidate is an opaque id: a prompt pin and a model registry call `check` identically and
+  promote only on `passed`. A failed run or read raises (`TIMEOUT`, else `UNAVAILABLE`; a
+  coded error keeps its code), so the caller refuses the promotion: the gate fails closed.
 - **Prompts:** `core/interfaces/prompt_store.py` (`PromptStore`: async `get(name, version)`,
   `list_versions`, `diff`, `put`, `pin(name, version, env)`; `PromptTemplate` of `LLMMessage`s
   versioned by a 12-hex content hash, `render(**vars)` filling `$name` / `${name}`) and

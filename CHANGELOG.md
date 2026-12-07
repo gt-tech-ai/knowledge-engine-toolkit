@@ -16,6 +16,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Python eval: the `EvalGate` promotion seam (`techai-webutils` 0.20.26).
+  `eval_gate_from_config(EvalGateConfig(kind=..., threshold=..., canary_window_s=...),
+  offline=..., online=...)` builds `stub` (the default: passes every candidate, reason "no
+  baseline") or `threshold` (the offline parity run and the online canary pass rate, each at
+  the threshold; the `GateDecision` names every failed check). A prompt pin and a model
+  registry call `check(candidate)` identically; a gate that cannot evaluate raises a coded
+  `UNAVAILABLE` or `TIMEOUT`, so the promotion is refused.
 - Python eval: the `code` grader kind (`techai-webutils` 0.20.15).
   `grader_from_config(GraderConfig(kind="code", checks=(CheckSpec(...), ...)))` runs
   deterministic, hermetic checks of an answer, each against its own `pass_score`:

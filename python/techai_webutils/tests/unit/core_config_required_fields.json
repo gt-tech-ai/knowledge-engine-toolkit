@@ -89,5 +89,6 @@
   "techai_webutils.foundation.resources.factory.CgroupProbeConfig": {},
   "techai_webutils.foundation.resources.factory.ResourceProbeConfig": {},
   "techai_webutils.foundation.resources.factory.StaticProbeConfig": {},
-  "techai_webutils.foundation.tracer.builder.TracerConfig": {}
+  "techai_webutils.foundation.tracer.builder.TracerConfig": {},
+  "techai_webutils.services.eval_gate.config.EvalGateConfig": {}
 }
