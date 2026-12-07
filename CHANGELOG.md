@@ -6,6 +6,14 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Python model gateway: `ModelGatewayDependencies` gains `checker` and `cache`, and
+  `new_model_gateway_from_config` forwards them to the routed gateway (`techai-webutils`
+  0.20.25). Without them an app building its gateways through the factory could not turn on
+  `escalation.check: overlord` or a `redis` `plan_cache`: both refused to boot for want of
+  the collaborator the factory dropped.
+
 ### Added
 
 - Python eval: the `code` grader kind (`techai-webutils` 0.20.15).

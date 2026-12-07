@@ -1806,7 +1806,8 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   `confidence_threshold`) starts at the next-stronger planned endpoint by quality prior
   (`routed/escalation.py`; a stronger model only a cap removed records
   `escalation_blocked_by_cap`), and with `check: overlord` the draft goes to the injected
-  `RouteChecker` (`core/interfaces/routing.py`; the gRPC backend is the product's) under
+  `RouteChecker` (`core/interfaces/routing.py`; the gRPC backend is the product's, passed as
+  `ModelGatewayDependencies.checker`, and the `redis` plan cache's `Cache` as `.cache`) under
   `check_timeout_ms` before it is sent: a rejection re-runs once one step up while
   `max_escalations` allows, a timeout or error sends the draft (`skipped`), the draft is never
   logged, and a stream is checked only under `stream_policy: buffered`. `routed.plan_cache`

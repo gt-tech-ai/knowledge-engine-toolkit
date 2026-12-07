@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         RoutedGateway as _LazyRoutedGateway,
     )
     from techai_webutils.clients.model_gateway.routed.config import RoutedConfig
+    from techai_webutils.core.interfaces.cache import Cache
     from techai_webutils.core.interfaces.embedding import EmbeddingProvider
     from techai_webutils.core.interfaces.fact_publisher import FactPublisher
     from techai_webutils.core.interfaces.llm import LLMProvider
@@ -38,7 +39,7 @@ if TYPE_CHECKING:
         ModelGateway,
         RouteContextProvider,
     )
-    from techai_webutils.core.interfaces.routing import RoutingPolicyStore
+    from techai_webutils.core.interfaces.routing import RouteChecker, RoutingPolicyStore
     from techai_webutils.core.interfaces.token_ledger import TokenLedger
     from techai_webutils.foundation.tokens.cost import PriceTable
 
@@ -107,6 +108,14 @@ class ModelGatewayDependencies:
     describes (``routed``; e.g. a refreshing store).
     """
 
+    cache: Cache | None = None
+    """The KE cache a ``redis`` plan cache keeps sticky plans in (``routed``)."""
+
+    checker: RouteChecker | None = None
+    """The post-checker ``escalation.check: overlord`` runs (``routed``; the app's
+    transport to its checker service).
+    """
+
 
 def new_model_gateway_from_config(
     config: GatewayConfig, options: ModelGatewayDependencies
@@ -154,6 +163,8 @@ def new_model_gateway_from_config(
                 metrics=options.metrics,
                 planner_deps=options.planner_deps,
                 policy_store=options.policy_store,
+                cache=options.cache,
+                checker=options.checker,
             ),
         )
     msg = f"unknown model gateway kind: {config.kind!r}"
