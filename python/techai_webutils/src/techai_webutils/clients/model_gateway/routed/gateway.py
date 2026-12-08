@@ -658,7 +658,9 @@ class RoutedGateway(ModelGateway):
 
     @override
     async def __aexit__(self, *exc: object) -> None:
-        """Drain the shadow plans, then close every provider this gateway built.
+        """Drain shadow plans, stop classifier background work, close the providers.
+
+        The providers are the ones this gateway built.
 
         Args:
             *exc: The exception triple, if any.
@@ -666,6 +668,10 @@ class RoutedGateway(ModelGateway):
         """
         if self._shadow is not None:
             await self._shadow.drain()
+        for classifier in self._classifiers:
+            aclose = getattr(classifier, "aclose", None)
+            if aclose is not None:
+                await aclose()
         for provider in self._providers.values():
             _ = await provider.__aexit__(None, None, None)
         self._providers.clear()

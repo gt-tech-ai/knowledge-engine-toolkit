@@ -16,6 +16,17 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Python model gateway: learned route classifiers (`techai-webutils` 0.20.27). Three new
+  classifier kinds: `distilled` (a trained head over the request's query embedding, loaded
+  by version from a `RouterArtifactSource`, with a shadow artifact's verdict attached),
+  `llm` (a teacher over the versioned prompt `teacher_v1`) and `tiered` (the student
+  inline, the teacher on a bounded background queue for unsure and audited requests, its
+  labels kept as conversation hints and published as `RoutingSample`s through a
+  `RoutingSampleSink`). `classify` takes an optional `embedding`; `Classification` gains
+  complexity, needs, margin, shadow, `teacher_pending` and the classifier name. The filter
+  enforces the `json` and `vision` needs, the local planner applies the predicted needs and
+  sets the reasoning level, and catalog models may carry per-class `scores` the
+  `cost_aware` ranker reads. numpy is now a direct dependency.
 - Python eval: the `EvalGate` promotion seam (`techai-webutils` 0.20.26).
   `eval_gate_from_config(EvalGateConfig(kind=..., threshold=..., canary_window_s=...),
   offline=..., online=...)` builds `stub` (the default: passes every candidate, reason "no

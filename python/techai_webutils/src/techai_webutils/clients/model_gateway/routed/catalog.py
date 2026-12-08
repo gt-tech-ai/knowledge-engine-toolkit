@@ -12,14 +12,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
-from typing import TYPE_CHECKING, cast
+from types import MappingProxyType
+from typing import cast
 
 from techai_webutils.core.errors import AppError, ErrorCode
 from techai_webutils.core.types.llm import DIRECT_PROVIDER_KINDS, LlmConfig, LlmKind
 from techai_webutils.core.types.routing import Capabilities, CatalogEndpointRef, Route
-
-if TYPE_CHECKING:
-    from types import MappingProxyType
 
 _LLM_FIELDS = frozenset(f.name for f in fields(LlmConfig))
 """``LlmConfig`` fields an endpoint may set."""
@@ -235,6 +233,7 @@ def _parse_model(
     except (KeyError, TypeError, ValueError) as exc:
         msg = f"catalog model {model_id} is malformed: {exc}"
         raise invalid(msg) from None
+    scores = _scores(model_id, spec.get("scores"))
     distilled = bool(spec.get("distilled", False))
     evaluation = str(spec.get("evaluation", ""))
     if distilled and not evaluation:
@@ -260,12 +259,67 @@ def _parse_model(
                 leaves_cloud_boundary=bool(endpoint.get("leaves_cloud_boundary", False)),
                 distilled=distilled,
                 evaluation=evaluation,
+                scores=scores,
             )
         )
     if not refs:
         msg = f"catalog model {model_id} has no endpoints"
         raise invalid(msg)
     return refs
+
+
+def _scores(model_id: str, raw: object) -> Mapping[str, float]:
+    """Parse a model's per-class quality scores (absent: none, the prior serves).
+
+    Args:
+        model_id: The model's id.
+        raw: Its ``scores`` value (task class → score).
+
+    Returns:
+        The scores, read-only.
+
+    Raises:
+        invalid: A score that is not a number in ``[0, 1]``.
+
+    """
+    if raw is None:
+        return MappingProxyType({})
+    parsed: dict[str, float] = {}
+    for task_class, score in as_mapping(raw, f"catalog model {model_id} scores").items():
+        if (
+            isinstance(score, bool)
+            or not isinstance(score, int | float)
+            or not 0 <= score <= 1
+        ):
+            msg = f"catalog model {model_id} score {task_class!r} must be in [0, 1]"
+            raise invalid(msg)
+        parsed[task_class] = float(score)
+    return MappingProxyType(parsed)
+
+
+def _check_scores(route: Route, catalog: ModelCatalog) -> None:
+    """Check every scored model the route names scores the route's class.
+
+    A model with no scores ranks on its flat prior; one that declares scores but not
+    this class would rank the class on a number nobody measured.
+
+    Args:
+        route: The parsed route.
+        catalog: The models.
+
+    Raises:
+        invalid: A named model declares scores but none for ``route.name``.
+
+    """
+    named = {route.default_model, *route.preferred}
+    unscored = sorted({
+        ref.model_id
+        for ref in catalog.refs
+        if ref.model_id in named and ref.scores and route.name not in ref.scores
+    })
+    if unscored:
+        msg = f"route {route.name}: models {unscored} declare scores but not this class"
+        raise invalid(msg)
 
 
 def parse_routes(raw: Mapping[str, object], catalog: ModelCatalog) -> dict[str, Route]:
@@ -295,10 +349,12 @@ def parse_routes(raw: Mapping[str, object], catalog: ModelCatalog) -> dict[str, 
             exemplars=as_strings(spec.get("exemplars", ()), f"route {name} exemplars"),
             threshold=float(cast("float", spec.get("threshold", 0.0))),
             quality_floor=float(cast("float", spec.get("quality_floor", 0.0))),
+            description=str(spec.get("description", "")),
         )
         unknown = {route.default_model, *route.preferred} - catalog.model_ids
         if unknown:
             msg = f"route {name} names models not in the catalog: {sorted(unknown)}"
             raise invalid(msg)
+        _check_scores(route, catalog)
         routes[name] = route
     return routes

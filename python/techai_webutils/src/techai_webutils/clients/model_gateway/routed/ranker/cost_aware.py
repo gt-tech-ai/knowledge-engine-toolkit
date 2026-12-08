@@ -3,9 +3,10 @@
 The objective is the request's ``slo``, else the tenant policy's ``objective``, else the
 gateway's default: ``cost`` (estimated request cost from the price table: the one bound at
 construction for ``rank``, the call's own for ``rank_priced``; unpriced sorts last),
-``latency`` (time-to-first-token prior), ``quality`` (quality prior) or ``balanced`` (a
-weighted sum of the three, each normalised to ``[0, 1]`` across the candidates). Ties keep
-catalog order.
+``latency`` (time-to-first-token prior), ``quality`` (the model's score for the route's
+task class, else its flat quality prior) or ``balanced`` (a weighted sum of the three,
+each normalised to ``[0, 1]`` across the candidates). Ties keep catalog order. Every
+quality comparison below reads the same per-class score.
 
 - **Hard caps** drop, never demote: a candidate over ``max_cost_per_request`` or
   ``max_latency_ms`` is rejected as ``over_cap``; when the caps drop everything the
@@ -187,14 +188,17 @@ class CostAwareRanker:
             and estimate > policy.max_cost_per_request
         ) or (policy.max_latency_ms is not None and ref.ttft_ms > policy.max_latency_ms):
             return "over_cap"
-        if ref.quality < route.quality_floor and not policy.degrade_on_budget:
+        if (
+            ref.quality_for(route.name) < route.quality_floor
+            and not policy.degrade_on_budget
+        ):
             return "quality_floor"
         return None
 
     def _scores(
         self,
         objective: str,
-        kept: Sequence[CatalogEndpointRef],
+        kept: Sequence[tuple[CatalogEndpointRef, float]],
         route_input: PlanInput,
         prices: PriceTable,
     ) -> list[float]:
@@ -202,7 +206,8 @@ class CostAwareRanker:
 
         Args:
             objective: The ranking objective.
-            kept: The candidates still in the running.
+            kept: The candidates still in the running, each with its quality for the
+                route's task class.
             route_input: The plan's input: the query, its requirements and the step.
             prices: Prices each model's tokens.
 
@@ -212,13 +217,13 @@ class CostAwareRanker:
         """
         estimates = [
             self._estimate(ref, route_input, prices, floor=_RANK_TOKEN_FLOOR)
-            for ref in kept
+            for ref, _ in kept
         ]
         worst = max((e for e in estimates if e is not None), default=Decimal(0))
         costs = [float(e if e is not None else worst + 1) for e in estimates]
         cost = _normalised(costs, higher_is_better=False)
-        latency = _normalised([float(r.ttft_ms) for r in kept], higher_is_better=False)
-        quality = _normalised([r.quality for r in kept], higher_is_better=True)
+        latency = _normalised([float(r.ttft_ms) for r, _ in kept], higher_is_better=False)
+        quality = _normalised([q for _, q in kept], higher_is_better=True)
         if objective == "cost":
             return cost
         if objective == "latency":
@@ -298,11 +303,12 @@ class CostAwareRanker:
         objective = ctx.slo or route_input.policy.objective or self._default_slo
         if await self._near_budget(ctx):
             objective = "cost"
-        scores = self._scores(objective, kept, route_input, prices)
+        scored = [(ref, ref.quality_for(route.name)) for ref in kept]
+        scores = self._scores(objective, scored, route_input, prices)
         order = sorted(
             range(len(kept)),
             key=lambda i: (
-                not (kept[i].distilled and kept[i].quality >= route.quality_floor),
+                not (kept[i].distilled and scored[i][1] >= route.quality_floor),
                 -scores[i],
             ),
         )

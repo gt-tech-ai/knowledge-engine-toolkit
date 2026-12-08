@@ -17,6 +17,12 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, cast
 
 from techai_webutils.core.errors import AppError, ErrorCode
+from techai_webutils.core.types.route_classifier import (
+    NEEDS,
+    ComplexityLevel,
+    QueryEmbedding,
+    ShadowClassification,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -39,6 +45,8 @@ class Capabilities:
     reasoning: bool = False
     """Whether the model takes a reasoning level (``LLMConfig.reasoning_level``); a plan's
     level is ignored on a model without it."""
+    vision: bool = False
+    """Whether the model accepts image input."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +75,21 @@ class CatalogEndpointRef:
     evaluation: str = ""
     """The evaluation record (an eval run id) that measured a distilled model's quality
     prior; the catalog refuses a distilled model without one."""
+    scores: Mapping[str, float] = field(default_factory=lambda: MappingProxyType({}))
+    """Task class → the model's measured quality on it, in ``[0, 1]``; a class it
+    carries no score for falls back to ``quality``."""
+
+    def quality_for(self, task_class: str) -> float:
+        """Return the model's quality on ``task_class``: its score, else its prior.
+
+        Args:
+            task_class: The route (task class) being ranked for.
+
+        Returns:
+            The per-class score when the catalog has one, else ``quality``.
+
+        """
+        return self.scores.get(task_class, self.quality)
 
     @property
     def key(self) -> str:
@@ -90,6 +113,8 @@ class Route:
     """The classifier confidence below which the step's default route is used."""
     quality_floor: float = 0.0
     """The lowest quality prior a candidate may have for this route."""
+    description: str = ""
+    """What the task class covers, in a sentence (the LLM teacher's class list)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,18 +205,14 @@ class RouteRequirements:
     """Whether the call streams."""
     tools: bool = False
     """Whether the call passes tool definitions."""
-
-
-@dataclass(frozen=True, slots=True)
-class Classification:
-    """A classifier's answer."""
-
-    route: str
-    """The chosen route's name."""
-    confidence: float
-    """The confidence in ``route`` (1.0 for a rule-based choice)."""
-    degraded: bool = False
-    """Whether the classifier fell back to the default route because it failed."""
+    json: bool = False
+    """Whether the call needs structured (JSON) output."""
+    vision: bool = False
+    """Whether the call carries image input."""
+    long_context: bool = False
+    """Whether the call needs a long context window."""
+    reasoning: bool = False
+    """Whether the call needs extended reasoning."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +237,9 @@ class PlanInput:
     """What the call needs."""
     policy: RoutingPolicy = field(default_factory=RoutingPolicy)
     """The tenant's policy (objective, hard caps, quality-floor rules)."""
+    embedding: QueryEmbedding | None = None
+    """The query's embedding when the caller computed one (the ``distilled`` student
+    classifies it)."""
 
 
 class ReasoningLevel(StrEnum):
@@ -255,6 +279,44 @@ class PlanRequirements:
     reasoning: bool = False
     """Extended reasoning."""
 
+    def names(self) -> tuple[str, ...]:
+        """Return the names of the needs that are set, in ``NEEDS`` order.
+
+        Returns:
+            The set needs (``tools``, ``json``, ``vision``, ``long_context``,
+            ``reasoning``).
+
+        """
+        flags = (self.tools, self.json, self.vision, self.long_context, self.reasoning)
+        return tuple(need for need, flag in zip(NEEDS, flags, strict=True) if flag)
+
+
+@dataclass(frozen=True, slots=True)
+class Classification:
+    """A classifier's answer."""
+
+    route: str
+    """The chosen route's name."""
+    confidence: float
+    """The confidence in ``route`` (1.0 for a rule-based choice)."""
+    degraded: bool = False
+    """Whether the classifier fell back to the default route because it failed."""
+    complexity: str = ComplexityLevel.MEDIUM
+    """How hard the task is (``ComplexityLevel``); the local planner maps it to a
+    reasoning level."""
+    requirements: PlanRequirements = field(default_factory=PlanRequirements)
+    """The needs the classifier predicted; the filter drops a candidate that lacks one."""
+    margin: float | None = None
+    """The gap between the best and second-best class's confidence; ``None`` when the
+    classifier does not rank classes."""
+    shadow: ShadowClassification | None = None
+    """A shadow artifact's verdict on the same request, recorded and never acted on."""
+    teacher_pending: bool = False
+    """Whether a teacher is still labelling the request (the plan is provisional)."""
+    classifier: str = field(default="", compare=False)
+    """Which classifier answered inline (``embedding``, ``distilled``, …); reporting
+    only, so two answers that differ only here are equal."""
+
 
 @dataclass(frozen=True, slots=True)
 class Plan:
@@ -291,6 +353,8 @@ class Plan:
     teacher_pending: bool = False
     """Whether the plan is provisional (a teacher is still labelling the request); a
     provisional plan is served but never cached."""
+    shadow_classification: ShadowClassification | None = None
+    """The shadow artifact's verdict, carried for the decision record only."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,6 +400,8 @@ class RoutingPlan:
     teacher_pending: bool = False
     """Whether the plan is provisional: the planner's inline classifier was unsure and a
     teacher is still labelling the request."""
+    shadow_classification: ShadowClassification | None = None
+    """The shadow artifact's verdict, carried for the decision record only."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -375,6 +441,11 @@ class PlanRequest:
     only."""
     user_id: str = ""
     """The end user making the call (empty for a system call); attribution only."""
+    query_embedding: tuple[float, ...] | None = None
+    """The query's embedding, when the caller computed one (the distilled classifier
+    reads it instead of embedding the query again)."""
+    embedding_model_id: str = ""
+    """The model that computed ``query_embedding``."""
 
 
 PLAN_KEY_PREFIX = "routed:plan:"
@@ -388,8 +459,10 @@ HINT_KEY_PREFIX = "overlord:hint:"
 def requirements_hash(requirements: RouteRequirements) -> str:
     """Return the SHA-256 of the call's capability needs, as canonical JSON.
 
-    Only what changes which models qualify is hashed (streaming, tools); the prompt size
-    changes every turn and would keep a conversation from ever being sticky.
+    Only what changes which models qualify is hashed (streaming and the needs); the
+    prompt size changes every turn and would keep a conversation from ever being sticky.
+    A need beyond ``tools`` is hashed only when set, so a key from before the needs
+    existed stays the same.
 
     Args:
         requirements: What the call needs.
@@ -398,8 +471,19 @@ def requirements_hash(requirements: RouteRequirements) -> str:
         The hex digest.
 
     """
+    needs: dict[str, bool] = {
+        "streaming": requirements.streaming,
+        "tools": requirements.tools,
+    }
+    optional = {
+        "json": requirements.json,
+        "vision": requirements.vision,
+        "long_context": requirements.long_context,
+        "reasoning": requirements.reasoning,
+    }
+    needs.update({need: True for need, wanted in optional.items() if wanted})
     canonical = json.dumps(
-        {"streaming": requirements.streaming, "tools": requirements.tools},
+        needs,
         sort_keys=True,
         separators=(",", ":"),
     )

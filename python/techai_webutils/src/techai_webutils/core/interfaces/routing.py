@@ -14,6 +14,11 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from techai_webutils.core.interfaces.model_gateway import RouteContext, RouteDecision
+    from techai_webutils.core.types.route_classifier import (
+        QueryEmbedding,
+        RouterArtifact,
+        RoutingSample,
+    )
     from techai_webutils.core.types.routing import (
         CatalogEndpointRef,
         CheckVerdict,
@@ -33,12 +38,20 @@ if TYPE_CHECKING:
 class RouteClassifier(Protocol):
     """Chooses the route (task class) for a request."""
 
-    async def classify(self, ctx: RouteContext, query: str) -> Classification:
+    async def classify(
+        self,
+        ctx: RouteContext,
+        query: str,
+        *,
+        embedding: QueryEmbedding | None = None,
+    ) -> Classification:
         """Return the route and the confidence in it; never raise for a classifier outage.
 
         Args:
             ctx: The request's routing context.
             query: The text being routed.
+            embedding: The query's embedding when the caller already computed it; a
+                classifier that does not read embeddings ignores it.
 
         Returns:
             The chosen route and the classifier's confidence in it.
@@ -233,6 +246,40 @@ class RouteChecker(Protocol):
 
         Returns:
             The verdict; a rejection re-runs the call one step up when the bound allows.
+
+        """
+        ...
+
+
+class RouterArtifactSource(Protocol):
+    """Loads trained classifier heads from the router artifact registry by version."""
+
+    async def load(self, version: str) -> RouterArtifact | None:
+        """Return the artifact the registry holds under ``version``.
+
+        Args:
+            version: A registry version, or an alias the registry resolves (``live``,
+                ``shadow``).
+
+        Returns:
+            The artifact, or ``None`` when the registry holds none under ``version``.
+
+        Raises:
+            AppError: ``UNAVAILABLE`` when the registry cannot be read; the caller keeps
+                its last good artifact.
+
+        """
+        ...
+
+
+class RoutingSampleSink(Protocol):
+    """Publishes the teacher's labels as training samples for the next artifact."""
+
+    async def publish(self, sample: RoutingSample) -> None:
+        """Publish ``sample`` when its tenant opted in to training; drop it otherwise.
+
+        Args:
+            sample: The label (embedding, class, needs); never the query text.
 
         """
         ...

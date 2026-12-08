@@ -1784,7 +1784,8 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   `new_model_gateway_from_config` in place of `routed.policy_store`, and the stage `Kind`s:
   classifier `stub` /
   `embedding` (exemplars embedded once at the gateway's `__aenter__`; an embedder outage at
-  request time degrades to the step's route), ranker `static_order` / `cost_aware` (objective,
+  request time degrades to the step's route) / `distilled` / `llm` / `tiered` (the learned
+  classifiers, below), ranker `static_order` / `cost_aware` (objective,
   hard caps that drop, quality floor, a distilled endpoint meeting the floor first, budget bias
   from the injected `TokenLedger`; every
   ranker is a `PricedCandidateRanker`, whose `rank_priced` costs from a table passed per call, so
@@ -1803,8 +1804,12 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   embeds a text once per request, so the classifier and the semantic cache share one call.
 - **Routing — adaptive execution.** A `Plan` carries directives as well as endpoints
   (`reasoning_level`, `context_strategy`, `tools`, `max_cost_usd`, `max_latency_ms`,
-  `escalate`, `teacher_pending`); the `overlord` planner copies them from the remote
-  `RoutingPlan`, the `local` planner leaves the neutral defaults. The gateway applies them per
+  `escalate`, `teacher_pending`, `requirements`, `shadow_classification`); the `overlord`
+  planner copies them from the remote `RoutingPlan`; the `local` planner sets
+  `reasoning_level` from the classification (`high` for high complexity or a reasoning
+  need, `low` for low complexity, else `medium`), narrows the candidates to those meeting
+  the classifier's predicted hard needs (`capability`; never to nothing) and carries the
+  rest of the classification. The gateway applies them per
   call (`routed/directives.py`): the context strategy trims the history (`full`, `trimmed`:
   the system messages plus the last `TRIMMED_HISTORY`, `minimal`: plus the last user message
   only), the reasoning level reaches only an endpoint whose `Capabilities.reasoning` is set
@@ -1831,6 +1836,34 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   once; a failed or breaker-open endpoint invalidates its org. Errors are misses. Metrics:
   `routed_escalations_total{stage,reason}`, `routed_check_total{verdict}`,
   `routed_plan_cache_total{result}`.
+- **Routing — learned classifiers (ADR-0096 A2).** `Classification` carries complexity,
+  the five predicted needs (`PlanRequirements`), the top-1 vs top-2 `margin`, a `shadow`
+  verdict, `teacher_pending` and the answering `classifier`; `RouteRequirements` gains the
+  `json`, `vision`, `long_context` and `reasoning` needs (`requirements_hash` adds one only
+  when set, so existing sticky keys hold), and the filter drops a model that lacks tools,
+  JSON or vision when the call needs it. Catalog models may carry `scores` (task class →
+  `[0, 1]`): every quality comparison in `cost_aware` reads `quality_for(route)`, and a route
+  naming a scored model without its class fails the boot. `RouteClassifier.classify` takes an
+  optional `embedding` (a `QueryEmbedding`, also on `PlanInput` and `PlanRequest`).
+  `routed/classifier/distilled.py` is the student: a head loaded by version from a
+  `RouterArtifactSource` (`core/interfaces/routing.py`; `routed/learning` ships the `none`
+  source and the `noop` `RoutingSampleSink`) — an optional ReLU layer, then softmax class,
+  complexity and sigmoid needs heads in numpy — that classifies only vectors from its own
+  embedding model (else the fallback answers, counted `distilled_embedding_mismatch`),
+  attaches the registry's `shadow` artifact's verdict, and keeps the last good artifact
+  when a reload fails. `routed/classifier/llm.py` is the teacher: one call over the versioned
+  prompt `classifier/prompts/teacher_v1.txt` with the route catalog rendered in as a closed
+  list; a reply that is not one JSON label naming a catalog class is no label
+  (`llm_classifier_parse_failed`). `routed/classifier/tiered.py` composes them: the student
+  inline (cold start: `embedding`), the conversation's class hint as a prior when unsure,
+  and a bounded background teacher queue for unsure verdicts and an `audit_rate` share
+  (concurrency, queue size, timeout and a per-minute spend cap; a full queue drops) whose
+  label becomes the conversation hint and a `RoutingSample` (embedding and label, never the
+  text). `route_classifier_from_config` builds them through `classifier/learned.py` over
+  `RouteLearningDependencies`; the gateway warms and closes them. Metrics:
+  `routed_classifier_events_total{event}`, `<prefix>_teacher_jobs_total{trigger,outcome}`,
+  `<prefix>_teacher_disagreement_total{task_class}`,
+  `<prefix>_classifier_inline_total{kind}`.
 
 ## Testing
 

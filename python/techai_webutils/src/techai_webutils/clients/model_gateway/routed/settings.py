@@ -25,7 +25,7 @@ stage's ``Kind`` factory validates its own block when the gateway boots.
 The module does not defer its annotations: pydantic reads them at class creation.
 """
 
-from typing import TYPE_CHECKING, ClassVar, Literal, cast
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -64,6 +64,8 @@ class CapabilitiesSetting(BaseModel):
     reasoning: bool = False
     """Whether the model takes a reasoning level (the plan's ``reasoning_level`` reaches
     only such a model)."""
+    vision: bool = False
+    """Whether the model accepts image input."""
 
 
 class EndpointLlmSetting(BaseModel):
@@ -145,6 +147,10 @@ class CatalogModelSetting(BaseModel):
     """Whether the model is a distilled student (ADR-0096 A1); requires ``evaluation``."""
     evaluation: str = ""
     """The eval run id that measured a distilled model's ``quality``."""
+    scores: dict[str, Annotated[float, Field(ge=0, le=1)]] = Field(default_factory=dict)
+    """Task class → the model's measured quality on it, each in ``[0, 1]``; the ranker
+    reads it before ``quality``. A model that declares scores must score every route
+    class it serves."""
 
     def served_models(self) -> tuple[str, ...]:
         """Return the provider model id each endpoint sets (``llm.model``).
@@ -216,6 +222,8 @@ class RouteSetting(BaseModel):
     """The classifier confidence below which the step's default route is used."""
     quality_floor: float = Field(default=0.0, ge=0, le=1)
     """The lowest quality prior a candidate may have for this route."""
+    description: str = ""
+    """What the task class covers, in a sentence (the LLM teacher's class list)."""
 
     def route(self, name: str) -> Route:
         """Return the route this entry describes under ``name`` (the key it sits under).
@@ -234,6 +242,7 @@ class RouteSetting(BaseModel):
             exemplars=self.exemplars,
             threshold=self.threshold,
             quality_floor=self.quality_floor,
+            description=self.description,
         )
 
 
