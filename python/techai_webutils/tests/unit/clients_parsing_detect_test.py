@@ -122,6 +122,12 @@ class TestDetectFormat:
             new name), or declared as ``xls`` or the Excel MIME type, detect as XLS.
           - OLE2 bytes named ``.doc`` or ``.ppt``, declared as Word, named nothing
             Office, or named ``.docx`` (which the bytes contradict) detect as UNKNOWN.
+
+        Args:
+            declared: The declared content type or format token.
+            filename: The file name.
+            expected: The format the bytes must detect as.
+
         """
         assert detect_format(declared, filename, b"\xd0\xcf\x11\xe0rest") is expected
 

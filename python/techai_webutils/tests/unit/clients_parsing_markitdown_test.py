@@ -249,6 +249,10 @@ class TestMarkItDownParser:
           - Through ``parse`` and ``parse_path``, the text before, inside and after two
             embedded ``<html><body>`` blocks all reaches the Markdown.
           - A normal page's ``<head>`` title still stays out of the Markdown.
+
+        Args:
+            tmp_path: A fresh directory for the ``parse_path`` copy.
+
         """
         page = (
             b"<h1>Rule</h1><p>Before the tables.</p>"

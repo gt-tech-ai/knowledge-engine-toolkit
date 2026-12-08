@@ -279,6 +279,11 @@ class TestVectorRetrievalEngine:
         What it tests:
           - ``page_start`` alone gives the page; ``page_number`` wins over it; a
             whole-number float reads as the number and a fraction or no key as None.
+
+        Args:
+            metadata: The hit's stored metadata.
+            page: The page the result must cite.
+
         """
         hit = VectorSearchResult(
             document_id="doc-1",
