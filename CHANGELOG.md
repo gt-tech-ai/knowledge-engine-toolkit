@@ -49,6 +49,11 @@ All notable changes to this project are recorded here. The format follows
   it: the Markdown tables pdfplumber recovered from a PDF no longer appear; parse a PDF whose
   tables matter with the layout parser.
 
+### Security
+
+- `python/techai_webutils/uv.lock`: `filelock` 4.2.4 → 4.3.3, which fixes the 30 advisories
+  osv-scanner reports against 4.2.4 (5 Medium, 25 Low; e.g. GHSA-22wc-j8c9-7gxg).
+
 `techai-webutils` 0.20.15.
 
 ## [0.0.91] - 2026-12-05
