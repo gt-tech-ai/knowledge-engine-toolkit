@@ -142,6 +142,11 @@ def test_filter_drops_candidates_that_cannot_meet_a_hard_need(
     **What it tests:**
       - for each of tools, JSON and vision, only the capable model survives and every
         other is rejected as ``capability``
+
+    Args:
+        needs: The call's hard needs.
+        kept: The candidates expected to survive the filter.
+
     """
     result = filter_candidates(_catalog().refs, RoutingPolicy(), _CTX, needs)
 

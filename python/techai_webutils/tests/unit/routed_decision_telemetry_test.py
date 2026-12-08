@@ -136,6 +136,11 @@ async def test_decision_fills_actual_cost_tokens_latency_outcome(
         deterministic ranker's propensity 1.0 and its version
       - a call whose primary fails records served rank 1
       - a call every endpoint fails is still recorded, as ``failed``
+
+    Args:
+        catalog_raw: The model catalog fixture.
+        routes_raw: The route table fixture.
+
     """
     with patch(_CLOCK, side_effect=[10.0, 10.25]):
         _ = await _gateway(catalog_raw, routes_raw).complete(_MESSAGES)
@@ -176,6 +181,11 @@ async def test_stream_records_ttft_and_a_cancelled_stream(
       - a stream whose first item arrives 80 ms after planning and ends 300 ms after
         it records TTFT 80 and latency 300, outcome ``ok`` and its usage tokens
       - a stream closed after its first item records ``cancelled``
+
+    Args:
+        catalog_raw: The model catalog fixture.
+        routes_raw: The route table fixture.
+
     """
 
     async def items() -> AsyncIterator[str | StreamUsage]:
@@ -254,6 +264,14 @@ async def test_deterministic_rankers_and_non_ranker_deciders_log_propensity_one(
     **What it tests:**
       - the ``cost_aware`` ranker's decision logs propensity 1.0 and its version
       - an admin pin (no ranker ran) logs propensity 1.0 and no ranker version
+
+    Args:
+        catalog_raw: The model catalog fixture.
+        routes_raw: The route table fixture.
+        routed: The routing overrides for the case.
+        decider: The decider expected on the decision.
+        version: The ranker version expected on the decision.
+
     """
     _ = await _gateway(catalog_raw, routes_raw, stages=routed).complete(_MESSAGES)
     decision = current_route_decision()

@@ -213,6 +213,11 @@ async def test_audit_draw_teaches_confident_requests(rate: float, calls: int) ->
     **What it tests:**
       - a confident cold-start verdict (no artifact) is queued as ``audit`` when the
         draw hits, and not at all at rate 0
+
+    Args:
+        rate: The audit share.
+        calls: How many teacher calls the draw should queue.
+
     """
     tiered, complete, _, _, _, counters = await _rig(
         TieredSettings(audit_rate=rate), artifact=None
@@ -246,6 +251,15 @@ async def test_classify_never_waits_for_the_teacher_and_drops_when_full() -> Non
     gate = asyncio.Event()
 
     async def blocked(*_args: object) -> LLMResponse:
+        """Hold the teacher's reply until ``gate`` is set.
+
+        Args:
+            *_args: The completion's arguments (unused).
+
+        Returns:
+            The teacher's label reply.
+
+        """
         _ = await gate.wait()
         return LLMResponse(
             content=_LABEL,

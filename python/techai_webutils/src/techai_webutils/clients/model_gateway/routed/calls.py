@@ -24,6 +24,16 @@ _CHARS_PER_TOKEN = 4
 """The prompt-size estimate's characters per token (a documented approximation)."""
 
 
+OUTCOME_OK = "ok"
+"""A call that returned (or a stream read to its end)."""
+OUTCOME_FAILED = "failed"
+"""A call no endpoint served."""
+OUTCOME_ESCALATED = "escalated"
+"""A call served after stepping up to a stronger model."""
+OUTCOME_CANCELLED = "cancelled"
+"""A stream the caller closed before its end."""
+
+
 def requirements_of(
     messages: list[LLMMessage], config: LLMConfig | None, *, streaming: bool
 ) -> RouteRequirements:
@@ -121,8 +131,8 @@ async def recorded(
 
     Only text is re-yielded when ``text_only``. The outcome is ``ok`` for a stream read
     to its end, ``failed`` for one whose provider raised, and ``cancelled`` for one the
-    caller closed (or whose task was cancelled) first.
-    Whatever the provider's stream raises is recorded, then re-raised unchanged.
+    caller closed (or whose task was cancelled) first. Whatever the provider's stream
+    raises is recorded as ``failed`` and propagates unchanged.
 
     Args:
         items: The served stream.
@@ -132,15 +142,20 @@ async def recorded(
     Yields:
         Each item, text only when ``text_only``.
 
+    Raises:
+        GeneratorExit: When the caller closes the stream first; re-raised once recorded.
+        asyncio.CancelledError: When the task is cancelled first; re-raised once
+            recorded.
+
     """
     usage: list[tuple[int, int]] = []
-    outcome = "cancelled"
+    outcome = OUTCOME_FAILED
     try:
         async for item in _noting_usage(items, usage, text_only=text_only):
             yield item
-        outcome = "ok"
-    except Exception:
-        outcome = "failed"
+        outcome = OUTCOME_OK
+    except (GeneratorExit, asyncio.CancelledError):
+        outcome = OUTCOME_CANCELLED
         raise
     finally:
         finish(usage[-1] if usage else (0, 0), outcome)

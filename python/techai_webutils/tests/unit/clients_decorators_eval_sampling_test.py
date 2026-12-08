@@ -66,6 +66,9 @@ class _Workflow:
         Returns:
             The answer.
 
+        Raises:
+            NotImplementedError: Always; the proxy under test never calls it.
+
         """
         raise NotImplementedError(query)
 
@@ -74,6 +77,11 @@ def _capture(
     args: tuple[object, ...], _kwargs: Mapping[str, object], result: object
 ) -> OnlineEvalCapture | None:
     """Grade the call's query and answer for org ``o-1`` (``None`` for query ``skip``).
+
+    Args:
+        args: The proxied call's positional arguments; the first is the query.
+        _kwargs: The proxied call's keyword arguments (unused).
+        result: The proxied call's answer.
 
     Returns:
         The capture, or ``None`` to skip.
@@ -95,6 +103,9 @@ def _capture(
 
 def _grade(*, passed: bool) -> GradeResult:
     """Return a grade that passes or fails.
+
+    Args:
+        passed: Whether the grade passes.
 
     Returns:
         The grade.
@@ -166,6 +177,9 @@ class _Rig:
     async def answer(self, query: str = "pto?") -> str:
         """Call ``answer`` through the proxy.
 
+        Args:
+            query: The question to ask.
+
         Returns:
             The answer.
 
@@ -174,6 +188,9 @@ class _Rig:
 
     def counted(self, outcome: str) -> int:
         """Return how many samples were counted under ``outcome``.
+
+        Args:
+            outcome: The sample outcome label to read.
 
         Returns:
             The number of ``eval_online_samples_total`` increments for ``outcome``.
@@ -214,6 +231,16 @@ async def test_answer_returned_before_eval_task_completes() -> None:
     release = asyncio.Event()
 
     async def blocked(_case: EvalCase, _output: EvalOutput) -> GradeResult:
+        """Hold the grade until ``release`` is set, then pass.
+
+        Args:
+            _case: The eval case (unused).
+            _output: The graded output (unused).
+
+        Returns:
+            A passing grade.
+
+        """
         _ = await release.wait()
         return _grade(passed=True)
 
@@ -366,6 +393,16 @@ async def test_overflow_is_dropped_and_counted() -> None:
     release = asyncio.Event()
 
     async def blocked(_case: EvalCase, _output: EvalOutput) -> GradeResult:
+        """Hold the grade until ``release`` is set, then pass.
+
+        Args:
+            _case: The eval case (unused).
+            _output: The graded output (unused).
+
+        Returns:
+            A passing grade.
+
+        """
         _ = await release.wait()
         return _grade(passed=True)
 
@@ -427,6 +464,11 @@ def test_options_reject_an_invalid_rate_or_cap(rate: float, inflight: int) -> No
 
     What it tests:
         Each invalid value raises ``AppError(INVALID_INPUT)``.
+
+    Args:
+        rate: The sample rate to try.
+        inflight: The in-flight cap to try.
+
     """
     grader = cast("Grader", create_autospec(Grader, instance=True))
     sink = cast("OnlineEvalSink", create_autospec(OnlineEvalSink, instance=True))

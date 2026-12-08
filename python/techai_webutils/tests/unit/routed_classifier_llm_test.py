@@ -131,6 +131,10 @@ async def test_teacher_refuses_a_reply_that_is_not_a_label(reply: str) -> None:
 
     **What it tests:**
       - ``label`` returns ``None`` and counts ``llm_classifier_parse_failed`` once
+
+    Args:
+        reply: The teacher model's reply.
+
     """
     teacher, _, increment = _teacher(reply)
 

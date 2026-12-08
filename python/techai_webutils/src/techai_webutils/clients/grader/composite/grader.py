@@ -68,14 +68,14 @@ class CompositeGrader(Grader):
             rationales, and each child's verdict in ``components``.
 
         """
-        outcomes = await asyncio.gather(
-            *(grader.grade(case, output) for _, grader in self._children),
-            return_exceptions=True,
+        results = list(
+            await asyncio.gather(
+                *(
+                    _contained(aspect, grader, case, output)
+                    for aspect, grader in self._children
+                )
+            )
         )
-        results = [
-            _contained(aspect, outcome)
-            for (aspect, _), outcome in zip(self._children, outcomes, strict=True)
-        ]
         labelled = list(
             zip((aspect for aspect, _ in self._children), results, strict=True)
         )
@@ -92,27 +92,31 @@ class CompositeGrader(Grader):
         )
 
 
-def _contained(aspect: str, outcome: GradeResult | BaseException) -> GradeResult:
-    """Return a child's verdict, turning a raised exception into a failing one.
+async def _contained(
+    aspect: str, grader: Grader, case: EvalCase, output: EvalOutput
+) -> GradeResult:
+    """Return a child's verdict, turning an error it raises into a failing one.
 
-    A non-``Exception`` the child raised (cancellation, interpreter exit) is re-raised.
+    A non-``Exception`` the child raises (cancellation, interpreter exit) propagates.
 
     Args:
         aspect: The child's aspect, naming a failing verdict.
-        outcome: The child's verdict, or what it raised.
+        grader: The child grader.
+        case: The eval case the output answers.
+        output: What the system under test produced for ``case``.
 
     Returns:
         The child's verdict, or a zero-scored failing verdict naming the error code.
 
     """
-    if isinstance(outcome, GradeResult):
-        return outcome
-    if not isinstance(outcome, Exception):
-        raise outcome
-    code = outcome.code if isinstance(outcome, AppError) else ErrorCode.INTERNAL
-    logger.warning(
-        "composite grader child failed",
-        extra={"aspect": aspect, "error_code": str(code)},
-        exc_info=outcome,
-    )
-    return GradeResult(aspect, 0.0, passed=False, rationale=f"grader error: {code}")
+    try:
+        result = await grader.grade(case, output)
+    except Exception as exc:
+        code = exc.code if isinstance(exc, AppError) else ErrorCode.INTERNAL
+        logger.warning(
+            "composite grader child failed",
+            extra={"aspect": aspect, "error_code": str(code)},
+            exc_info=True,
+        )
+        return GradeResult(aspect, 0.0, passed=False, rationale=f"grader error: {code}")
+    return result

@@ -43,6 +43,9 @@ from techai_webutils.clients.model_gateway.routed.adaptive import (
     adaptive_settings,
 )
 from techai_webutils.clients.model_gateway.routed.calls import (
+    OUTCOME_ESCALATED,
+    OUTCOME_FAILED,
+    OUTCOME_OK,
     plan_decision,
     query_of,
     recorded,
@@ -147,16 +150,6 @@ class _Routed:
     """What the call needs."""
     started: float
     """The clock reading when planning began (``monotonic``, seconds)."""
-
-
-OUTCOME_OK = "ok"
-"""A call that returned (or a stream read to its end)."""
-OUTCOME_FAILED = "failed"
-"""A call no endpoint served."""
-OUTCOME_ESCALATED = "escalated"
-"""A call served after stepping up to a stronger model."""
-OUTCOME_CANCELLED = "cancelled"
-"""A stream the caller closed before its end."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -566,6 +559,18 @@ class RoutedGateway(ModelGateway):
         sent = trim_history(messages, routed.plan.context_strategy)
 
         async def call(provider: LLMProvider, ref: CatalogEndpointRef) -> LLMResponse:
+            """Complete the trimmed messages on one endpoint.
+
+            The call runs at the plan's reasoning level.
+
+            Args:
+                provider: The endpoint's provider.
+                ref: The catalog endpoint to call.
+
+            Returns:
+                The provider's response.
+
+            """
             level = routed.plan.reasoning_level
             return await provider.complete(sent, endpoint_config(config, ref, level))
 

@@ -187,6 +187,12 @@ async def test_threshold_gate_blocks_and_names_each_failed_check(
         - Each failing check (offline below threshold, an offline regression, online
           below threshold, no online samples) gives ``passed=False`` and a reason that
           names exactly the checks that failed, joined in order.
+
+    Args:
+        report: The offline eval report.
+        online_rate: The canary's online pass rate, or ``None`` for no samples.
+        reasons: The failed checks the refusal must name, in order.
+
     """
     gate = _gate(AsyncMock(return_value=report), AsyncMock(return_value=online_rate))
 
@@ -228,6 +234,12 @@ async def test_threshold_gate_fails_closed_with_a_coded_error(
     What it tests:
         - An uncoded offline or online failure is ``UNAVAILABLE``, a timeout is
           ``TIMEOUT``, and a collaborator's own coded error keeps its code.
+
+    Args:
+        offline: The offline evaluator, set to fail.
+        online_rate: The online rate reader, set to fail.
+        code: The error code the gate must raise.
+
     """
     gate = _gate(offline, online_rate)
 
@@ -265,6 +277,11 @@ def test_config_refuses_a_bad_threshold_or_window(
 
     What it tests:
         - Each bad value is ``INVALID_INPUT`` at construction.
+
+    Args:
+        threshold: The pass threshold to try.
+        window_s: The canary window, in seconds, to try.
+
     """
     with pytest.raises(AppError) as raised:
         _ = EvalGateConfig(threshold=threshold, canary_window_s=window_s)

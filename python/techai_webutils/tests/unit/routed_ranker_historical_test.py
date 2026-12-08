@@ -151,6 +151,11 @@ def test_historical_order_is_a_permutation_with_a_bounded_propensity(
     **What it tests:**
       - for any reward means with enough samples and any seed, the order holds each
         candidate exactly once and the propensity lies in ``[1/draws, 1]``
+
+    Args:
+        means: The candidates' reward means.
+        seed: The sampling seed.
+
     """
     ranker = asyncio.run(_ranker(AsyncMock(return_value=_priors(means, 500)), seed=seed))
 

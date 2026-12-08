@@ -288,6 +288,15 @@ async def test_breaker_open_invalidates_sticky_plan(
     """
 
     def factory(llm: LlmConfig) -> LLMProvider:
+        """Build a provider whose ``sonnet-use1`` endpoint is down and the rest answer.
+
+        Args:
+            llm: The endpoint's LLM config.
+
+        Returns:
+            The endpoint's provider.
+
+        """
         if llm.model == "sonnet-use1":
             failing = MagicMock(spec=LLMProvider)
             failing.complete = AsyncMock(side_effect=UnavailableError("down"))
@@ -402,6 +411,15 @@ async def test_check_timeout_sends_draft_and_counts(
     )
 
     async def slow(*_args: object) -> CheckVerdict:
+        """Answer the check only after a second, past its timeout.
+
+        Args:
+            *_args: The check's arguments (unused).
+
+        Returns:
+            A failing verdict, too late to count.
+
+        """
         await asyncio.sleep(1)
         return CheckVerdict(ok=False)
 

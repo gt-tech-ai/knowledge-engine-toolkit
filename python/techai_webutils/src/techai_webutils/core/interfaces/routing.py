@@ -258,16 +258,15 @@ class RouterArtifactSource(Protocol):
     async def load(self, version: str) -> RouterArtifact | None:
         """Return the artifact the registry holds under ``version``.
 
+        A registry that cannot be read raises ``AppError(UNAVAILABLE)``; the caller keeps
+        its last good artifact.
+
         Args:
             version: A registry version, or an alias the registry resolves (``live``,
                 ``shadow``).
 
         Returns:
             The artifact, or ``None`` when the registry holds none under ``version``.
-
-        Raises:
-            AppError: ``UNAVAILABLE`` when the registry cannot be read; the caller keeps
-                its last good artifact.
 
         """
         ...
@@ -279,12 +278,11 @@ class PriorSource(Protocol):
     async def load(self) -> RankerPriors:
         """Return the current snapshot of reward priors.
 
+        A store that cannot be read raises ``AppError(UNAVAILABLE)``; the ranker keeps
+        its last good snapshot.
+
         Returns:
             The priors (empty when nothing has been scored yet).
-
-        Raises:
-            AppError: ``UNAVAILABLE`` when the store cannot be read; the ranker keeps
-                its last good snapshot.
 
         """
         ...

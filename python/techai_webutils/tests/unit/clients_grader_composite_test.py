@@ -53,6 +53,9 @@ _BROKEN_CASE = EvalCase(id="q-2", inputs={"query": "?"}, expected={}, metadata={
 def _stub(aspect: str) -> GraderConfig:
     """Return a stub child (always 1.0, passes) labelled ``aspect``.
 
+    Args:
+        aspect: The child's aspect.
+
     Returns:
         The child config.
 
@@ -62,6 +65,9 @@ def _stub(aspect: str) -> GraderConfig:
 
 def _recall(aspect: str) -> GraderConfig:
     """Return a recall@2 child (0.5 on ``_OUTPUT``, fails at 0.9) labelled ``aspect``.
+
+    Args:
+        aspect: The child's aspect.
 
     Returns:
         The child config.
@@ -77,6 +83,12 @@ def _composite(
     aspect: str = "",
 ) -> GraderConfig:
     """Return a composite config over ``children``.
+
+    Args:
+        *children: The child grader configs.
+        weights: Per-aspect weights, or ``None`` for equal weights.
+        required: The aspects that must pass, or ``None`` for none.
+        aspect: The composite's own aspect.
 
     Returns:
         The composite config.
@@ -124,6 +136,12 @@ def test_composite_config_rejects_invalid_shapes(
         No children, a negative weight, weights summing to 0, a ``weights`` key naming no
         child, ``weights`` leaving a child out, a ``required`` key naming no child, and
         two children sharing an aspect each raise ``AppError(INVALID_INPUT)``.
+
+    Args:
+        children: The child grader configs.
+        weights: The per-aspect weights.
+        required: The aspects that must pass.
+
     """
     with pytest.raises(AppError) as exc:
         _ = _composite(*children, weights=weights, required=required)

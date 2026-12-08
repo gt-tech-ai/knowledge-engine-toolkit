@@ -208,6 +208,16 @@ class TestServiceAuth:
         handler = grpc.unary_unary_rpc_method_handler(AsyncMock())
 
         def call(token: str, method: str) -> grpc.HandlerCallDetails:
+            """Return call details carrying ``token`` as the bearer for ``method``.
+
+            Args:
+                token: The bearer token.
+                method: The full gRPC method name.
+
+            Returns:
+                The call details.
+
+            """
             return _details([("authorization", f"Bearer {token}")], method)
 
         assert (
