@@ -3,14 +3,16 @@
 Service auth and validation.
 
 ``service_auth`` authenticates the calling service (an ``Edge.authn`` interceptor, run
-just before the tier's auth layer); ``ValidatingServerInterceptor`` checks the request
-with protovalidate (an ``Edge.inner`` interceptor, nearest the handler).
+just before the tier's auth layer), and confines a ``ScopedToken`` caller to the methods
+it names; ``ValidatingServerInterceptor`` checks the request with protovalidate (an
+``Edge.inner`` interceptor, nearest the handler).
 """
 
 from __future__ import annotations
 
 import hmac
 import importlib
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, NoReturn, cast, final, override
 
 import grpc
@@ -21,7 +23,7 @@ from techai_webutils.core.errors import AppValueError
 from techai_webutils.foundation.logger import get_logger
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from techai_webutils.controllers.grpc.interceptors.behavior import (
         Behavior,
@@ -50,34 +52,53 @@ def split_tokens(expected_token: str) -> tuple[str, ...]:
     return tuple(token for part in expected_token.split(",") if (token := part.strip()))
 
 
+@dataclass(frozen=True, slots=True)
+class ScopedToken:
+    """A calling service's token, admitted only to the RPC methods it names."""
+
+    token: str
+    """The caller's ``current[,previous]`` token."""
+    methods: tuple[str, ...]
+    """The full method names it may call (``/package.Service/Method``)."""
+
+
 def service_auth(
-    expected_token: str, *, allow_unauthenticated: bool = False
+    expected_token: str,
+    *,
+    allow_unauthenticated: bool = False,
+    scoped: Sequence[ScopedToken] = (),
 ) -> list[grpc.aio.ServerInterceptor]:
     """Return the service-to-service token check.
 
-    A caller without a valid bearer token is rejected.
+    A caller without a valid bearer token is rejected UNAUTHENTICATED. ``expected_token``
+    reaches every method; each ``scoped`` token reaches only its own methods, and calling
+    any other is PERMISSION_DENIED, so a caller that needs one RPC never inherits the
+    rest.
 
-    ``expected_token`` may carry a comma-separated ``current,previous`` pair so a rotation
-    has a window in which both are accepted; tokens are compared in constant time. A token
-    with no non-blank entry raises ``AppValueError`` — a blank secret must never silently
-    leave the service open — unless ``allow_unauthenticated`` (local dev), which returns
-    no interceptor and logs a warning.
+    Every token may carry a comma-separated ``current,previous`` pair so a rotation has a
+    window in which both are accepted; tokens are compared in constant time. An
+    ``expected_token`` with no non-blank entry raises ``AppValueError`` — a blank secret
+    must never silently leave the service open — unless ``allow_unauthenticated`` (local
+    dev), which returns no interceptor and logs a warning.
 
     Args:
-        expected_token: The ``current[,previous]`` token.
+        expected_token: The ``current[,previous]`` token admitted to every method.
         allow_unauthenticated: Whether an empty token lets every call through.
+        scoped: The callers admitted only to the methods each names.
 
     Returns:
         The service-to-service token check.
 
     Raises:
         AppValueError: Service auth requires a non-empty service token (pass
-            allow_unauthenticated=True for local dev).
+            allow_unauthenticated=True for local dev); a scoped token must name a token
+            and at least one method.
 
     """
+    scopes = tuple(_scope(entry) for entry in scoped)
     tokens = split_tokens(expected_token)
     if tokens:
-        return [ServiceAuthServerInterceptor(tokens)]
+        return [ServiceAuthServerInterceptor(tokens, scopes)]
     if not allow_unauthenticated:
         msg = (
             "service auth requires a non-empty service token "
@@ -90,40 +111,83 @@ def service_auth(
     return []
 
 
+def _scope(entry: ScopedToken) -> tuple[tuple[str, ...], frozenset[str]]:
+    """Return a scoped token's accepted tokens and methods, refusing an empty one.
+
+    Args:
+        entry: The scoped token.
+
+    Returns:
+        Its non-blank tokens and its methods.
+
+    Raises:
+        AppValueError: When it names no token or no method.
+
+    """
+    tokens = split_tokens(entry.token)
+    if not tokens or not entry.methods:
+        msg = "a scoped service token needs a non-empty token and at least one method"
+        raise AppValueError(msg)
+    return tokens, frozenset(entry.methods)
+
+
 @final
 class ServiceAuthServerInterceptor(grpc.aio.ServerInterceptor):
     """Rejects RPCs lacking a valid ``authorization: Bearer <token>`` (UNAUTHENTICATED).
 
     Authenticates the calling service so claim-based authorization can trust the metadata
     it forwards; the presented token is compared with every accepted one in constant time.
+    A scoped token calling a method outside its scope is rejected PERMISSION_DENIED.
     """
 
-    def __init__(self, tokens: tuple[str, ...]) -> None:
-        """Bind the accepted tokens.
+    def __init__(
+        self,
+        tokens: tuple[str, ...],
+        scopes: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (),
+    ) -> None:
+        """Bind the accepted tokens and the scoped ones.
 
         Args:
-            tokens: The accepted tokens.
+            tokens: The tokens admitted to every method.
+            scopes: Each scoped caller's tokens and the methods they are admitted to.
 
         """
         self._accepted = tuple(token.encode() for token in tokens)
+        self._scopes = tuple(
+            (tuple(token.encode() for token in scoped), methods)
+            for scoped, methods in scopes
+        )
 
-    def _authorized(self, header: str) -> bool:
-        """Return True iff ``header`` is ``Bearer <token>`` for an accepted token.
+    def _verdict(self, header: str, method: str) -> grpc.StatusCode | None:
+        """Return None when ``header`` may call ``method``, else the status to abort with.
 
         Args:
             header: The ``authorization`` header.
+            method: The full method name called.
 
         Returns:
-            True iff ``header`` is ``Bearer <token>`` for an accepted token.
+            None for an admitted call; PERMISSION_DENIED for a scoped token outside its
+            methods; UNAUTHENTICATED for no or an unknown token.
 
         """
         if not header.startswith(_BEARER_PREFIX):
-            return False
+            return grpc.StatusCode.UNAUTHENTICATED
         presented = header.removeprefix(_BEARER_PREFIX).encode()
         # Compare against every accepted token (no short-circuit), so timing reveals no
         # match.
         matches = [hmac.compare_digest(presented, token) for token in self._accepted]
-        return any(matches)
+        if any(matches):
+            return None
+        scoped: list[frozenset[str]] = []
+        for tokens, methods in self._scopes:
+            scope_matches = [hmac.compare_digest(presented, token) for token in tokens]
+            if any(scope_matches):
+                scoped.append(methods)
+        if not scoped:
+            return grpc.StatusCode.UNAUTHENTICATED
+        if any(method in methods for methods in scoped):
+            return None
+        return grpc.StatusCode.PERMISSION_DENIED
 
     @override
     async def intercept_service[TRequest, TResponse](
@@ -133,7 +197,8 @@ class ServiceAuthServerInterceptor(grpc.aio.ServerInterceptor):
     ) -> grpc.RpcMethodHandler[TRequest, TResponse] | None:
         """Return the handler for an authorized caller.
 
-        Otherwise one that aborts UNAUTHENTICATED.
+        Otherwise one that aborts UNAUTHENTICATED, or PERMISSION_DENIED for a scoped
+        caller outside its methods.
 
         Args:
             continuation: Resolves the call's handler.
@@ -147,7 +212,10 @@ class ServiceAuthServerInterceptor(grpc.aio.ServerInterceptor):
         if handler is None:
             return handler
         metadata = dict(handler_call_details.invocation_metadata or [])
-        if self._authorized(str(metadata.get("authorization", ""))):
+        verdict = self._verdict(
+            str(metadata.get("authorization", "")), handler_call_details.method
+        )
+        if verdict is None:
             return handler
 
         def wrap(_behavior: Behavior, *, streaming: bool) -> Behavior:
@@ -164,7 +232,7 @@ class ServiceAuthServerInterceptor(grpc.aio.ServerInterceptor):
             del streaming
 
             async def deny(_request: object, context: Context) -> NoReturn:
-                """Abort the call ``UNAUTHENTICATED``; aborting ends it.
+                """Abort the call with the verdict's status; aborting ends it.
 
                 Args:
                     _request: Unused.
@@ -172,7 +240,10 @@ class ServiceAuthServerInterceptor(grpc.aio.ServerInterceptor):
 
                 """
                 await context.abort(
-                    grpc.StatusCode.UNAUTHENTICATED, "invalid service token"
+                    verdict,
+                    "invalid service token"
+                    if verdict is grpc.StatusCode.UNAUTHENTICATED
+                    else "service token not admitted to this method",
                 )
 
             return deny

@@ -6,6 +6,7 @@
   "techai_webutils.clients.chunking.factory.ChunkerConfig": {},
   "techai_webutils.clients.dataset.builder.DatasetConfig": {},
   "techai_webutils.clients.distinct_counter.builder.DistinctCounterConfig": {},
+  "techai_webutils.clients.drift.builder.DriftConfig": {},
   "techai_webutils.clients.email.builder.EmailConfig": {},
   "techai_webutils.clients.embedding.builder.EmbeddingConfig": {},
   "techai_webutils.clients.facts.builder.FactPublisherConfig": {},
@@ -36,6 +37,7 @@
   "techai_webutils.clients.nlp.builder.AnnotatorConfig": {},
   "techai_webutils.clients.parsing.factory.ParserConfig": {},
   "techai_webutils.clients.parsing.isolated.ocr.OcrConfig": {},
+  "techai_webutils.clients.prompt_store.builder.PromptStoreConfig": {},
   "techai_webutils.clients.prometheus.builder.PrometheusConfig": {},
   "techai_webutils.clients.reranking.builder.RerankerConfig": {},
   "techai_webutils.clients.retrieval.builder.RetrievalConfig": {},
@@ -87,5 +89,6 @@
   "techai_webutils.foundation.resources.factory.CgroupProbeConfig": {},
   "techai_webutils.foundation.resources.factory.ResourceProbeConfig": {},
   "techai_webutils.foundation.resources.factory.StaticProbeConfig": {},
-  "techai_webutils.foundation.tracer.builder.TracerConfig": {}
+  "techai_webutils.foundation.tracer.builder.TracerConfig": {},
+  "techai_webutils.services.eval_gate.config.EvalGateConfig": {}
 }

@@ -1,7 +1,9 @@
-"""The routed gateway's stage contracts: classify, rank, plan, and the policy store.
+"""The routed gateway's stage contracts: classify, rank, plan, store, cache and check.
 
-Each stage is a small protocol with a ``Kind`` factory in the client tier, so a smarter
-stage (a semantic classifier, a cost-aware ranker, a remote planner) is a config change.
+The policy store holds tenant policy, the plan cache keeps a conversation's plan between
+turns, and the checker judges a draft before it is sent. Each stage is a small protocol
+with a ``Kind`` factory in the client tier, so a smarter stage (a semantic classifier, a
+cost-aware ranker, a remote planner) is a config change.
 """
 
 from __future__ import annotations
@@ -12,28 +14,45 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from techai_webutils.core.interfaces.model_gateway import RouteContext, RouteDecision
+    from techai_webutils.core.types.route_classifier import (
+        QueryEmbedding,
+        RouterArtifact,
+        RoutingSample,
+    )
     from techai_webutils.core.types.routing import (
         CatalogEndpointRef,
+        CheckVerdict,
         Classification,
         Plan,
         PlanInput,
         PlanRequest,
+        RankerPriors,
         RankResult,
         Route,
+        RouteRequirements,
         RoutingPlan,
         RoutingPolicy,
+        StickyPlan,
     )
 
 
 class RouteClassifier(Protocol):
     """Chooses the route (task class) for a request."""
 
-    async def classify(self, ctx: RouteContext, query: str) -> Classification:
+    async def classify(
+        self,
+        ctx: RouteContext,
+        query: str,
+        *,
+        embedding: QueryEmbedding | None = None,
+    ) -> Classification:
         """Return the route and the confidence in it; never raise for a classifier outage.
 
         Args:
             ctx: The request's routing context.
             query: The text being routed.
+            embedding: The query's embedding when the caller already computed it; a
+                classifier that does not read embeddings ignores it.
 
         Returns:
             The chosen route and the classifier's confidence in it.
@@ -144,6 +163,139 @@ class RouteTransport(Protocol):
 
         Returns:
             The remote planner's plan.
+
+        """
+        ...
+
+
+class CacheKey(Protocol):
+    """A key in a ``RoutePlanCache``: its storage string and its invalidation scope.
+
+    ``PlanCacheKey`` (a conversation's plan) and ``ConversationHintKey`` (the Overlord's
+    class hint) both satisfy it, so one backend stores both.
+    """
+
+    @property
+    def scope(self) -> str:
+        """The scope an ``invalidate`` call drops the key with (its organization)."""
+        ...
+
+    def render(self) -> str:
+        """Return the key's storage string.
+
+        Returns:
+            The key's storage string.
+
+        """
+        ...
+
+
+class RoutePlanCache(Protocol):
+    """Keeps a conversation's plan so its next turns skip planning.
+
+    A backend failure is a miss, never an error: stickiness is an optimisation.
+    """
+
+    async def get(self, key: CacheKey) -> StickyPlan | None:
+        """Return the plan stored under ``key``; ``None`` when there is none.
+
+        Args:
+            key: Where the plan is stored.
+
+        Returns:
+            The stored plan, or ``None`` (absent, expired, invalidated or unreadable).
+
+        """
+        ...
+
+    async def put(self, key: CacheKey, plan: StickyPlan) -> None:
+        """Store ``plan`` under ``key`` for the configured TTL.
+
+        Args:
+            key: Where the plan is stored.
+            plan: The plan.
+
+        """
+        ...
+
+    async def invalidate(self, scope: str) -> None:
+        """Drop every plan stored under ``scope`` (an organization).
+
+        Args:
+            scope: The organization whose plans go.
+
+        """
+        ...
+
+
+class RouteChecker(Protocol):
+    """Judges a draft answer before it is sent (the routed gateway's post-check).
+
+    The gateway bounds the call with a timeout and sends the draft unchecked when it
+    times out or raises, so a checker never stops an answer.
+    """
+
+    async def check(
+        self, plan: Plan, requirements: RouteRequirements, draft: str
+    ) -> CheckVerdict:
+        """Return whether ``draft`` is good enough to send.
+
+        Args:
+            plan: The plan the draft was served under.
+            requirements: What the call needed.
+            draft: The answer the served endpoint produced (never logged).
+
+        Returns:
+            The verdict; a rejection re-runs the call one step up when the bound allows.
+
+        """
+        ...
+
+
+class RouterArtifactSource(Protocol):
+    """Loads trained classifier heads from the router artifact registry by version."""
+
+    async def load(self, version: str) -> RouterArtifact | None:
+        """Return the artifact the registry holds under ``version``.
+
+        A registry that cannot be read raises ``AppError(UNAVAILABLE)``; the caller keeps
+        its last good artifact.
+
+        Args:
+            version: A registry version, or an alias the registry resolves (``live``,
+                ``shadow``).
+
+        Returns:
+            The artifact, or ``None`` when the registry holds none under ``version``.
+
+        """
+        ...
+
+
+class PriorSource(Protocol):
+    """Loads the historical ranker's reward priors from where they are materialized."""
+
+    async def load(self) -> RankerPriors:
+        """Return the current snapshot of reward priors.
+
+        A store that cannot be read raises ``AppError(UNAVAILABLE)``; the ranker keeps
+        its last good snapshot.
+
+        Returns:
+            The priors (empty when nothing has been scored yet).
+
+        """
+        ...
+
+
+class RoutingSampleSink(Protocol):
+    """Publishes the teacher's labels as training samples for the next artifact."""
+
+    async def publish(self, sample: RoutingSample) -> None:
+        """Publish ``sample`` when its tenant opted in to training; drop it otherwise.
+
+        Args:
+            sample: The label (embedding, class, needs); never the query text.
 
         """
         ...

@@ -1,8 +1,8 @@
 """``Grader`` — scores one system output against one eval case.
 
-Graders are the unit an ``Evaluator`` aggregates; ``EvalOutput`` is what they grade. Only
-the contract and a ``stub`` grader live in the toolkit today; code and LLM-judge graders
-arrive with their own ``Kind`` tier.
+Graders are the unit an ``Evaluator`` aggregates; ``EvalOutput`` is what they grade. The
+backends are ``clients/grader`` kinds (``stub``, ``parse``, ``ranking``, ``code``,
+``llm_judge``, ``composite``), selected by ``grader_from_config``.
 """
 
 from __future__ import annotations
@@ -42,6 +42,9 @@ class GradeResult:
     """Whether the output met this grader's bar."""
     rationale: str
     """Why the grader scored it so (human-readable)."""
+    components: tuple[GradeResult, ...] = ()
+    """The child verdicts a ``composite`` grader combined, in config order; empty for
+    every other kind."""
 
 
 class Grader(ABC):

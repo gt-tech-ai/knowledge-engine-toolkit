@@ -1,4 +1,4 @@
-"""Unit tests for the eval contracts: ``EvalCase`` and ``GradeResult``.
+"""Unit tests for the eval contracts: ``EvalCase``, ``GradeResult``, ``OnlineEvalSample``.
 
 They also cover the eval value types.
 """
@@ -6,6 +6,7 @@ They also cover the eval value types.
 from __future__ import annotations
 
 import dataclasses
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -13,6 +14,10 @@ from techai_webutils.core.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.dataset import EvalCase
 from techai_webutils.core.interfaces.evaluator import EvalReport, EvalResult
 from techai_webutils.core.interfaces.grader import EvalOutput, GradeResult
+from techai_webutils.core.interfaces.online_eval import OnlineEvalSample
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def test_eval_case_rejects_empty_id_with_invalid_input() -> None:
@@ -68,3 +73,49 @@ def test_eval_value_types_are_frozen() -> None:
         field = dataclasses.fields(value)[0].name
         with pytest.raises(dataclasses.FrozenInstanceError):
             setattr(value, field, None)
+
+
+def test_online_eval_sample_carries_no_content_and_is_tenant_scoped() -> None:
+    """Test the online sample's shape: tenant-scoped, frozen and content-free.
+
+    **Why this test is important:**
+      - An online sample leaves the request path for aiops; a field holding the prompt,
+        the answer or the passages would ship user content off it, and a sample with no
+        org would be stored unscoped.
+
+    **What it tests:**
+      - the sample's fields are exactly the tenant labels, the trace id and the grade
+      - an unknown field is a ``TypeError`` and assigning a field raises
+        ``FrozenInstanceError``
+      - an empty ``org_id`` raises ``AppError(INVALID_INPUT)``
+    """
+    grade = GradeResult(grader="g", score=1.0, passed=True, rationale="ok")
+    sample = OnlineEvalSample(
+        org_id="o-1",
+        workspace_id="w-1",
+        request_id="r-1",
+        model="m",
+        prompt_version="v1",
+        trace_id="t",
+        grade=grade,
+    )
+
+    assert [f.name for f in dataclasses.fields(sample)] == [
+        "org_id",
+        "workspace_id",
+        "request_id",
+        "model",
+        "prompt_version",
+        "trace_id",
+        "grade",
+    ]
+    names = [f.name for f in dataclasses.fields(sample)]
+    fields = {name: cast("object", getattr(sample, name)) for name in names}
+    build = cast("Callable[..., object]", OnlineEvalSample)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(sample, names[0], "o-2")
+    with pytest.raises(TypeError):
+        _ = build(**fields, answer="a")
+    with pytest.raises(AppError) as caught:
+        _ = dataclasses.replace(sample, org_id="")
+    assert caught.value.code is ErrorCode.INVALID_INPUT

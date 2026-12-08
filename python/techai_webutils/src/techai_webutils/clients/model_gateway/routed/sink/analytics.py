@@ -1,10 +1,12 @@
 """The ``analytics`` route-decision sink: one ``route_decisions`` fact per decision.
 
-Dims carry who and what (route, model, endpoint, decider, mode, reason, shadow, step, and
-the ``workspace`` — plus ``team`` and ``user`` when the context names them, for cost
-attribution); measures carry how much (attempts, tokens, confidence and the estimated and
-actual cost when known). Publishing goes through the injected ``FactPublisher``, which
-never blocks.
+Dims carry who and what (route, model, endpoint, decider, mode, reason, outcome, served
+rank, the ranker and classifier versions, the shadow classifier's class and version,
+shadow, a shadow's ``agreed``, step, and the ``workspace`` — plus ``team`` and ``user``
+when the context names them, for cost attribution); measures carry how much (attempts,
+tokens in and out, confidence, latency, the ranker's selection propensity, and the time
+to first token, the estimated and actual cost and a shadow's cost delta when known).
+Publishing goes through the injected ``FactPublisher``, which never blocks.
 """
 
 from __future__ import annotations
@@ -48,12 +50,20 @@ class AnalyticsRouteDecisionSink:
         measures: dict[str, float] = {
             "attempts": float(len(decision.attempts)),
             "tokens": float(decision.tokens),
+            "tokens_in": float(decision.tokens_in),
+            "tokens_out": float(decision.tokens_out),
             "confidence": decision.confidence,
+            "latency_ms": float(decision.latency_ms),
+            "selection_propensity": decision.selection_propensity,
         }
         if decision.estimated_cost is not None:
             measures["estimated_cost"] = float(decision.estimated_cost)
         if decision.actual_cost is not None:
             measures["actual_cost"] = float(decision.actual_cost)
+        if decision.ttft_ms is not None:
+            measures["ttft_ms"] = float(decision.ttft_ms)
+        if decision.cost_delta is not None:
+            measures["cost_delta"] = float(decision.cost_delta)
         dims = {
             "route": decision.route,
             "model_id": decision.model_id,
@@ -61,10 +71,18 @@ class AnalyticsRouteDecisionSink:
             "decider": decision.decider,
             "mode": decision.mode,
             "reason": decision.reason,
+            "outcome": decision.outcome,
+            "served_rank": str(decision.served_rank),
+            "ranker_version": decision.ranker_version,
+            "classifier_version": decision.classifier_version,
+            "shadow_task_class": decision.shadow_task_class,
+            "shadow_classifier_version": decision.shadow_classifier_version,
             "shadow": "true" if decision.shadow else "false",
             "workspace": ctx.workspace_id,
             "step": ctx.step,
         }
+        if decision.agreed is not None:
+            dims["agreed"] = "true" if decision.agreed else "false"
         if ctx.team_id:
             dims["team"] = ctx.team_id
         if ctx.user_id:

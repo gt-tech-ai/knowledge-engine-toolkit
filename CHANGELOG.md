@@ -4,6 +4,149 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [Unreleased]
+
+### Fixed
+
+- Python model gateway: `ModelGatewayDependencies` gains `checker` and `cache`, and
+  `new_model_gateway_from_config` forwards them to the routed gateway (`techai-webutils`
+  0.20.16). Without them an app building its gateways through the factory could not turn on
+  `escalation.check: overlord` or a `redis` `plan_cache`: both refused to boot for want of
+  the collaborator the factory dropped.
+
+### Added
+
+- Python model gateway: the `historical` ranker and complete route decisions
+  (`techai-webutils` 0.20.16). Ranker kind `historical` reorders `cost_aware`'s candidates
+  by Thompson sampling over per-(task class, model) reward priors from an injected
+  `PriorSource` (`none` ships), falling back to `cost_aware`'s order under `min_samples`;
+  `RankResult` carries a Monte Carlo `propensity` and the ranker `version`. `RouteDecision`
+  gains `tokens_in`, `tokens_out`, `ttft_ms`, `latency_ms`, `outcome`
+  (`ok|failed|escalated|cancelled`), `served_rank`, `selection_propensity`,
+  `ranker_version`, `classifier_version`, the shadow classifier's class and version, and on
+  a shadow decision `agreed` and `cost_delta`; the gateway fills them once the call ends
+  (a failed call is recorded too), and the span and the `route_decisions` fact carry them.
+  `Plan` and `RoutingPlan` carry the propensity and versions; `Classification` gains
+  `version` and `reasoning_level()`. The `overlord` planner forwards the query embedding
+  and reads back the shadow verdict. `ShadowRouter.submit` now takes the live decision.
+- Python model gateway: learned route classifiers (`techai-webutils` 0.20.16). Three new
+  classifier kinds: `distilled` (a trained head over the request's query embedding, loaded
+  by version from a `RouterArtifactSource`, with a shadow artifact's verdict attached),
+  `llm` (a teacher over the versioned prompt `teacher_v1`) and `tiered` (the student
+  inline, the teacher on a bounded background queue for unsure and audited requests, its
+  labels kept as conversation hints and published as `RoutingSample`s through a
+  `RoutingSampleSink`). `classify` takes an optional `embedding`; `Classification` gains
+  complexity, needs, margin, shadow, `teacher_pending` and the classifier name. The filter
+  enforces the `json` and `vision` needs, the local planner applies the predicted needs and
+  sets the reasoning level, and catalog models may carry per-class `scores` the
+  `cost_aware` ranker reads. numpy is now a direct dependency.
+- Python eval: the `EvalGate` promotion seam (`techai-webutils` 0.20.16).
+  `eval_gate_from_config(EvalGateConfig(kind=..., threshold=..., canary_window_s=...),
+  offline=..., online=...)` builds `stub` (the default: passes every candidate, reason "no
+  baseline") or `threshold` (the offline parity run and the online canary pass rate, each at
+  the threshold; the `GateDecision` names every failed check). A prompt pin and a model
+  registry call `check(candidate)` identically; a gate that cannot evaluate raises a coded
+  `UNAVAILABLE` or `TIMEOUT`, so the promotion is refused.
+- Python eval: the `code` grader kind (`techai-webutils` 0.20.16).
+  `grader_from_config(GraderConfig(kind="code", checks=(CheckSpec(...), ...)))` runs
+  deterministic, hermetic checks of an answer, each against its own `pass_score`:
+  `exact_match` (`expected["reference_answer"]`, case and whitespace folded), `regex`,
+  `contains` (the share of substrings found), `json_schema` (the new `grader-code` extra,
+  `jsonschema`, imported only when the check is built), `citation_precision` and
+  `citation_recall` (against `expected["expected_document_ids"]`) and `rubric` (a keyword and
+  length proxy). The grader scores the mean and passes only when every check passes. No
+  checks, an unknown check or a bad parameter is `INVALID_INPUT` when the grader is built.
+- Python eval: the `llm_judge` grader kind (`techai-webutils` 0.20.16).
+  `grader_from_config(config, llm=<judge LLMProvider>, judge_prompt=JudgePrompt(...))` grades
+  an answer with an injected judge model by a rubric prompt (an embedded default until a
+  versioned one is injected), at temperature 0. The reply must be
+  `{"score": <0..1>, "reason": "..."}` (a code fence is fine). A coded judge-call failure or
+  an unparseable reply fails that grade (score 0, the code and the raw reply in the rationale)
+  and never raises into the run. `GraderConfig.judge_llm` names the judge model the eval
+  composition root builds and injects; the grader is never on the request path. No judge
+  model is `INVALID_INPUT`.
+- Python routing: distilled models are catalog entries (`techai-webutils` 0.20.16; ADR-0096
+  A1). A catalog model sets `distilled: true` and `evaluation: <eval run id>` (the run that
+  measured its `quality`); a distilled model with no evaluation is `INVALID_INPUT` at boot.
+  `CatalogEndpointRef` carries both fields, and the `cost_aware` ranker puts a distilled
+  endpoint that meets the route's quality floor ahead of every other kept candidate,
+  whatever the objective; one kept below the floor by `degrade_on_budget` gets no preference.
+- Python drift: the `DriftDetector` tier (`techai-webutils` 0.20.16).
+  `new_drift_detector_from_config(DriftConfig(kind=..., threshold=0.2, min_samples=50,
+  cube="quality_drift"), facts=<FactPublisher>)` builds `stub` (the default; statistic 0,
+  never drifted) or `statistical` (PSI over two `ScoreDistribution`s of bucketed grader
+  scores; `insufficient_samples` when either side has fewer than `min_samples` scores;
+  differently bucketed distributions are `INVALID_INPUT`). The statistical kind publishes
+  one fact per detection (dims `detector`, `dataset`, `grader`, `model`, `prompt_version`;
+  measures `drift_score`, `eval_score`, `drifted`), fail-open.
+  `services.eval_runner.report_eval_telemetry(report, EvalTelemetry(...))` records the
+  `eval_score` histogram and the `eval_score_drift` gauge for a finished run; a metrics or
+  detector error is logged, never raised.
+- Python prompts: the `PromptStore` tier (`techai-webutils` 0.20.16).
+  `new_prompt_store_from_config(PromptStoreConfig(kind="static"), templates={name:
+  [LLMMessage, ...]}, backends={"registry": factory})` builds `static` (the default; serves
+  the consumer's packaged templates unchanged, one content-hash version each; `put` and
+  `pin` are `FORBIDDEN`) or a consumer-supplied kind; `registry` with no backend, or an
+  unknown kind, is `INVALID_INPUT`. `PromptTemplate.of(name, messages)` versions a template
+  by the SHA-256 of its messages (12 hex digits); `render(**vars)` fills `$name` / `${name}`
+  (`$$` is a literal dollar, any other `$` is left as written) and refuses a missing
+  variable with `INVALID_INPUT`.
+- Python LLM: the direct-provider kinds `anthropic`, `openai`, `google` and `openrouter`
+  (`techai-webutils` 0.20.16). Each calls the provider's public API with `LlmConfig.api_key`
+  (required; `INVALID_INPUT` when empty; never in a repr) and reports the requested model id,
+  not the dated snapshot the API echoes, so a price table matches it. `openai`, `google`
+  (Gemini's OpenAI-compatible endpoint) and `openrouter` are the `openai_compatible` provider
+  at the provider's endpoint (`clients.llm.hosted.HOSTED`; `ChatWire` names the chat path and
+  the model to report). `anthropic` speaks the Messages API over httpx; the official SDK was
+  not adopted because its `docstring-parser` dependency overwrites the module pydoclint's
+  `docstring_parser_fork` installs. A mid-stream `error` event is `UNAVAILABLE` when Anthropic
+  names it transient. The stall-guarded server-sent-event reader is now shared
+  (`clients.llm.sse.sse_payloads`). A routed catalog endpoint with a direct-provider kind must
+  declare `leaves_cloud_boundary: true`, or the catalog refuses it (`INVALID_INPUT`).
+- Python eval: the `composite` grader kind (`techai-webutils` 0.20.16).
+  `GraderConfig(kind="composite", children=(...), weights={...}, required=frozenset(...))`
+  grades an answer with every child concurrently. Each child is labelled by its `aspect`
+  (unique among its siblings). The score is the weighted mean (equal weights when `weights`
+  is empty; otherwise `weights` names every child, none negative, with a positive sum), and
+  the answer passes when every `required` child passes (every child when none is marked).
+  The rationale names each failing child; `GradeResult.components` (new, default `()`) keeps
+  every child's verdict. A child that raises becomes a failing component scored 0
+  (`grader error: <code>`) and is logged, so it never aborts its siblings. Composites nest at
+  most `MAX_COMPOSITE_DEPTH` (3) deep; a malformed or deeper composite is `INVALID_INPUT`.
+- Python eval: online sampled grading (`techai-webutils` 0.20.16).
+  `EvalSamplingProxy(workflow, EvalSamplingOptions(grader=…, sink=…, capture=…,
+  sample_rate=…, max_inflight=4, metrics=…, facts=…))` returns each `answer` first, then
+  grades a `sample_rate` fraction in background tasks (at most `max_inflight`; more are
+  dropped and counted). `capture` maps a call to an `OnlineEvalCapture` (case, output,
+  tenant labels). Each grade is recorded as an `OnlineEvalSample` through an
+  `OnlineEvalSink` (`core/interfaces/online_eval`; tenant labels, trace id and grade, never
+  content; an empty `org_id` is `INVALID_INPUT`), moves the `eval_online_pass_rate` EWMA
+  gauge and publishes one `eval_results` fact with `source=online`. A grader, sink or
+  publisher failure is logged and counted, never raised into the call; 0.0 (the default)
+  passes every attribute through unwrapped. A rate outside `[0, 1]` or a cap below 1 is
+  `INVALID_INPUT`. Metrics: `eval_online_samples_total{outcome}`,
+  `eval_online_fact_errors_total`, `eval_online_pass_rate`.
+- Python routing: adaptive execution, escalation and sticky plans (`techai-webutils`
+  0.20.16). A `Plan`'s directives are applied per call: the context strategy trims the
+  history, the reasoning level reaches an endpoint whose new `Capabilities.reasoning` is set
+  (new `LLMConfig.reasoning_level`), and the plan's cost and latency caps only tighten the
+  policy's. `routed.escalation` (`EscalationSettings`; off by default) starts a flagged or
+  unsure plan at the next-stronger endpoint, and with `check: overlord` runs the injected
+  `RouteChecker` on the draft (bounded, fail-open, never logged), re-running a rejected one
+  once one step up. `routed.plan_cache` (`PlanCacheSettings`: `noop` or `redis` over the KE
+  `Cache`) keeps a conversation on its plan, keyed by class, needs and policy version
+  (`RoutingPolicy.version`, new), and invalidated per org by generation. `RouteContext`
+  gains `conversation_id` (sent on the Overlord `PlanRequest`); `RouteDecision` gains
+  `escalation_reason`, `check_verdict` and `sticky`. Breaking: `ChainExecutor.complete` /
+  `stream` call `call(provider, ref)`, and `RoutedGatewayDependencies` /
+  `RoutedGatewayConfigDependencies` moved to `routed.dependencies`.
+- Python gRPC: scoped service tokens (`techai-webutils` 0.20.16).
+  `service_auth(token, scoped=(ScopedToken(token=..., methods=("/pkg.Service/Method",)),))`
+  admits a second calling service only to the RPC methods it names; the same token on any
+  other method aborts `PERMISSION_DENIED` (an unknown token stays `UNAUTHENTICATED`). Each
+  scoped token takes a `current,previous` rotation pair and is compared in constant time; a
+  scoped token with no token or no method is `AppValueError` at build time.
+
 ## [0.0.92] - 2026-12-07
 
 ### Added

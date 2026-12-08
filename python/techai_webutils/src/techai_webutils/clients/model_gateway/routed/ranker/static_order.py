@@ -17,6 +17,10 @@ if TYPE_CHECKING:
     from techai_webutils.foundation.tokens.cost import PriceTable
 
 
+RANKER_VERSION = "static_order"
+"""Stamped on every order this ranker makes (deterministic: propensity 1.0)."""
+
+
 class StaticOrderRanker:
     """Orders candidates by the route's model preference; drops nothing."""
 
@@ -44,7 +48,7 @@ class StaticOrderRanker:
         rank_of = {model_id: index for index, model_id in enumerate(preference)}
         last = len(preference)
         ordered = sorted(candidates, key=lambda ref: rank_of.get(ref.model_id, last))
-        return RankResult(ordered=tuple(ordered))
+        return RankResult(ordered=tuple(ordered), version=RANKER_VERSION)
 
     @classmethod
     async def rank_priced(

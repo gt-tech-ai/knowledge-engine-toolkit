@@ -12,14 +12,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
-from typing import TYPE_CHECKING, cast
+from types import MappingProxyType
+from typing import cast
 
 from techai_webutils.core.errors import AppError, ErrorCode
-from techai_webutils.core.types.llm import LlmConfig, LlmKind
+from techai_webutils.core.types.llm import DIRECT_PROVIDER_KINDS, LlmConfig, LlmKind
 from techai_webutils.core.types.routing import Capabilities, CatalogEndpointRef, Route
-
-if TYPE_CHECKING:
-    from types import MappingProxyType
 
 _LLM_FIELDS = frozenset(f.name for f in fields(LlmConfig))
 """``LlmConfig`` fields an endpoint may set."""
@@ -111,6 +109,38 @@ def _llm_config(raw: object, key: str) -> LlmConfig:
     return cast("Callable[..., LlmConfig]", LlmConfig)(**values)
 
 
+def _endpoint_config(endpoint: Mapping[str, object], key: str) -> LlmConfig:
+    """Return an endpoint's ``LlmConfig``, refusing a direct provider kept in-cloud.
+
+    A direct-provider kind calls a public API outside the cloud account, so its endpoint
+    must say so (``leaves_cloud_boundary: true``); the data-policy filter trusts that
+    flag to keep in-cloud tenants off it.
+
+    Args:
+        endpoint: The endpoint's spec.
+        key: The endpoint's key, for the error.
+
+    Returns:
+        The endpoint's provider config.
+
+    Raises:
+        invalid: Catalog endpoint ``key`` has no llm config; catalog endpoint ``key``
+            uses a direct provider but does not declare leaves_cloud_boundary.
+
+    """
+    if "llm" not in endpoint:
+        msg = f"catalog endpoint {key} has no llm config"
+        raise invalid(msg)
+    config = _llm_config(endpoint["llm"], key)
+    if config.kind in DIRECT_PROVIDER_KINDS and not endpoint.get("leaves_cloud_boundary"):
+        msg = (
+            f"catalog endpoint {key} uses direct provider {config.kind} but does not "
+            "declare leaves_cloud_boundary: true"
+        )
+        raise invalid(msg)
+    return config
+
+
 @dataclass(frozen=True, slots=True)
 class ModelCatalog:
     """The validated catalog: endpoint refs in catalog order.
@@ -187,9 +217,11 @@ def _parse_model(
         One model's endpoints into refs, recording each endpoint's config.
 
     Raises:
-        invalid: Catalog model ``model_id`` is malformed: ``exc``; catalog endpoint
-            ``key`` is listed twice; catalog endpoint ``key`` has no llm config; catalog
-            model ``model_id`` has no endpoints.
+        invalid: Catalog model ``model_id`` is malformed: ``exc``; catalog model
+            ``model_id`` is distilled but names no evaluation record; catalog endpoint
+            ``key`` is listed twice; catalog model ``model_id`` has no endpoints. A callee
+            raises it for an endpoint with no llm config or a direct provider that does
+            not declare leaves_cloud_boundary.
 
     """
     try:
@@ -201,6 +233,12 @@ def _parse_model(
     except (KeyError, TypeError, ValueError) as exc:
         msg = f"catalog model {model_id} is malformed: {exc}"
         raise invalid(msg) from None
+    scores = _scores(model_id, spec.get("scores"))
+    distilled = bool(spec.get("distilled", False))
+    evaluation = str(spec.get("evaluation", ""))
+    if distilled and not evaluation:
+        msg = f"catalog model {model_id} is distilled but names no evaluation record"
+        raise invalid(msg)
     refs: list[CatalogEndpointRef] = []
     for endpoint_raw in cast("Sequence[object]", spec.get("endpoints") or ()):
         endpoint = as_mapping(endpoint_raw, f"catalog model {model_id} endpoint")
@@ -208,10 +246,7 @@ def _parse_model(
         if key in configs:
             msg = f"catalog endpoint {key} is listed twice"
             raise invalid(msg)
-        if "llm" not in endpoint:
-            msg = f"catalog endpoint {key} has no llm config"
-            raise invalid(msg)
-        configs[key] = _llm_config(endpoint["llm"], key)
+        configs[key] = _endpoint_config(endpoint, key)
         refs.append(
             CatalogEndpointRef(
                 model_id=model_id,
@@ -222,12 +257,69 @@ def _parse_model(
                 region=str(endpoint.get("region", "")),
                 zero_retention=bool(endpoint.get("zero_retention", False)),
                 leaves_cloud_boundary=bool(endpoint.get("leaves_cloud_boundary", False)),
+                distilled=distilled,
+                evaluation=evaluation,
+                scores=scores,
             )
         )
     if not refs:
         msg = f"catalog model {model_id} has no endpoints"
         raise invalid(msg)
     return refs
+
+
+def _scores(model_id: str, raw: object) -> Mapping[str, float]:
+    """Parse a model's per-class quality scores (absent: none, the prior serves).
+
+    Args:
+        model_id: The model's id.
+        raw: Its ``scores`` value (task class → score).
+
+    Returns:
+        The scores, read-only.
+
+    Raises:
+        invalid: A score that is not a number in ``[0, 1]``.
+
+    """
+    if raw is None:
+        return MappingProxyType({})
+    parsed: dict[str, float] = {}
+    for task_class, score in as_mapping(raw, f"catalog model {model_id} scores").items():
+        if (
+            isinstance(score, bool)
+            or not isinstance(score, int | float)
+            or not 0 <= score <= 1
+        ):
+            msg = f"catalog model {model_id} score {task_class!r} must be in [0, 1]"
+            raise invalid(msg)
+        parsed[task_class] = float(score)
+    return MappingProxyType(parsed)
+
+
+def _check_scores(route: Route, catalog: ModelCatalog) -> None:
+    """Check every scored model the route names scores the route's class.
+
+    A model with no scores ranks on its flat prior; one that declares scores but not
+    this class would rank the class on a number nobody measured.
+
+    Args:
+        route: The parsed route.
+        catalog: The models.
+
+    Raises:
+        invalid: A named model declares scores but none for ``route.name``.
+
+    """
+    named = {route.default_model, *route.preferred}
+    unscored = sorted({
+        ref.model_id
+        for ref in catalog.refs
+        if ref.model_id in named and ref.scores and route.name not in ref.scores
+    })
+    if unscored:
+        msg = f"route {route.name}: models {unscored} declare scores but not this class"
+        raise invalid(msg)
 
 
 def parse_routes(raw: Mapping[str, object], catalog: ModelCatalog) -> dict[str, Route]:
@@ -257,10 +349,12 @@ def parse_routes(raw: Mapping[str, object], catalog: ModelCatalog) -> dict[str, 
             exemplars=as_strings(spec.get("exemplars", ()), f"route {name} exemplars"),
             threshold=float(cast("float", spec.get("threshold", 0.0))),
             quality_floor=float(cast("float", spec.get("quality_floor", 0.0))),
+            description=str(spec.get("description", "")),
         )
         unknown = {route.default_model, *route.preferred} - catalog.model_ids
         if unknown:
             msg = f"route {name} names models not in the catalog: {sorted(unknown)}"
             raise invalid(msg)
+        _check_scores(route, catalog)
         routes[name] = route
     return routes

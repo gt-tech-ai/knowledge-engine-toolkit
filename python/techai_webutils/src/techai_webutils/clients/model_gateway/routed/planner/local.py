@@ -1,9 +1,16 @@
-"""The ``local`` route planner: classify, then rank, in process."""
+"""The ``local`` route planner: classify, then rank, in process.
+
+The classifier's predicted hard needs (tools, JSON, vision) narrow the candidates before
+ranking (``capability``; never to nothing), and its complexity and reasoning need set
+the plan's reasoning level: ``high`` for a high-complexity task or one that needs
+reasoning, ``low`` for a low-complexity one, else ``medium``.
+"""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, final
 
+from techai_webutils.clients.model_gateway.routed.filter import drop_unmet_needs
 from techai_webutils.core.types.routing import Plan
 
 if TYPE_CHECKING:
@@ -50,9 +57,14 @@ class LocalPlanner:
             The plan.
 
         """
-        classified = await self._classifier.classify(ctx, route_input.query)
+        classified = await self._classifier.classify(
+            ctx, route_input.query, embedding=route_input.embedding
+        )
+        candidates, unmet = drop_unmet_needs(
+            route_input.candidates, classified.requirements
+        )
         ranked = await self._ranker.rank(
-            ctx, self._routes[classified.route], route_input.candidates, route_input
+            ctx, self._routes[classified.route], candidates, route_input
         )
         return Plan(
             route=classified.route,
@@ -60,5 +72,12 @@ class LocalPlanner:
             ordered=ranked.ordered,
             decider="local",
             reason="classifier_degraded" if classified.degraded else "planned",
-            rejections=ranked.rejections,
+            rejections={**unmet, **ranked.rejections},
+            reasoning_level=classified.reasoning_level(),
+            requirements=classified.requirements,
+            teacher_pending=classified.teacher_pending,
+            shadow_classification=classified.shadow,
+            selection_propensity=ranked.propensity,
+            ranker_version=ranked.version,
+            classifier_version=classified.classifier_version(),
         )

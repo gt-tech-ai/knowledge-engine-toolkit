@@ -9,6 +9,7 @@ from techai_webutils.core.types.routing import Classification
 
 if TYPE_CHECKING:
     from techai_webutils.core.interfaces.model_gateway import RouteContext
+    from techai_webutils.core.types.route_classifier import QueryEmbedding
 
 
 @final
@@ -29,12 +30,19 @@ class StubRouteClassifier:
         self._route_names = route_names
         self._default_route = default_route
 
-    async def classify(self, ctx: RouteContext, query: str) -> Classification:
+    async def classify(
+        self,
+        ctx: RouteContext,
+        query: str,
+        *,
+        embedding: QueryEmbedding | None = None,
+    ) -> Classification:
         """Return the step's route, else the default route.
 
         Args:
             ctx: The request's routing context.
             query: Ignored.
+            embedding: Ignored.
 
         Returns:
             The step's route, else the default route.
@@ -43,10 +51,12 @@ class StubRouteClassifier:
             AppError: ``INVALID_INPUT`` when the step has no route and no default is set.
 
         """
-        del query
+        del query, embedding
         if ctx.step in self._route_names:
-            return Classification(route=ctx.step, confidence=1.0)
+            return Classification(route=ctx.step, confidence=1.0, classifier="stub")
         if self._default_route:
-            return Classification(route=self._default_route, confidence=1.0)
+            return Classification(
+                route=self._default_route, confidence=1.0, classifier="stub"
+            )
         msg = f"no route for step {ctx.step!r} and no default route"
         raise AppError(ErrorCode.INVALID_INPUT, msg)

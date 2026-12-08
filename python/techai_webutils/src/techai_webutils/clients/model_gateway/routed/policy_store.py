@@ -72,6 +72,9 @@ def routing_policy_from_mapping(raw: Mapping[str, object]) -> RoutingPolicy:
         invalid: Routing policy has unknown fields ``sorted(unknown)``; routing policy
             max_cost_per_request must be a decimal.
 
+    A ``version`` (the policy's compare-and-swap counter, folded into sticky-plan keys)
+    is coerced to an ``int``.
+
     """
     unknown = set(raw) - _POLICY_FIELDS
     if unknown:
@@ -86,6 +89,8 @@ def routing_policy_from_mapping(raw: Mapping[str, object]) -> RoutingPolicy:
             str(k): str(v)
             for k, v in as_mapping(values["pins"], "routing policy pins").items()
         })
+    if "version" in values:
+        values["version"] = _version(values["version"])
     if values.get("max_cost_per_request") is not None:
         try:
             values["max_cost_per_request"] = Decimal(str(values["max_cost_per_request"]))
@@ -162,3 +167,23 @@ def routing_policy_store_from_config(raw: Mapping[str, object]) -> RoutingPolicy
         policies=MappingProxyType(policies),
         workspace_overrides=MappingProxyType(overrides),
     )
+
+
+def _version(raw: object) -> int:
+    """Return a policy version as an ``int``.
+
+    Args:
+        raw: The configured or stored version (an ``int`` or its decimal string).
+
+    Returns:
+        The version.
+
+    Raises:
+        invalid: Routing policy version must be an integer.
+
+    """
+    try:
+        return int(str(raw))
+    except ValueError:
+        msg = "routing policy version must be an integer"
+        raise invalid(msg) from None

@@ -250,6 +250,15 @@ async def test_kb_units_write_one_unit_per_chunk_with_page_sidecars() -> None:
     ]
 
     def attributes(n: int) -> dict[str, object]:
+        """Return the metadata sidecar attributes written for chunk ``n``.
+
+        Args:
+            n: The chunk number.
+
+        Returns:
+            The sidecar's metadata attributes.
+
+        """
         body = cast(
             "dict[str, object]",
             json.loads(written[f"{_PREFIX}{_VERSION}/{n}.txt.metadata.json"]),

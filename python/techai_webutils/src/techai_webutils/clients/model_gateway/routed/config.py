@@ -57,3 +57,7 @@ class RoutedConfig:
     shadow: Mapping[str, object] | None = None
     """An alternative ``classifier`` / ``ranker`` / ``planner`` planned alongside the live
     one and never served; ``None`` (the default) runs no shadow."""
+    escalation: Mapping[str, object] = field(default_factory=_empty)
+    """When a call moves to a stronger model (``EscalationSettings``; off when empty)."""
+    plan_cache: Mapping[str, object] = field(default_factory=_empty)
+    """Where sticky plans are kept (``PlanCacheSettings``; ``noop`` when empty)."""

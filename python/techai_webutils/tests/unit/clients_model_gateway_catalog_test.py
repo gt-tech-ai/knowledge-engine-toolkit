@@ -208,3 +208,46 @@ def test_routes_reject_a_non_list_preference(catalog_raw: dict[str, object]) -> 
         )
 
     assert caught.value.code is ErrorCode.INVALID_INPUT
+
+
+def test_catalog_refuses_distilled_endpoint_without_evaluation(
+    catalog_raw: dict[str, object],
+) -> None:
+    """Test that a distilled model boots only with the evaluation that measured it.
+
+    **Why this test is important:**
+      - A distilled model's quality prior is what lets the ``cost_aware`` ranker prefer
+        it (ADR-0096 A1); a prior no evaluation measured would route real traffic to an
+        untested student model.
+
+    **What it tests:**
+      - ``meta/small`` marked ``distilled`` with no ``evaluation`` raises
+        ``AppError(INVALID_INPUT)`` naming the model
+      - with ``evaluation: eval-run-42`` its ref carries ``distilled=True`` and the
+        evaluation id, and an undistilled model's ref carries neither
+
+    Args:
+        catalog_raw: A catalog: Sonnet (two regions), Haiku.
+
+    """
+    small = cast("dict[str, object]", catalog_raw["meta/small"])
+    small["distilled"] = True
+
+    with pytest.raises(AppError) as caught:
+        _ = ModelCatalog.from_mapping(catalog_raw, priced_ids=None)
+    assert caught.value.code is ErrorCode.INVALID_INPUT
+    assert "meta/small" in str(caught.value)
+
+    small["evaluation"] = "eval-run-42"
+    refs = {
+        ref.model_id: ref
+        for ref in ModelCatalog.from_mapping(catalog_raw, priced_ids=None).refs
+    }
+    assert (refs["meta/small"].distilled, refs["meta/small"].evaluation) == (
+        True,
+        "eval-run-42",
+    )
+    assert (refs["anthropic/haiku"].distilled, refs["anthropic/haiku"].evaluation) == (
+        False,
+        "",
+    )

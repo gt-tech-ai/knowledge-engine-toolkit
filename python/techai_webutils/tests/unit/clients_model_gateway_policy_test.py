@@ -11,6 +11,9 @@ from techai_webutils.clients.model_gateway.routed.policy_store import (
 from techai_webutils.core.errors import AppError, ErrorCode
 from techai_webutils.core.types.routing import RoutingPolicy
 
+_STORED_VERSION = 7
+"""A policy version, written as a string the way a stored document may carry it."""
+
 
 def test_workspace_override_beats_tenant_policy() -> None:
     """Test that a workspace policy wins over its tenant's, which wins over the default.
@@ -51,16 +54,23 @@ def test_routing_policy_from_mapping_coerces_lists_and_money() -> None:
         caps.
 
     **What it tests:**
-      - allow/deny lists become tuples, the cost cap a ``Decimal``, the rest pass through
+      - allow/deny lists become tuples, the cost cap a ``Decimal``, the version an
+        ``int`` (a stored document may carry it as a string), the rest pass through
+      - a version that is not an integer raises ``INVALID_INPUT``
     """
     policy = routing_policy_from_mapping({
         "allow": {"*": ["anthropic/haiku"]},
         "deny": {"generate": ["meta/small"]},
         "max_cost_per_request": "0.05",
         "region": "us-east-1",
+        "version": str(_STORED_VERSION),
     })
 
     assert policy.allow == {"*": ("anthropic/haiku",)}
     assert policy.denied("generate") == ("meta/small",)
     assert str(policy.max_cost_per_request) == "0.05"
     assert policy.region == "us-east-1"
+    assert policy.version == _STORED_VERSION
+    with pytest.raises(AppError) as excinfo:
+        _ = routing_policy_from_mapping({"version": "seven"})
+    assert excinfo.value.code == ErrorCode.INVALID_INPUT

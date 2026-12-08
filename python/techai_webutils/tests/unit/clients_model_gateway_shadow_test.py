@@ -23,6 +23,7 @@ from techai_webutils.foundation.tokens.cost import ModelPrice, PriceTable
 from tests.json_path import dig
 
 if TYPE_CHECKING:
+    from techai_webutils.core.types.fact import Fact
     from techai_webutils.core.types.llm import LlmConfig
 
 _PRICES = PriceTable(
@@ -118,3 +119,69 @@ async def test_shadow_run_makes_no_model_call_and_emits_shadow_fact(
     assert [p.model_name() for p in built] == ["sonnet-use1"]
     assert sorted(map(str, shadow_flags)) == ["false", "true"]
     assert cast("dict[str, object]", shadow_fact.dims)["model_id"] == "meta/small"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("static_order", "anthropic/sonnet", "true", 0.0),
+        ("cost_aware", "meta/small", "false", -3.0),
+    ],
+    ids=["agreement", "disagreement"],
+)
+async def test_shadow_decision_records_agreement_and_the_priced_cost_delta(
+    catalog_raw: dict[str, object],
+    routes_raw: dict[str, object],
+    case: tuple[str, str, str, float],
+) -> None:
+    """Test that a shadow decision says whether it agreed and what it would have cost.
+
+    **Why this test is important:**
+      - A shadow policy is promoted on how often it agrees with the live one and what
+        its disagreements would save; a shadow fact without both cannot be judged.
+
+    **What it tests:**
+      - a ``static_order`` shadow picks the live model (Sonnet): ``agreed`` true, cost
+        delta 0
+      - a ``cost_aware`` shadow under the ``cost`` objective picks the free small model:
+        ``agreed`` false, cost delta = 0 - 1000 prompt tokens x 3 per 1k = -3
+
+    Args:
+        catalog_raw: A catalog: Sonnet (two regions), Haiku.
+        routes_raw: Routes named for the steps: generate → Sonnet (then Haiku).
+        case: The shadow's ranker, and the model, agreement and delta it records.
+
+    """
+    ranker, model_id, agreed, cost_delta = case
+    facts = MagicMock(spec=FactPublisher)
+    ctx = RouteContext(tenant_id="org-1", step="generate", slo="cost")
+    gateway = new_model_gateway_from_config(
+        GatewayConfig(
+            kind=GatewayKind.ROUTED,
+            routed=RoutedConfig(
+                catalog=catalog_raw,
+                routes=routes_raw,
+                sink={"kind": "analytics"},
+                shadow={"ranker": {"kind": ranker}},
+                policy_store={"policies": {"org-1": {"allow_off_cloud": True}}},
+            ),
+        ),
+        options=ModelGatewayDependencies(
+            provider_factory=lambda llm: StubLlmProvider(llm.model),
+            context_provider=lambda: ctx,
+            prices=_PRICES,
+            facts=facts,
+        ),
+    )
+
+    async with gateway:
+        _ = await gateway.complete([LLMMessage(role="user", content="x" * 4000)])
+
+    published = [
+        cast("Fact", dig(cast("list[object]", call.args), 0, 0))
+        for call in cast("list[object]", cast("MagicMock", facts.publish).call_args_list)
+    ]
+    shadow = next(fact for fact in published if fact.dims["shadow"] == "true")
+    assert (shadow.dims["model_id"], shadow.dims["agreed"]) == (model_id, agreed)
+    assert shadow.measures["cost_delta"] == pytest.approx(cost_delta)

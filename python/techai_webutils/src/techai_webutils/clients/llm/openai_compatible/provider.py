@@ -10,19 +10,20 @@ vLLM, LiteLLM, llama.cpp's server and OpenAI accept ``{"model", "messages", "tem
 A stream that stops sending for ``stall_timeout_seconds`` raises ``TIMEOUT``: the client's
 read timeout bounds one socket read, but a server that keeps the connection open and sends
 nothing must not hold a user's answer forever. Takes an injected ``httpx.AsyncClient``
-(base_url, timeout and any bearer key already set); the factory owns its lifetime.
+(base_url, timeout and any bearer key already set); the factory owns its lifetime. A
+``ChatWire`` names a hosted API's chat path and whether to report the requested model id
+instead of the echoed one (the hosted kinds in ``clients.llm.hosted``).
 """
 
 from __future__ import annotations
 
-import asyncio
-import json
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypedDict, cast, final, override
 
 import httpx
 
-from techai_webutils.core.errors import AppError, ErrorCode
+from techai_webutils.clients.llm.sse import sse_payloads
 from techai_webutils.core.interfaces.llm import (
     LLMConfig,
     LLMProvider,
@@ -43,12 +44,6 @@ CHAT_PATH = "/v1/chat/completions"
 
 _OPERATION = "openai-compatible chat"
 """The call named in coded error messages."""
-
-_DATA = "data:"
-"""The server-sent-event field that carries a chunk."""
-
-_DONE = "[DONE]"
-"""The payload of the last server-sent event."""
 
 
 def _finish_reason(reason: object) -> str:
@@ -113,26 +108,29 @@ class _WireBody(TypedDict, total=False):
 class _Usage:
     """The usage and finish reason a stream accumulates until its end."""
 
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, *, echo: bool) -> None:
         """Start with the requested model and no counts.
 
         Args:
             model: The requested model.
+            echo: Whether a chunk's echoed model replaces it.
 
         """
         self.model = model
+        self._echo = echo
         self.input_tokens = 0
         self.output_tokens = 0
         self.finish_reason = "stop"
 
     def observe(self, chunk: _WireBody) -> None:
-        """Record a chunk's model, usage and finish reason, when it carries them.
+        """Record a chunk's usage and finish reason (and echoed model) when it has them.
 
         Args:
             chunk: One decoded stream chunk.
 
         """
-        self.model = str(chunk.get("model") or self.model)
+        if self._echo:
+            self.model = str(chunk.get("model") or self.model)
         usage = chunk.get("usage") or _WireUsage()
         if usage:
             self.input_tokens = int(usage.get("prompt_tokens", 0))
@@ -156,12 +154,33 @@ class _Usage:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class ChatWire:
+    """Where a server takes chat requests and which model id the provider reports."""
+
+    chat_path: str = CHAT_PATH
+    """The chat endpoint, relative to the client's base URL."""
+    echo_model: bool = True
+    """Report the model the server echoes (a self-hosted server's served name); when
+    false, report the requested id, the one a price table knows (a hosted API echoes a
+    dated snapshot such as ``gpt-4o-2024-08-06`` for ``gpt-4o``)."""
+
+
+_DEFAULT_WIRE = ChatWire()
+"""The wire of a self-hosted server: ``/v1/chat/completions``, echoed model."""
+
+
 @final
 class OpenAICompatibleLlmProvider(NoOpAsyncResource, LLMProvider):
     """``LLMProvider`` over an OpenAI-compatible ``/v1/chat/completions`` server."""
 
     def __init__(
-        self, client: httpx.AsyncClient, model: str, *, stall_timeout_seconds: float
+        self,
+        client: httpx.AsyncClient,
+        model: str,
+        *,
+        stall_timeout_seconds: float,
+        wire: ChatWire = _DEFAULT_WIRE,
     ) -> None:
         """Bind the client, the default model and the longest silence a stream may keep.
 
@@ -169,11 +188,14 @@ class OpenAICompatibleLlmProvider(NoOpAsyncResource, LLMProvider):
             client: An httpx client whose base URL is the server.
             model: The default model.
             stall_timeout_seconds: How long a stream may go without a chunk.
+            wire: The chat path and which model id to report; the default suits a
+                self-hosted server.
 
         """
         self._client = client
         self._model = model
         self._stall_timeout = stall_timeout_seconds
+        self._wire = wire
 
     def _payload(
         self, messages: list[LLMMessage], config: LLMConfig | None, *, stream: bool
@@ -227,7 +249,7 @@ class OpenAICompatibleLlmProvider(NoOpAsyncResource, LLMProvider):
         """
         payload = self._payload(messages, config, stream=False)
         try:
-            response = await self._client.post(CHAT_PATH, json=payload)
+            response = await self._client.post(self._wire.chat_path, json=payload)
             _ = response.raise_for_status()
             body = cast("_WireBody", response.json())
         except (httpx.HTTPError, ValueError) as exc:
@@ -237,7 +259,7 @@ class OpenAICompatibleLlmProvider(NoOpAsyncResource, LLMProvider):
         usage = body.get("usage") or _WireUsage()
         return LLMResponse(
             content=str(message.get("content") or ""),
-            model=str(body.get("model") or payload["model"]),
+            model=self._reported(body, payload),
             input_tokens=int(usage.get("prompt_tokens", 0)),
             output_tokens=int(usage.get("completion_tokens", 0)),
             finish_reason=_finish_reason(choices[0].get("finish_reason")),
@@ -303,15 +325,18 @@ class OpenAICompatibleLlmProvider(NoOpAsyncResource, LLMProvider):
         stack = AsyncExitStack()
         try:
             response = await stack.enter_async_context(
-                self._client.stream("POST", CHAT_PATH, json=payload)
+                self._client.stream("POST", self._wire.chat_path, json=payload)
             )
             _ = response.raise_for_status()
         except httpx.HTTPError as exc:
             await stack.aclose()
             raise httpx_error_to_app_error(exc, _OPERATION) from exc
-        usage = _Usage(str(payload["model"]))
+        usage = _Usage(str(payload["model"]), echo=self._wire.echo_model)
         try:
-            async for chunk in self._chunks(response):
+            async for event in sse_payloads(
+                response, stall_timeout=self._stall_timeout, operation=_OPERATION
+            ):
+                chunk = cast("_WireBody", event)
                 usage.observe(chunk)
                 for choice in chunk.get("choices") or []:
                     delta = choice.get("delta") or _WireText()
@@ -321,44 +346,19 @@ class OpenAICompatibleLlmProvider(NoOpAsyncResource, LLMProvider):
         finally:
             await stack.aclose()
 
-    async def _chunks(self, response: httpx.Response) -> AsyncIterator[_WireBody]:
-        """Decode each ``data:`` event until ``[DONE]``.
-
-        It waits at most the stall timeout per line.
+    def _reported(self, body: _WireBody, payload: dict[str, object]) -> str:
+        """Return the model id a response reports: echoed, or the requested one.
 
         Args:
-            response: The streamed response.
+            body: The decoded response.
+            payload: The request body.
 
-        Yields:
-            Each decoded event.
-
-        Raises:
-            httpx_error_to_app_error: The coded error for a transport failure.
-            AppError: ``_OPERATION`` stream stalled for ``self._stall_timeout``s.
+        Returns:
+            The server's echoed model when the wire echoes, else the requested id.
 
         """
-        lines = response.aiter_lines()
-        while True:
-            try:
-                async with asyncio.timeout(self._stall_timeout):
-                    line = await anext(lines)
-            except StopAsyncIteration:
-                return
-            except TimeoutError as exc:
-                msg = f"{_OPERATION} stream stalled for {self._stall_timeout:g}s"
-                raise AppError(ErrorCode.TIMEOUT, msg, cause=exc) from exc
-            except httpx.HTTPError as exc:
-                raise httpx_error_to_app_error(exc, _OPERATION) from exc
-            if not line.startswith(_DATA):
-                continue
-            data = line[len(_DATA) :].strip()
-            if data == _DONE:
-                return
-            try:
-                chunk = cast("_WireBody", json.loads(data))
-            except ValueError as exc:
-                raise httpx_error_to_app_error(exc, _OPERATION) from exc
-            yield chunk
+        echoed = body.get("model") if self._wire.echo_model else None
+        return str(echoed or payload["model"])
 
     @override
     def model_name(self) -> str:
