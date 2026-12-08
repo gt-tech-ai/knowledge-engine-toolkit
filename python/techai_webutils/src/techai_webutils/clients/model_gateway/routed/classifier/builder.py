@@ -106,7 +106,9 @@ def route_classifier_from_config(
         inline: RouteClassifier = stub
         if embedding is not None and any(r.exemplars for r in catalog.values()):
             inline = _embedding_classifier(raw, catalog, embedding, stub)
-        module = importlib.import_module(_LEARNED)
+        module = importlib.import_module(
+            "techai_webutils.clients.model_gateway.routed.classifier.learned"
+        )
         base = cast("type[LearnedBase]", module.LearnedBase)
         build = cast(
             "Callable[[str, Mapping[str, object], LearnedBase], RouteClassifier]",
@@ -118,10 +120,6 @@ def route_classifier_from_config(
         )
     msg = f"unknown route classifier kind: {kind!r}"
     raise AppValueError(msg)
-
-
-_LEARNED = "techai_webutils.clients.model_gateway.routed.classifier.learned"
-"""The learned kinds' builder module (imported lazily: it pulls numpy)."""
 
 
 def _embedding_classifier(

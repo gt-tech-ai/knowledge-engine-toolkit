@@ -218,9 +218,7 @@ class RoutedGateway(ModelGateway):
                 options.shadow_planner,
                 shadow_decision,
                 self._publish,
-                cost=lambda model, req: self._cost(
-                    model, req.prompt_tokens, req.max_tokens
-                ),
+                cost=self._request_cost,
             )
         self._adaptive = AdaptiveExecution(
             options.escalation,
@@ -369,6 +367,19 @@ class RoutedGateway(ModelGateway):
         It identifies the provider family for spans.
         """
         return self._provider(self._catalog.refs[0])
+
+    def _request_cost(self, model_id: str, req: RouteRequirements) -> Decimal | None:
+        """Return the priced cost of a request's estimated tokens on ``model_id``.
+
+        Args:
+            model_id: The model the request would be served by.
+            req: The request's requirements, carrying its prompt and answer token sizes.
+
+        Returns:
+            The priced cost, or ``None`` when unpriced.
+
+        """
+        return self._cost(model_id, req.prompt_tokens, req.max_tokens)
 
     def _cost(
         self, model_id: str, input_tokens: int, output_tokens: int
