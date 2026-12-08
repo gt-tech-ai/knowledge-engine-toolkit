@@ -16,6 +16,9 @@ parser. Page text is NFKC-normalized, so ligatures, full-width forms and supersc
 index as the text a query types. A PDF whose text layer carries Private Use Area
 characters (ligatures, small caps and oldstyle figures some typesetters place there) has
 them replaced by the text their embedded glyph names spell first; see ``glyphs``.
+HTML loses its ``<html>``/``<body>`` wrapper tags and ``<head>`` blocks before conversion:
+MarkItDown converts only the first ``<body>`` it finds, and a page that embeds each table
+as its own ``<html><body>`` block would otherwise keep that first table and nothing else.
 """
 
 from __future__ import annotations
@@ -70,6 +73,12 @@ bytes carry no PDF header: converting it would index the bytes as plain text."""
 _MAX_SANITIZE_BYTES = 64 << 20  # 64 MiB
 """Cap (64 MiB) on the lenient-decode fallback so the large lane never buffers a multi-GB
 file to recover."""
+
+_HTML_HEAD = re.compile(rb"<head\b[^>]*>.*?</head\s*>", re.IGNORECASE | re.DOTALL)
+"""An HTML ``<head>`` block: metadata whose text (a title) never belongs in the body."""
+
+_HTML_WRAPPER = re.compile(rb"</?(?:html|body)\b[^>]*>", re.IGNORECASE)
+"""An ``<html>`` or ``<body>`` tag, opening or closing."""
 
 
 class _ConversionResult(Protocol):
@@ -255,6 +264,25 @@ def _parsed(markdown: str, fmt: DocumentFormat, pages: list[Page]) -> ParsedDocu
     )
 
 
+def _whole_html(content: bytes) -> bytes:
+    """Return HTML with its ``<head>`` blocks and ``<html>``/``<body>`` tags removed.
+
+    MarkItDown converts the first ``<body>`` element it finds and drops the rest. On a
+    normal page that body is the whole content, and removing the wrapper changes nothing,
+    because the head it also skipped is removed here. On a page that embeds another
+    document's ``<html><body>`` (published pages embed tables this way), the first body
+    is an embedded block, and without the wrapper the whole document is converted.
+
+    Args:
+        content: The HTML bytes.
+
+    Returns:
+        The same bytes without the head blocks and wrapper tags.
+
+    """
+    return _HTML_WRAPPER.sub(b"", _HTML_HEAD.sub(b"", content))
+
+
 class MarkItDownParser:
     """Parse document bytes into Markdown + (for PDFs) per-page text.
 
@@ -329,7 +357,8 @@ class MarkItDownParser:
         Mostly-ASCII text with occasional multibyte characters (smart quotes, accents)
         decodes instead of tripping MarkItDown's 'ascii' charset autodetect (guessed from
         the first 4 KiB), which failed such documents deep in the file. Genuinely-invalid
-        bytes are sanitized (replaced) and retried.
+        bytes are sanitized (replaced) and retried. HTML is converted whole
+        (``_whole_html``).
 
         Args:
             content: The document's bytes.
@@ -339,6 +368,8 @@ class MarkItDownParser:
             The Markdown.
 
         """
+        if fmt is DocumentFormat.HTML:
+            content = _whole_html(content)
         stream_info_cls = cast(
             "type[_LazyStreamInfo]", importlib.import_module("markitdown").StreamInfo
         )
@@ -570,7 +601,9 @@ class MarkItDownParser:
 
         See _to_markdown. An invalid-byte failure is sanitized + retried only when the
         file fits _MAX_SANITIZE_BYTES, so the memory-bounded large lane never buffers a
-        multi-GB file to recover a rare mis-encoding.
+        multi-GB file to recover a rare mis-encoding. HTML is read into memory and
+        converted whole (``_whole_html``): MarkItDown's HTML converter parses the whole
+        stream into one tree anyway, so this buffers nothing it did not.
 
         Args:
             path: The file.
@@ -583,6 +616,8 @@ class MarkItDownParser:
             UnicodeDecodeError: The converter could not decode the file as UTF-8.
 
         """
+        if fmt is DocumentFormat.HTML:
+            return self._to_markdown(Path(path).read_bytes(), fmt)
         stream_info_cls = cast(
             "type[_LazyStreamInfo]", importlib.import_module("markitdown").StreamInfo
         )

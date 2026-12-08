@@ -3,8 +3,11 @@
 Precedence (magic-first, deliberately stronger than the plan's declared-first note): the
 *bytes* are ground truth, so conclusive magic wins over a possibly-wrong extension or an
 untrusted declared type ("handle mismatched extensions" + defence against mislabeled
-uploads). ZIP (OOXML) is disambiguated by its archive parts; magic-less text formats fall
-back to the declared format, then the filename extension.
+uploads). ZIP (OOXML) is disambiguated by its archive parts. OLE2 is the one inconclusive
+magic: it holds every legacy Office format, and only legacy Excel is supported, so an OLE2
+file is XLS only when its declared type or extension names a spreadsheet, and UNKNOWN
+(unsupported) otherwise. Magic-less text formats fall back to the declared format, then
+the filename extension.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ _TOKEN_MAP = {
     "pptx": DocumentFormat.PPTX,
     "xlsx": DocumentFormat.XLSX,
     "xls": DocumentFormat.XLS,
+    "application/vnd.ms-excel": DocumentFormat.XLS,
     "md": DocumentFormat.MD,
     "markdown": DocumentFormat.MD,
     "text/markdown": DocumentFormat.MD,
@@ -53,8 +57,12 @@ _PDF_HEADER_WINDOW = 1024
 """Bytes a PDF reader searches for the header: the PDF spec lets junk precede it."""
 _ZIP_MAGIC = b"PK\x03\x04"
 """Leading magic bytes of a ZIP archive (the OOXML container)."""
-_OLE2_MAGIC = b"\xd0\xcf\x11\xe0"  # legacy Office (.xls / .doc)
-"""Leading magic bytes of an OLE2 compound file (legacy Office .xls / .doc)."""
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0"
+"""Leading magic bytes of an OLE2 compound file (legacy Office .xls, .doc and .ppt)."""
+
+_SPREADSHEETS = frozenset({DocumentFormat.XLS, DocumentFormat.XLSX})
+"""The formats whose name on an OLE2 file makes it a legacy workbook (an ``.xlsx`` name
+on OLE2 bytes is a legacy workbook saved under the new extension)."""
 
 
 def _normalize_token(token: str) -> DocumentFormat:
@@ -123,11 +131,25 @@ def _detect_by_magic(content: bytes) -> DocumentFormat:
         return DocumentFormat.PDF
     if content.startswith(_ZIP_MAGIC):
         return _ooxml_kind(content)
-    if content.startswith(_OLE2_MAGIC):
-        # OLE2 is the container for all legacy Office formats (.xls/.doc/.ppt), but only
-        # legacy Excel (.xls) is in the supported set — legacy Word/PowerPoint aren't and
-        # MarkItDown would reject them anyway — so we deliberately resolve OLE2 to XLS
-        # rather than parsing the compound-file streams to disambiguate.
+    return DocumentFormat.UNKNOWN
+
+
+def _ole2_kind(declared: str, filename: str) -> DocumentFormat:
+    """Resolve an OLE2 compound file from its declared type and name.
+
+    The container holds legacy Word and PowerPoint as well as Excel, and only Excel is
+    supported, so the name decides instead of the compound-file streams.
+
+    Args:
+        declared: The declared MIME type or extension.
+        filename: The document's file name.
+
+    Returns:
+        XLS when either names a spreadsheet, otherwise UNKNOWN.
+
+    """
+    named = {_normalize_token(declared), _detect_by_extension(filename)}
+    if named & _SPREADSHEETS:
         return DocumentFormat.XLS
     return DocumentFormat.UNKNOWN
 
@@ -151,8 +173,9 @@ def _detect_by_extension(filename: str) -> DocumentFormat:
 def detect_format(declared: str, filename: str, content: bytes) -> DocumentFormat:
     """Resolve a document's format from its bytes, declared type, and filename.
 
-    Order: conclusive magic bytes win; otherwise the declared (event) format; otherwise
-    the filename extension; UNKNOWN if nothing resolves.
+    Order: conclusive magic bytes win; OLE2 bytes are XLS only when the declared type or
+    the name says spreadsheet (UNKNOWN otherwise); otherwise the declared (event) format;
+    otherwise the filename extension; UNKNOWN if nothing resolves.
 
     Args:
         declared: The declared MIME type or extension.
@@ -163,6 +186,8 @@ def detect_format(declared: str, filename: str, content: bytes) -> DocumentForma
         A document's format from its bytes, declared type, and filename.
 
     """
+    if content.startswith(_OLE2_MAGIC):
+        return _ole2_kind(declared, filename)
     magic = _detect_by_magic(content)
     if magic is not DocumentFormat.UNKNOWN:
         return magic

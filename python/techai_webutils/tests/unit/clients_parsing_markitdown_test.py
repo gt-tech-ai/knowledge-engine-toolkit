@@ -236,6 +236,68 @@ class TestMarkItDownParser:
         assert result.pages == []
 
     @staticmethod
+    def test_html_keeps_the_text_around_an_embedded_body(tmp_path: Path) -> None:
+        """Test that HTML whose only body wraps an embedded table keeps all its text.
+
+        **Why this test is important:**
+          - Published pages (the Federal Register's, for one) embed each table as its
+            own ``<html><body>`` block inside a page that has no body of its own.
+            MarkItDown converts only the first ``<body>`` it finds, so such a page kept
+            its first table and lost everything else, about 90% of its text.
+
+        **What it tests:**
+          - Through ``parse`` and ``parse_path``, the text before, inside and after two
+            embedded ``<html><body>`` blocks all reaches the Markdown.
+          - A normal page's ``<head>`` title still stays out of the Markdown.
+
+        Args:
+            tmp_path: A fresh directory for the ``parse_path`` copy.
+
+        """
+        page = (
+            b"<h1>Rule</h1><p>Before the tables.</p>"
+            b"<html><body><table><tr><td>First cell</td></tr></table></body></html>"
+            b"<p>Between the tables.</p>"
+            b"<html><body><table><tr><td>Second cell</td></tr></table></body></html>"
+            b"<p>After the tables.</p>"
+        )
+        path = tmp_path / "page.html"
+        _ = path.write_bytes(page)
+        parser = MarkItDownParser()
+        for result in (
+            parser.parse(page, filename="page.html"),
+            parser.parse_path(str(path), filename="page.html"),
+        ):
+            assert result.ok
+            text = result.markdown_content
+            for part in ("# Rule", "Before", "First cell", "Between", "Second cell"):
+                assert part in text
+            assert "After the tables." in text
+        normal = parser.parse(
+            b"<html><head><title>Tab title</title></head><body><p>Body</p></body></html>",
+            filename="n.html",
+        )
+        assert "Body" in normal.markdown_content
+        assert "Tab title" not in normal.markdown_content
+
+    @staticmethod
+    def test_legacy_word_is_unsupported_not_a_failed_spreadsheet() -> None:
+        """Test that a legacy .doc is reported unsupported rather than failed.
+
+        **Why this test is important:**
+          - Legacy Word shares the OLE2 container with the supported legacy Excel. A
+            ``conversion_failed`` error reads as a broken document a retry might fix;
+            ``unsupported_format`` says the format is the reason.
+
+        **What it tests:**
+          - OLE2 bytes named ``.doc`` parse to an empty result with
+            ``unsupported_format``.
+        """
+        result = MarkItDownParser().parse(b"\xd0\xcf\x11\xe0rest", filename="a.doc")
+        assert result.error == "unsupported_format"
+        assert not result.markdown_content
+
+    @staticmethod
     def test_csv_converts_to_table() -> None:
         """Test that CSV content is converted (values preserved) to Markdown.
 
