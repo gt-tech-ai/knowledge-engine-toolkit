@@ -11,15 +11,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, final
 
 from techai_webutils.clients.model_gateway.routed.filter import drop_unmet_needs
-from techai_webutils.core.types.route_classifier import ComplexityLevel
-from techai_webutils.core.types.routing import Plan, ReasoningLevel
+from techai_webutils.core.types.routing import Plan
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from techai_webutils.core.interfaces.model_gateway import RouteContext
     from techai_webutils.core.interfaces.routing import CandidateRanker, RouteClassifier
-    from techai_webutils.core.types.routing import Classification, PlanInput, Route
+    from techai_webutils.core.types.routing import PlanInput, Route
 
 
 @final
@@ -74,26 +73,11 @@ class LocalPlanner:
             decider="local",
             reason="classifier_degraded" if classified.degraded else "planned",
             rejections={**unmet, **ranked.rejections},
-            reasoning_level=_reasoning_level(classified),
+            reasoning_level=classified.reasoning_level(),
             requirements=classified.requirements,
             teacher_pending=classified.teacher_pending,
             shadow_classification=classified.shadow,
+            selection_propensity=ranked.propensity,
+            ranker_version=ranked.version,
+            classifier_version=classified.classifier_version(),
         )
-
-
-def _reasoning_level(classified: Classification) -> ReasoningLevel:
-    """Return the reasoning level the classification calls for.
-
-    Args:
-        classified: The classifier's answer.
-
-    Returns:
-        ``high`` for a high-complexity task or a reasoning need, ``low`` for a
-        low-complexity one, else ``medium``.
-
-    """
-    if classified.requirements.reasoning or classified.complexity == ComplexityLevel.HIGH:
-        return ReasoningLevel.HIGH
-    if classified.complexity == ComplexityLevel.LOW:
-        return ReasoningLevel.LOW
-    return ReasoningLevel.MEDIUM

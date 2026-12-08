@@ -188,6 +188,7 @@ class _Head:
             complexity=complexity,
             requirements=PlanRequirements(**needs),
             classifier=_KIND,
+            version=self.artifact.version,
         )
 
 

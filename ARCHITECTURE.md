@@ -1864,6 +1864,31 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   `routed_classifier_events_total{event}`, `<prefix>_teacher_jobs_total{trigger,outcome}`,
   `<prefix>_teacher_disagreement_total{task_class}`,
   `<prefix>_classifier_inline_total{kind}`.
+- **Routing — historical ranker and decision telemetry (54.5).** Ranker `historical`
+  (`routed/ranker/historical.py`) reorders `cost_aware`'s candidates by Thompson draws over
+  per-`(task class, model)` reward priors (`RewardPrior(mean, samples)` in a `RankerPriors`
+  snapshot): one `Beta(1 + mean·n, 1 + (1 − mean)·n)` draw per candidate from a seeded
+  generator. Its order is always a permutation of the fallback's; any candidate without a
+  prior or under `min_samples` (200) returns the fallback's order. `RankResult` carries the
+  `propensity` (the share of `propensity_draws` further draws the chosen first model wins,
+  floored at `1/propensity_draws`; 1.0 for the deterministic rankers and for decisions no
+  ranker made) and the ranker `version` (`historical@<priors version>`). Priors come from
+  an injected `PriorSource` (`core/interfaces/routing.py`; `routed/learning` ships `none`),
+  swapped in whole every `refresh_s` after `warm`; a failed reload keeps the last snapshot
+  (`routed_ranker_events_total{event="historical_prior_refresh_failed"}`); the builder takes
+  it as `HistoricalDependencies`. Every `RouteDecision` now records what the call cost and
+  how it went, filled by the gateway once the call ends: `tokens_in` / `tokens_out`,
+  `actual_cost` (usage priced from the table), `latency_ms`, `ttft_ms` (streams),
+  `outcome` (`ok`, `failed`, `escalated`, `cancelled`; a call every endpoint failed is still
+  recorded), `served_rank`, `selection_propensity`, `ranker_version`, `classifier_version`
+  and the shadow classifier's class and version; the span carries the same attributes and
+  the `analytics` sink's `route_decisions` fact carries them as dims and measures. A
+  `routed.shadow` decision (the Overlord planner included) is submitted once the live
+  decision is made and records `agreed` (it chose the live first model) and `cost_delta`
+  (its first model's estimated cost under the call's size estimate minus the live one's).
+  The `overlord` planner forwards `PlanInput.embedding` as the `PlanRequest`'s
+  `query_embedding` and reads back the remote plan's shadow verdict, propensity and
+  versions.
 
 ## Testing
 

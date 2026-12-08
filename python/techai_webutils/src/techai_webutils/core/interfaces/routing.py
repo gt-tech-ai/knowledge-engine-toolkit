@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         Plan,
         PlanInput,
         PlanRequest,
+        RankerPriors,
         RankResult,
         Route,
         RouteRequirements,
@@ -267,6 +268,23 @@ class RouterArtifactSource(Protocol):
         Raises:
             AppError: ``UNAVAILABLE`` when the registry cannot be read; the caller keeps
                 its last good artifact.
+
+        """
+        ...
+
+
+class PriorSource(Protocol):
+    """Loads the historical ranker's reward priors from where they are materialized."""
+
+    async def load(self) -> RankerPriors:
+        """Return the current snapshot of reward priors.
+
+        Returns:
+            The priors (empty when nothing has been scored yet).
+
+        Raises:
+            AppError: ``UNAVAILABLE`` when the store cannot be read; the ranker keeps
+                its last good snapshot.
 
         """
         ...

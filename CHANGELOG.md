@@ -16,6 +16,19 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Python model gateway: the `historical` ranker and complete route decisions
+  (`techai-webutils` 0.20.28). Ranker kind `historical` reorders `cost_aware`'s candidates
+  by Thompson sampling over per-(task class, model) reward priors from an injected
+  `PriorSource` (`none` ships), falling back to `cost_aware`'s order under `min_samples`;
+  `RankResult` carries a Monte Carlo `propensity` and the ranker `version`. `RouteDecision`
+  gains `tokens_in`, `tokens_out`, `ttft_ms`, `latency_ms`, `outcome`
+  (`ok|failed|escalated|cancelled`), `served_rank`, `selection_propensity`,
+  `ranker_version`, `classifier_version`, the shadow classifier's class and version, and on
+  a shadow decision `agreed` and `cost_delta`; the gateway fills them once the call ends
+  (a failed call is recorded too), and the span and the `route_decisions` fact carry them.
+  `Plan` and `RoutingPlan` carry the propensity and versions; `Classification` gains
+  `version` and `reasoning_level()`. The `overlord` planner forwards the query embedding
+  and reads back the shadow verdict. `ShadowRouter.submit` now takes the live decision.
 - Python model gateway: learned route classifiers (`techai-webutils` 0.20.27). Three new
   classifier kinds: `distilled` (a trained head over the request's query embedding, loaded
   by version from a `RouterArtifactSource`, with a shadow artifact's verdict attached),

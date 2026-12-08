@@ -43,6 +43,9 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
+RANKER_VERSION = "cost_aware"
+"""Stamped on every order this ranker makes (deterministic: propensity 1.0)."""
+
 _RANK_TOKEN_FLOOR = 1_000
 """Token count the cost score assumes at least, per direction (caps use the real
 estimate)."""
@@ -313,5 +316,7 @@ class CostAwareRanker:
             ),
         )
         return RankResult(
-            ordered=tuple(kept[i] for i in order), rejections=MappingProxyType(rejections)
+            ordered=tuple(kept[i] for i in order),
+            rejections=MappingProxyType(rejections),
+            version=RANKER_VERSION,
         )

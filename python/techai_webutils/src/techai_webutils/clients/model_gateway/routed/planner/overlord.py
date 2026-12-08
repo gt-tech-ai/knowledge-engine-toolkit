@@ -203,6 +203,7 @@ class OverlordPlanner:
             The remote plan.
 
         """
+        embedding = route_input.embedding
         request = PlanRequest(
             org_id=ctx.tenant_id,
             workspace_id=ctx.workspace_id,
@@ -214,6 +215,8 @@ class OverlordPlanner:
             conversation_id=ctx.conversation_id,
             team_id=ctx.team_id,
             user_id=ctx.user_id,
+            query_embedding=embedding.vector if embedding is not None else None,
+            embedding_model_id=embedding.model_id if embedding is not None else "",
         )
         try:
             remote = await self._remote(request)
@@ -245,6 +248,10 @@ class OverlordPlanner:
             escalation_reason=remote.escalation_reason,
             requirements=remote.requirements,
             teacher_pending=remote.teacher_pending,
+            shadow_classification=remote.shadow_classification,
+            selection_propensity=remote.selection_propensity,
+            ranker_version=remote.ranker_version,
+            classifier_version=remote.classifier_version,
         )
 
     async def _failed_open(

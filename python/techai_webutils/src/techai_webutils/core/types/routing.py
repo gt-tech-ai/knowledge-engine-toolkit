@@ -223,6 +223,34 @@ class RankResult:
     """Candidates, best first."""
     rejections: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     """Endpoint key → why the ranker dropped it (``over_cap``, ``quality_floor``)."""
+    propensity: float = 1.0
+    """The probability this ranker puts ``ordered[0]`` first for this input (1.0 for a
+    deterministic ranker; a sampling ranker estimates it)."""
+    version: str = ""
+    """The ranker (and its prior snapshot) that produced the order."""
+
+
+@dataclass(frozen=True, slots=True)
+class RewardPrior:
+    """What one model earned on one task class: its mean reward and the evidence."""
+
+    mean: float
+    """The mean reward in ``[0, 1]`` (the offline eval's pass rate, blended with
+    served outcomes)."""
+    samples: int
+    """How many scored calls the mean rests on."""
+
+
+@dataclass(frozen=True, slots=True)
+class RankerPriors:
+    """A snapshot of reward priors, by ``(task class, model id)``."""
+
+    version: str
+    """The snapshot's version (stamped on every order ranked under it)."""
+    rewards: Mapping[tuple[str, str], RewardPrior] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    """``(task class, model id)`` → its prior; a pair with no row has no evidence."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,6 +344,31 @@ class Classification:
     classifier: str = field(default="", compare=False)
     """Which classifier answered inline (``embedding``, ``distilled``, …); reporting
     only, so two answers that differ only here are equal."""
+    version: str = field(default="", compare=False)
+    """The artifact version that answered (``distilled``); reporting only."""
+
+    def classifier_version(self) -> str:
+        """Return the classifier and its artifact version, as recorded on a decision.
+
+        Returns:
+            ``<classifier>@<version>`` with an artifact, else the classifier's name.
+
+        """
+        return f"{self.classifier}@{self.version}" if self.version else self.classifier
+
+    def reasoning_level(self) -> ReasoningLevel:
+        """Return the reasoning level this answer calls for.
+
+        Returns:
+            ``high`` for a high-complexity task or a reasoning need, ``low`` for a
+            low-complexity one, else ``medium``.
+
+        """
+        if self.requirements.reasoning or self.complexity == ComplexityLevel.HIGH:
+            return ReasoningLevel.HIGH
+        if self.complexity == ComplexityLevel.LOW:
+            return ReasoningLevel.LOW
+        return ReasoningLevel.MEDIUM
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,6 +408,13 @@ class Plan:
     provisional plan is served but never cached."""
     shadow_classification: ShadowClassification | None = None
     """The shadow artifact's verdict, carried for the decision record only."""
+    selection_propensity: float = 1.0
+    """The ranker's probability of putting the first endpoint first (1.0 when no
+    sampling ranker decided)."""
+    ranker_version: str = ""
+    """The ranker that ordered the endpoints."""
+    classifier_version: str = ""
+    """The classifier (and its artifact version) that chose the route."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,6 +462,13 @@ class RoutingPlan:
     teacher is still labelling the request."""
     shadow_classification: ShadowClassification | None = None
     """The shadow artifact's verdict, carried for the decision record only."""
+    selection_propensity: float = 1.0
+    """The ranker's probability of putting the first endpoint first (1.0 when no
+    sampling ranker decided)."""
+    ranker_version: str = ""
+    """The ranker that ordered the endpoints."""
+    classifier_version: str = ""
+    """The classifier (and its artifact version) that chose the route."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -75,7 +75,7 @@ def plan_decision(
     """
     if not plan.ordered:
         return None
-    first = plan.ordered[0]
+    first, shadow = plan.ordered[0], plan.shadow_classification
     return RouteDecision(
         route=plan.route,
         confidence=plan.confidence,
@@ -86,6 +86,11 @@ def plan_decision(
         reason=plan.reason,
         mode=mode,
         decider=plan.decider,
+        selection_propensity=plan.selection_propensity,
+        ranker_version=plan.ranker_version,
+        classifier_version=plan.classifier_version,
+        shadow_task_class=shadow.route if shadow is not None else "",
+        shadow_classifier_version=shadow.artifact_version if shadow is not None else "",
     )
 
 
@@ -108,31 +113,62 @@ def shadow_decision(plan: Plan, rejections: Mapping[str, str]) -> RouteDecision 
 
 async def recorded(
     items: AsyncIterator[str | StreamUsage],
-    finish: Callable[[tuple[int, int]], None],
+    finish: Callable[[tuple[int, int], str], None],
     *,
     text_only: bool,
 ) -> AsyncIterator[str | StreamUsage]:
-    """Re-yield ``items`` and call ``finish(usage)`` once exhausted.
+    """Re-yield ``items`` and call ``finish(usage, outcome)`` once the stream ends.
 
-    Only text is re-yielded when ``text_only``.
+    Only text is re-yielded when ``text_only``. The outcome is ``ok`` for a stream read
+    to its end, ``failed`` for one whose provider raised, and ``cancelled`` for one the
+    caller closed (or whose task was cancelled) first.
+    Whatever the provider's stream raises is recorded, then re-raised unchanged.
 
     Args:
         items: The served stream.
-        finish: Called with the input and output token counts once the stream ends.
+        finish: Called with the input and output token counts and the outcome.
         text_only: Whether to drop the ``StreamUsage`` item.
 
     Yields:
         Each item, text only when ``text_only``.
 
     """
-    usage = (0, 0)
+    usage: list[tuple[int, int]] = []
+    outcome = "cancelled"
+    try:
+        async for item in _noting_usage(items, usage, text_only=text_only):
+            yield item
+        outcome = "ok"
+    except Exception:
+        outcome = "failed"
+        raise
+    finally:
+        finish(usage[-1] if usage else (0, 0), outcome)
+
+
+async def _noting_usage(
+    items: AsyncIterator[str | StreamUsage],
+    usage: list[tuple[int, int]],
+    *,
+    text_only: bool,
+) -> AsyncIterator[str | StreamUsage]:
+    """Re-yield ``items``, appending each usage item's token counts to ``usage``.
+
+    Args:
+        items: The served stream.
+        usage: Receives ``(input, output)`` for each usage item.
+        text_only: Whether to drop the ``StreamUsage`` item.
+
+    Yields:
+        Each item, text only when ``text_only``.
+
+    """
     async for item in items:
         if not isinstance(item, str):
-            usage = (int(item.input_tokens), int(item.output_tokens))
+            usage.append((int(item.input_tokens), int(item.output_tokens)))
             if text_only:
                 continue
         yield item
-    finish(usage)
 
 
 async def replay(

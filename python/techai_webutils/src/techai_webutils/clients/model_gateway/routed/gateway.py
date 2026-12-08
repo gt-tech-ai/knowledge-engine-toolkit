@@ -32,6 +32,7 @@ injected ``RouteDecisionSink``; a sink failure is counted
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from time import monotonic
 from typing import TYPE_CHECKING, Self, cast, final, override
 
 from opentelemetry import trace
@@ -144,6 +145,49 @@ class _Routed:
     """The plan whose directives apply (a neutral one for a direct choice)."""
     requirements: RouteRequirements
     """What the call needs."""
+    started: float
+    """The clock reading when planning began (``monotonic``, seconds)."""
+
+
+OUTCOME_OK = "ok"
+"""A call that returned (or a stream read to its end)."""
+OUTCOME_FAILED = "failed"
+"""A call no endpoint served."""
+OUTCOME_ESCALATED = "escalated"
+"""A call served after stepping up to a stronger model."""
+OUTCOME_CANCELLED = "cancelled"
+"""A stream the caller closed before its end."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Served:
+    """How a routed call ended."""
+
+    decision: RouteDecision
+    """The decision so far (its check verdict and escalation included)."""
+    attempts: tuple[RouteAttempt, ...]
+    """The endpoints tried."""
+    endpoint: CatalogEndpointRef | None
+    """The endpoint that served the call; ``None`` when none did."""
+    usage: tuple[int, int] = (0, 0)
+    """The input and output token counts."""
+    outcome: str = OUTCOME_OK
+    """``ok``, ``failed`` or ``cancelled`` (``escalated`` derives from the decision)."""
+    ttft_ms: int | None = None
+    """Milliseconds from planning to a stream's first item."""
+
+
+def _ms(since: float) -> int:
+    """Return the whole milliseconds from ``since`` to now.
+
+    Args:
+        since: A ``monotonic`` reading.
+
+    Returns:
+        The elapsed milliseconds.
+
+    """
+    return round((monotonic() - since) * 1000)
 
 
 @final
@@ -178,7 +222,12 @@ class RoutedGateway(ModelGateway):
         self._shadow: ShadowRouter | None = None
         if options.shadow_planner is not None:
             self._shadow = ShadowRouter(
-                options.shadow_planner, shadow_decision, self._publish
+                options.shadow_planner,
+                shadow_decision,
+                self._publish,
+                cost=lambda model, req: self._cost(
+                    model, req.prompt_tokens, req.max_tokens
+                ),
             )
         self._adaptive = AdaptiveExecution(
             options.escalation,
@@ -366,6 +415,7 @@ class RoutedGateway(ModelGateway):
             AppError: ``FORBIDDEN`` when the routing plan left no endpoint.
 
         """
+        started = monotonic()
         policy = self._policies.policy(ctx.tenant_id, ctx.workspace_id)
         filtered = filter_candidates(self._catalog.refs, policy, ctx, req)
         rejections = dict(filtered.rejections)
@@ -379,8 +429,6 @@ class RoutedGateway(ModelGateway):
             if decision is not None:
                 decision = replace(decision, route="", decider=filtered.decider)
         else:
-            if self._shadow is not None:
-                self._shadow.submit(ctx, route_input, rejections)
             plan = self._adaptive.escalated(
                 await self._planner.plan(ctx, route_input),
                 lambda key: self._cost(
@@ -400,7 +448,9 @@ class RoutedGateway(ModelGateway):
                 decision.model_id, req.prompt_tokens, req.max_tokens
             ),
         )
-        return _Routed(plan.ordered, decision, plan, req)
+        if self._shadow is not None and filtered.direct_model is None:
+            self._shadow.submit(ctx, route_input, rejections, decision)
+        return _Routed(plan.ordered, decision, plan, req, started)
 
     def _publish(self, decision: RouteDecision, ctx: RouteContext) -> None:
         """Hand ``decision`` to the sink; count, never raise, a failure.
@@ -417,45 +467,48 @@ class RoutedGateway(ModelGateway):
             if self._sink_failures is not None:
                 self._sink_failures.inc()
 
-    def _finalize(
-        self,
-        ctx: RouteContext,
-        decision: RouteDecision,
-        attempts: tuple[RouteAttempt, ...],
-        served: CatalogEndpointRef,
-        usage: tuple[int, int],
-    ) -> None:
-        """Complete ``decision`` with what was served and publish it everywhere it goes.
+    def _finalize(self, ctx: RouteContext, routed: _Routed, served: _Served) -> None:
+        """Complete the decision with how the call ended and publish it.
 
         Args:
             ctx: The call's route context.
-            decision: The route decision.
-            attempts: The endpoints tried.
-            served: The endpoint that served the call.
-            usage: The input and output token counts.
+            routed: The routed call (its plan, candidates and start time).
+            served: The endpoint that served it (if any), its usage and outcome.
 
         """
-        input_tokens, output_tokens = usage
-        failover = bool(decision.candidates) and served.key != decision.candidates[0]
+        decision, endpoint = served.decision, served.endpoint
+        input_tokens, output_tokens = served.usage
+        outcome = served.outcome
+        if outcome == OUTCOME_OK and decision.escalated:
+            outcome = OUTCOME_ESCALATED
         final = replace(
             decision,
-            model_id=served.model_id,
-            endpoint=served.endpoint,
-            attempts=attempts,
-            reason="failover" if failover else decision.reason,
+            attempts=served.attempts,
             tokens=input_tokens + output_tokens,
-            actual_cost=self._cost(served.model_id, input_tokens, output_tokens),
+            tokens_in=input_tokens,
+            tokens_out=output_tokens,
+            ttft_ms=served.ttft_ms,
+            latency_ms=_ms(routed.started),
+            outcome=outcome,
         )
+        if endpoint is not None:
+            failover = (
+                bool(decision.candidates) and endpoint.key != decision.candidates[0]
+            )
+            final = replace(
+                final,
+                model_id=endpoint.model_id,
+                endpoint=endpoint.endpoint,
+                reason="failover" if failover else decision.reason,
+                served_rank=(
+                    decision.candidates.index(endpoint.key)
+                    if endpoint.key in decision.candidates
+                    else 0
+                ),
+                actual_cost=self._cost(endpoint.model_id, input_tokens, output_tokens),
+            )
         set_route_decision(final)
-        with _TRACER.start_as_current_span("route.decision") as span:
-            span.set_attribute("route.name", final.route)
-            span.set_attribute("route.confidence", final.confidence)
-            span.set_attribute("route.model_id", final.model_id)
-            span.set_attribute("route.endpoint", final.endpoint)
-            span.set_attribute("route.decider", final.decider)
-            span.set_attribute("route.reason", final.reason)
-            span.set_attribute("route.attempts", len(final.attempts))
-            span.set_attribute("route.candidates", list(final.candidates))
+        _trace(final)
         self._publish(final, ctx)
 
     async def _plan_call(
@@ -504,6 +557,10 @@ class RoutedGateway(ModelGateway):
         Returns:
             The completion (a re-run's, when the check rejected the first draft).
 
+        Raises:
+            AppError: The first permanent error, or ``UNAVAILABLE`` when every endpoint
+                failed; the decision is recorded as ``failed`` first.
+
         """
         ctx, routed = await self._plan_call(messages, config, streaming=False)
         sent = trim_history(messages, routed.plan.context_strategy)
@@ -512,9 +569,14 @@ class RoutedGateway(ModelGateway):
             level = routed.plan.reasoning_level
             return await provider.complete(sent, endpoint_config(config, ref, level))
 
-        response, attempts, served = await self._executor.complete(
-            routed.ordered, self._provider, call
-        )
+        try:
+            response, attempts, served = await self._executor.complete(
+                routed.ordered, self._provider, call
+            )
+        except AppError:
+            failed = _Served(routed.decision, (), None, outcome=OUTCOME_FAILED)
+            self._finalize(ctx, routed, failed)
+            raise
         decision, check = routed.decision, self._adaptive.check
         if check is not None:
             draft = response.content
@@ -532,7 +594,7 @@ class RoutedGateway(ModelGateway):
                     logger.warning("check re-run failed", error_code=str(exc.code))
         await self._adaptive.after(ctx.tenant_id, attempts)
         usage = (response.input_tokens, response.output_tokens)
-        self._finalize(ctx, decision, attempts, served, usage)
+        self._finalize(ctx, routed, _Served(decision, attempts, served, usage))
         return response
 
     async def _stream(
@@ -551,6 +613,10 @@ class RoutedGateway(ModelGateway):
         Returns:
             The stream, finalized once consumed.
 
+        Raises:
+            AppError: The first permanent error, or ``UNAVAILABLE`` when no endpoint
+                opened the stream; the decision is recorded as ``failed`` first.
+
         """
         ctx, routed = await self._plan_call(messages, config, streaming=True)
         sent = trim_history(messages, routed.plan.context_strategy)
@@ -563,9 +629,15 @@ class RoutedGateway(ModelGateway):
                 sent, endpoint_config(config, ref, level)
             )
 
-        items, attempts, served = await self._executor.stream(
-            routed.ordered, self._provider, open_stream
-        )
+        try:
+            items, attempts, served = await self._executor.stream(
+                routed.ordered, self._provider, open_stream
+            )
+        except AppError:
+            failed = _Served(routed.decision, (), None, outcome=OUTCOME_FAILED)
+            self._finalize(ctx, routed, failed)
+            raise
+        ttft_ms = _ms(routed.started)
         decision, check = routed.decision, self._adaptive.check
         if check is not None and self._adaptive.checks_streams:
             held = [item async for item in items]
@@ -583,7 +655,11 @@ class RoutedGateway(ModelGateway):
         await self._adaptive.after(ctx.tenant_id, attempts)
         return recorded(
             items,
-            lambda usage: self._finalize(ctx, decision, attempts, served, usage),
+            lambda usage, outcome: self._finalize(
+                ctx,
+                routed,
+                _Served(decision, attempts, served, usage, outcome, ttft_ms),
+            ),
             text_only=text_only,
         )
 
@@ -675,6 +751,40 @@ class RoutedGateway(ModelGateway):
         for provider in self._providers.values():
             _ = await provider.__aexit__(None, None, None)
         self._providers.clear()
+
+
+def _trace(decision: RouteDecision) -> None:
+    """Record ``decision`` on a ``route.decision`` span (no query or answer text).
+
+    Args:
+        decision: The completed decision.
+
+    """
+    with _TRACER.start_as_current_span("route.decision") as span:
+        span.set_attribute("route.name", decision.route)
+        span.set_attribute("route.confidence", decision.confidence)
+        span.set_attribute("route.model_id", decision.model_id)
+        span.set_attribute("route.endpoint", decision.endpoint)
+        span.set_attribute("route.decider", decision.decider)
+        span.set_attribute("route.reason", decision.reason)
+        span.set_attribute("route.attempts", len(decision.attempts))
+        span.set_attribute("route.candidates", list(decision.candidates))
+        span.set_attribute("route.outcome", decision.outcome)
+        span.set_attribute("route.tokens_in", decision.tokens_in)
+        span.set_attribute("route.tokens_out", decision.tokens_out)
+        span.set_attribute("route.latency_ms", decision.latency_ms)
+        if decision.ttft_ms is not None:
+            span.set_attribute("route.ttft_ms", decision.ttft_ms)
+        if decision.actual_cost is not None:
+            span.set_attribute("route.actual_cost", float(decision.actual_cost))
+        span.set_attribute("route.served_rank", decision.served_rank)
+        span.set_attribute("route.selection_propensity", decision.selection_propensity)
+        span.set_attribute("route.ranker_version", decision.ranker_version)
+        span.set_attribute("route.classifier_version", decision.classifier_version)
+        span.set_attribute("route.shadow_task_class", decision.shadow_task_class)
+        span.set_attribute(
+            "route.shadow_classifier_version", decision.shadow_classifier_version
+        )
 
 
 _INTERFACE_CHECK: type[ModelGateway] = RoutedGateway
