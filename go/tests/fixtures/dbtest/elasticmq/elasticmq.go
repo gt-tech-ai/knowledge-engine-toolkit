@@ -20,7 +20,7 @@ const startupTimeout = 60 * time.Second
 
 const (
 	// elasticmqImage is the ElasticMQ container image the fixture starts.
-	elasticmqImage = "softwaremill/elasticmq:1.6.6"
+	elasticmqImage = "softwaremill/elasticmq:1.7.1"
 	// elasticmqPort is the SQS-compatible port exposed by the container.
 	elasticmqPort = "9324/tcp"
 

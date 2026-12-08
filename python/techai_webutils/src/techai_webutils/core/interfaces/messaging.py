@@ -7,7 +7,7 @@ Mirrors Go's ``interfaces.MessagePublisher``, ``KeyedPublisher``, ``MessageConsu
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 
 from techai_webutils.core.interfaces.lifecycle import ManagedResource
@@ -74,6 +74,10 @@ PARTITION_KEY_ATTRIBUTE = "partition_key"
 """The attribute (SQS) or metadata key (memory) a ``KeyedPublisher`` carries a message's
 key in."""
 
+MESSAGE_GROUP_METADATA = "message_group_id"
+"""The metadata key the memory backend records a keyed message's group in (its
+``group``, else its key); SQS sends the group as ``MessageGroupId`` instead."""
+
 
 class KeyedPublisher(MessagePublisher, ABC):
     """A ``MessagePublisher`` that also attaches a partition key to each message.
@@ -83,29 +87,48 @@ class KeyedPublisher(MessagePublisher, ABC):
     FIFO groups) orders messages per key, while SQS standard queues only carry the key as
     the ``partition_key`` attribute so a consumer can still read it. Redis Pub/Sub carries
     no attributes and does not implement it.
+
+    A keyed message may also name a ``group``: the unit an SQS fair queue shares consumer
+    capacity between (a tenant, so one tenant's backlog does not delay the others). A
+    backend sends it only where it means something (SQS: to a topic in
+    ``SQSConfig.fair_queues``, as ``MessageGroupId``), and a message without one is
+    grouped by its key. Go's outbox sink groups the same way, by its ``FairQueues``
+    (``clients/outbox/sqs``: a record's key, else its tenant).
     """
 
     @abstractmethod
-    async def publish_keyed(self, topic: str, key: str, payload: bytes) -> None:
+    async def publish_keyed(
+        self, topic: str, key: str, payload: bytes, *, group: str | None = None
+    ) -> None:
         """Send ``payload`` to ``topic`` under ``key``.
 
         Args:
             topic: The destination topic or queue.
             key: The ordering key; messages with one key are delivered in order.
             payload: The message body.
+            group: The message's fair-queue group; ``None`` groups it by ``key``.
 
         """
         ...
 
     @abstractmethod
     async def publish_batch_keyed(
-        self, topic: str, items: list[tuple[str, bytes]]
+        self,
+        topic: str,
+        items: list[tuple[str, bytes]],
+        *,
+        groups: Sequence[str | None] | None = None,
     ) -> None:
         """Send each ``(key, payload)`` item to ``topic`` under its own key, in order.
 
         Args:
             topic: The destination topic or queue.
             items: ``(key, payload)`` pairs, in order.
+            groups: Each item's fair-queue group, parallel to ``items``; a ``None``
+                entry, or no list, groups an item by its key.
+
+        Raises:
+            AppValueError: ``groups`` is not as long as ``items`` (``INVALID_INPUT``).
 
         """
         ...

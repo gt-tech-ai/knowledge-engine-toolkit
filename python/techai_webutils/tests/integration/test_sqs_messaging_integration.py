@@ -231,3 +231,68 @@ async def test_batch_settle_deletes_every_received_message(sqs_config: SQSConfig
 
     assert len(received) == _EXPECTED_RECEIVED_COUNT
     assert await _queue_depth(config) == (0, 0)
+
+
+async def _received_groups(config: SQSConfig, want: int) -> dict[str, str | None]:
+    """Receive ``want`` messages raw and return each body's ``MessageGroupId``.
+
+    Args:
+        config: The queue's settings.
+        want: How many messages to receive.
+
+    Returns:
+        Body → the message's group id (``None`` when it carries none).
+
+    """
+    groups: dict[str, str | None] = {}
+    session = aiobotocore.session.get_session()
+    async with cast(
+        "ClientCreatorContext[SQSClient]",
+        session.create_client("sqs", **config.client_kwargs()),
+    ) as client:
+        for _ in range(20):
+            resp = await client.receive_message(
+                QueueUrl=config.queue_url,
+                MaxNumberOfMessages=10,
+                WaitTimeSeconds=1,
+                MessageSystemAttributeNames=["MessageGroupId"],
+            )
+            for message in resp.get("Messages", []):
+                attrs = message.get("Attributes", {})
+                groups[message.get("Body", "")] = attrs.get("MessageGroupId")
+            if len(groups) >= want:
+                break
+    return groups
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_keyed_publish_groups_messages_on_a_fair_queue(
+    sqs_config: SQSConfig,
+) -> None:
+    """Test that a standard queue accepts and returns a keyed message's group id.
+
+    **Why this test is important:**
+      - SQS fair queues are standard queues whose messages carry ``MessageGroupId``;
+        the dev and test stacks run ElasticMQ, and if it rejected a group id on a
+        standard queue every grouped send would fail there while unit tests passed.
+
+    **What it tests:**
+      - With the topic in ``fair_queues``, ``publish_keyed`` with a group and
+        ``publish_batch_keyed`` with per-item groups are accepted, and each message
+        comes back with its group, or its key where it had none.
+
+    Args:
+        sqs_config: A fresh SQS queue (unique per test) wrapped in an SQSConfig.
+
+    """
+    config = replace(sqs_config, fair_queues=frozenset({"events"}))
+    async with SQSPublisher(config) as publisher:
+        await publisher.publish_keyed("events", "doc-1", b"one", group="org-1")
+        await publisher.publish_batch_keyed(
+            "events", [("doc-2", b"two"), ("doc-3", b"three")], groups=["org-2", None]
+        )
+
+    groups = await _received_groups(config, want=3)
+
+    assert groups == {"one": "org-1", "two": "org-2", "three": "doc-3"}

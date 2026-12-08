@@ -14,9 +14,9 @@ always give the same chunks.
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
 from typing import TYPE_CHECKING, final
 
+from techai_webutils.core.domain import page_index, page_range_of
 from techai_webutils.core.errors import AppValueError
 from techai_webutils.core.interfaces.chunker import StructuredChunk
 
@@ -102,21 +102,20 @@ class PageRangeChunker:
             return []
         if not pages:
             return [_chunk(text, _skip_blank(text, 0), len(text), None)]
-        starts = [p.start for p in pages]
         chunks: list[StructuredChunk] = []
         pos = _skip_blank(text, 0)
         while pos < len(text):
-            first = _page_index(starts, pos)
+            first = page_index(pages, pos)
             last_of_run = first + self._unit_pages - 1
             if last_of_run >= len(pages) - 1:
                 cut = len(text)
             else:
                 cut = _cut(text, pos, pages[last_of_run], pages[last_of_run + 1].start)
-            chunk = _chunk(text, pos, cut, pages, starts)
+            chunk = _chunk(text, pos, cut, pages)
             chunks.append(chunk)
             if cut >= len(text):
                 break
-            pos = _skip_blank(text, self._next_start(chunk, first, cut, pages, starts))
+            pos = _skip_blank(text, self._next_start(chunk, first, cut, pages))
         return chunks
 
     def _next_start(
@@ -125,7 +124,6 @@ class PageRangeChunker:
         first: int,
         cut: int,
         pages: Sequence[PageSpan],
-        starts: list[int],
     ) -> int:
         """Return where the chunk after ``chunk`` starts.
 
@@ -138,7 +136,6 @@ class PageRangeChunker:
             first: Index of the page the chunk starts on.
             cut: Where the chunk was cut, before its trailing whitespace was stripped.
             pages: The document's page spans.
-            starts: Each page's start offset.
 
         Returns:
             The next chunk's start offset.
@@ -146,7 +143,7 @@ class PageRangeChunker:
         """
         if self._overlap_pages == 0:
             return cut
-        last = _page_index(starts, chunk.end - 1)
+        last = page_index(pages, chunk.end - 1)
         repeat_from = last - self._overlap_pages + 1
         return pages[repeat_from].start if repeat_from > first else cut
 
@@ -165,20 +162,6 @@ def _skip_blank(text: str, pos: int) -> int:
     while pos < len(text) and text[pos].isspace():
         pos += 1
     return pos
-
-
-def _page_index(starts: list[int], offset: int) -> int:
-    """Return the index of the last page starting at or before ``offset``.
-
-    Args:
-        starts: Each page's start offset, ascending.
-        offset: A text offset.
-
-    Returns:
-        The page's index; 0 for an offset before the first page.
-
-    """
-    return max(bisect_right(starts, offset) - 1, 0)
 
 
 def _cut(text: str, pos: int, last_page: PageSpan, next_start: int) -> int:
@@ -216,7 +199,6 @@ def _chunk(
     start: int,
     cut: int,
     pages: Sequence[PageSpan] | None,
-    starts: list[int] | None = None,
 ) -> StructuredChunk:
     """Build the chunk of ``text[start:cut]``, stripped, with the pages it touches.
 
@@ -225,19 +207,15 @@ def _chunk(
         start: Offset of the chunk's first character (not whitespace).
         cut: Offset where the chunk was cut.
         pages: The document's page spans, or ``None`` for a document without pages.
-        starts: Each page's start offset (``None`` when ``pages`` is).
 
     Returns:
         The chunk.
 
     """
     end = start + len(text[start:cut].rstrip())
-    if pages is None or starts is None:
+    ranged = page_range_of(pages, start, end) if pages is not None else None
+    if ranged is None:
         return StructuredChunk(text[start:end], start, end)
     return StructuredChunk(
-        text[start:end],
-        start,
-        end,
-        page_start=pages[_page_index(starts, start)].page_number,
-        page_end=pages[_page_index(starts, end - 1)].page_number,
+        text[start:end], start, end, page_start=ranged[0], page_end=ranged[1]
     )

@@ -1012,6 +1012,14 @@ The messaging contracts are broker-neutral, and each Kind maps them onto its bro
   - `LeaseExtender.extend` keeps a long handler's message leased; on SQS it is
     `ChangeMessageVisibility`.
   - `SQSConfig.topic_queue_urls` maps topics to queues.
+  - `SQSConfig.fair_queues` names the topics whose queue is an SQS fair queue (a standard queue
+    whose messages carry a group id). A keyed publish to one sends its `group` (keyword-only on
+    `publish_keyed`; a `groups` list parallel to the items on `publish_batch_keyed`), else its
+    key, as `MessageGroupId`, so the queue shares its consumers between groups and one tenant's
+    backlog does not delay another's. Other topics get no group id. The memory backend records
+    the group under `MESSAGE_GROUP_METADATA`; Go's outbox sink groups the same way through its
+    `FairQueues`. ElasticMQ accepts a group id on a standard queue from 1.7.1 (1.6.6 rejects
+    it), the version both languages' integration fixtures run.
   - `MessagingConfig.max_payload_bytes` (256 KiB) rejects a larger payload with `INVALID_INPUT`
     before it is sent.
 - **Backlog.** `BacklogProbe.backlog(topic)` returns `Backlog(messages, oldest_age_seconds)`, and
@@ -1448,6 +1456,31 @@ inside its last page, else where that page ends; a run reaching the last page ta
 with no page range. The constructor (and so the factory) refuses `unit_pages < 1`, which is the
 config default, and an out-of-range `overlap_pages`.
 
+The page lookup is shared. `core.domain.page_index(spans, offset)` is the index of the last page
+starting at or before an offset (text in a gap between located pages belongs to the page before;
+text before the first page to the first), and `page_range_of(spans, start, end)` is a chunk's
+`(page_start, page_end)` by that rule, its last page taken from `end - 1`; it is `None` with no
+spans or a negative offset. `core.interfaces.chunker.with_page_ranges(chunks, spans)` stamps
+that range onto every chunk a chunker left unranged (a ranged chunk keeps its own, and new chunks
+come back), so a consumer can cite pages whatever chunker ran. These are Python-only: Go has no
+document page spans.
+
+## Parse quality
+
+`core.domain.parse_quality` scores a parse on signals that need no hand-written answer, so a
+pinned corpus of real-world files can gate a parser change. `score_parse(doc, *, has_tables,
+chunk_pages=None, baseline_chars=None)` returns a `ParseQuality`: the `(cid:N)` placeholders in
+the Markdown, the share of visible characters that are U+FFFD or Private Use Area code points,
+the share of word tokens of `MERGED_WORD_LETTERS` (15) or more letters (a vocabulary-free proxy
+for words run together), the pipe rows in a document known to have no tables, the share of chunks
+with a page range (`None` with no chunks), and the stripped length over a baseline's (`None`
+without one). `regressions(score, baseline, tolerance=DEFAULT_TOLERANCE)` names the signals that
+got worse: a fault count whose baseline is zero fails on any rise, another fails above
+`baseline * (1 + tolerance)` (5% by default), page coverage fails on any drop, and the length
+ratio fails below `baseline * (1 - tolerance)`; either fails when it was measured and no longer
+is. The scorer is a pure function of the parse; the corpus, its licences and its baselines belong
+to the consumer. Python-only, like the parsers it scores.
+
 ## Structured parse and the layout parser
 
 `core.domain.document_ir` is the parse IR: `DocumentBlock`s in reading order, typed by `BlockType`
@@ -1504,13 +1537,15 @@ server starts. `parser_from_config(..., metrics=)` records each child's start ti
 `parse_child_start_seconds` histogram, labelled by `operation` (`parse_document`,
 `page_count_path`, `parse_pages_path`, `render_page_png`, ...).
 
-`MarkItDownParser`, which `isolated` runs in the child, converts every format with markitdown and
-also extracts a PDF's per-page text with pymupdf for citations. markitdown extracts a whole PDF
-with pdfplumber once a single page looks like a form or a table, and pdfplumber drops the
-inter-word spaces of tightly typeset text, so a typeset book indexed about half its words run
-together. When a PDF's Markdown holds under 80% of the page text's words, the page text, one
-block per page, becomes the Markdown, as `parse_pages` already produces, and the parser logs a
-warning with both counts.
+`MarkItDownParser`, which `isolated` runs in the child, converts every format but PDF with
+markitdown. A PDF is read with pymupdf: its per-page text, one block per page, is the Markdown on
+every lane (`parse`, `parse_path`, `parse_pages`), and markitdown converts a PDF only when pymupdf
+extracts no pages from it. markitdown's PDF output runs the words of tightly typeset text together
+(pdfplumber, chosen once a page looks like a form or a table) and writes `(cid:N)` for glyphs it
+cannot map; a word-count comparison did not catch it, because the run-together text kept nearly
+as many tokens. The tables pdfplumber recovered are lost with it, so a PDF whose tables matter goes
+to the layout parser. Page text is NFKC-normalized, so ligatures (`ﬁ`), full-width forms and
+superscripts index as the text a query types.
 
 Some typesetters put ligatures (`c_t`, `T_h`), small caps and oldstyle figures at Private Use
 Area code points, so a word such as "fact" indexes as "fa" plus a character no query matches.

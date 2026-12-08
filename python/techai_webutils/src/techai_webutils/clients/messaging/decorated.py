@@ -11,6 +11,7 @@ from techai_webutils.clients.client import ClientBase, Option, producer
 from techai_webutils.core.interfaces.messaging import KeyedPublisher, MessagePublisher
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from types import TracebackType
 
     from techai_webutils.foundation.decorate import Decorations
@@ -129,32 +130,40 @@ class _DecoratedKeyedPublisher(_DecoratedPublisher, KeyedPublisher):
         self._keyed = base
 
     @override
-    async def publish_keyed(self, topic: str, key: str, payload: bytes) -> None:
+    async def publish_keyed(
+        self, topic: str, key: str, payload: bytes, *, group: str | None = None
+    ) -> None:
         """Send ``payload`` to ``topic`` under ``key`` through the tier.
 
         Args:
             topic: The destination topic or queue.
             key: The ordering key; messages with one key are delivered in order.
             payload: The message body.
+            group: The message's fair-queue group; ``None`` groups it by ``key``.
 
         """
         await self._client.exec(
-            topic, lambda: self._keyed.publish_keyed(topic, key, payload)
+            topic, lambda: self._keyed.publish_keyed(topic, key, payload, group=group)
         )
 
     @override
     async def publish_batch_keyed(
-        self, topic: str, items: list[tuple[str, bytes]]
+        self,
+        topic: str,
+        items: list[tuple[str, bytes]],
+        *,
+        groups: Sequence[str | None] | None = None,
     ) -> None:
         """Send ``items`` to ``topic`` through the tier, each under its key.
 
         Args:
             topic: The destination topic or queue.
             items: ``(key, payload)`` pairs, in order.
+            groups: Each item's fair-queue group, parallel to ``items``.
 
         """
         await self._client.exec(
-            topic, lambda: self._keyed.publish_batch_keyed(topic, items)
+            topic, lambda: self._keyed.publish_batch_keyed(topic, items, groups=groups)
         )
 
     @property
