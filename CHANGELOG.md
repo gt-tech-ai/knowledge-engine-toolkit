@@ -147,6 +147,19 @@ All notable changes to this project are recorded here. The format follows
   scoped token takes a `current,previous` rotation pair and is compared in constant time; a
   scoped token with no token or no method is `AppValueError` at build time.
 
+## [0.0.94] - 2026-12-08
+
+Go only; `techai-webutils` is unchanged.
+
+### Added
+
+- `foundation/pins`: `Policy.MinimumReleaseAge` and `Policy.HostRules` (a new `HostRule` type
+  with `matchHost`, `hostType` and `timeout`) render as `minimumReleaseAge` and `hostRules` in
+  `renovate.json`. A release cooldown holds a version back until it has been published that
+  long, and a host rule lengthens the request timeout for a registry whose package documents
+  exceed Renovate's 60 s default. Both keys are omitted when unset, so a policy that sets
+  neither renders byte-for-byte what it did before.
+
 ## [0.0.93] - 2026-12-08
 
 Python: `techai-webutils` 0.20.17.
