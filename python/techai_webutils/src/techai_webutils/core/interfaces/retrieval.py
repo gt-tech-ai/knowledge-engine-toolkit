@@ -114,6 +114,30 @@ def equals_all(fields: Mapping[str, str]) -> FilterExpr:
     return FilterAnd(tuple(starmap(FilterEq, fields.items())))
 
 
+def passage_page(metadata: Mapping[str, str]) -> int | None:
+    """Return a passage's page: ``page_number``, else its chunk's ``page_start``.
+
+    A sink stores a chunk's page range as ``page_start``/``page_end``; a page-range
+    unit's sidecar stores them as numbers, which Bedrock may hand back as ``"7.0"``, so a
+    whole-number float is accepted. Every retrieval engine reads the page through this,
+    so one stored chunk cites the same page from any backend.
+
+    Args:
+        metadata: The passage's metadata, every value a string.
+
+    Returns:
+        The page, or ``None`` when neither key holds a whole number.
+
+    """
+    raw = metadata.get("page_number") or metadata.get("page_start")
+    if raw is None:
+        return None
+    whole, _, fraction = raw.partition(".")
+    if not whole.isdigit() or fraction.strip("0"):
+        return None
+    return int(whole)
+
+
 @dataclass
 class QueryIntent:
     """Classified intent of a user query."""

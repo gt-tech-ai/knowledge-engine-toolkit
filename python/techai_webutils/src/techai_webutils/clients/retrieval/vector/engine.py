@@ -23,7 +23,11 @@ import asyncio
 from typing import TYPE_CHECKING, final, override
 
 from techai_webutils.clients.retrieval.fusion import FusionConfig, fuse
-from techai_webutils.core.interfaces.retrieval import RetrievalEngine, RetrievalResult
+from techai_webutils.core.interfaces.retrieval import (
+    RetrievalEngine,
+    RetrievalResult,
+    passage_page,
+)
 from techai_webutils.core.interfaces.sink import CHUNK_ID_KEY
 from techai_webutils.foundation.lifecycle import NoOpAsyncResource
 from techai_webutils.foundation.logger import get_logger
@@ -175,7 +179,8 @@ def _to_retrieval_result(hit: VectorSearchResult) -> RetrievalResult:
     ``hit.metadata`` is a freshly-built, owned dict (``qdrant/store.py`` builds one per
     hit) and ``hit`` is discarded right after this mapping, so the result carries it
     directly rather than copying it. The hit's chunk id is added as the ``chunk_id`` key
-    when the payload lacks one, so a citation can name its chunk.
+    when the payload lacks one, so a citation can name its chunk, and the page is read
+    by ``passage_page`` (``page_number``, else the chunk's ``page_start``).
 
     Args:
         hit: The store's hit.
@@ -185,13 +190,11 @@ def _to_retrieval_result(hit: VectorSearchResult) -> RetrievalResult:
 
     """
     _ = hit.metadata.setdefault(CHUNK_ID_KEY, hit.chunk_id)
-    page_raw = hit.metadata.get("page_number", "")
-    page_number = int(page_raw) if page_raw.isdigit() else None
     return RetrievalResult(
         document_id=hit.document_id,
         document_name=hit.metadata.get("document_name", ""),
         chunk_content=hit.content,
         score=hit.score,
-        page_number=page_number,
+        page_number=passage_page(hit.metadata),
         metadata=hit.metadata,
     )
