@@ -417,8 +417,11 @@ func TestSourceFactory_GitKind(t *testing.T) {
 	src, err := gitBuilder(gitMock(t, root, &tree)).Build(context.Background(),
 		fixtures.BuildRef(func(row *interfaces.SourceConfig) {
 			row.Kind = interfaces.ConnectorKindGit
-			row.Root = root
-			row.IncludeGlobs = []string{"**/*.md"}
+			row.Scope = connectorgit.Scope{
+				Root:         root,
+				IncludeGlobs: []string{"**/*.md"},
+				ExcludeGlobs: nil,
+			}
 		}),
 	)
 	require.NoError(t, err)
@@ -454,7 +457,9 @@ func TestSourceFactory_GitWithoutRootIsRefused(t *testing.T) {
 		src, err := gitBuilder(refused.git).Build(context.Background(),
 			fixtures.BuildRef(func(row *interfaces.SourceConfig) {
 				row.Kind = interfaces.ConnectorKindGit
-				row.Root = refused.root
+				row.Scope = connectorgit.Scope{
+					Root: refused.root, IncludeGlobs: nil, ExcludeGlobs: nil,
+				}
 			}),
 		)
 

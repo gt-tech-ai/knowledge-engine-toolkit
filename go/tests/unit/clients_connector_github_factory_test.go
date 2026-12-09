@@ -11,7 +11,9 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector/github"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/decorate"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/stdx"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/fixtures"
@@ -27,7 +29,8 @@ const ghEnterpriseHost = "ghe.example"
 //
 // Why this test is important:
 //   - The builder is how a consumer reaches the github lister: the kind must map the
-//     SourceConfig's repository, branch and App fields onto the backend, mint the
+//     SourceConfig's Scope (repository, branch) and its app_installation Grant onto
+//     the backend, mint the
 //     installation token with the App key, and call the configured API root. A wrong
 //     mapping would only show up against live GitHub.
 //
@@ -73,12 +76,19 @@ func TestConnectorSourceBuilder_GitHubKind(t *testing.T) {
 	src, err := builder.Build(context.Background(), fixtures.BuildRef(
 		func(row *interfaces.SourceConfig) {
 			row.Kind = interfaces.ConnectorKindGitHub
-			row.Owner = "acme"
-			row.Repo = textWidgets
-			row.Branch = "main"
-			row.GitHubAppID = ghAppID
-			row.InstallationID = ghInstallationID
-			row.AppPrivateKey = pemKey
+			row.Scope = github.Scope{
+				Owner:        textAcme,
+				Repo:         textWidgets,
+				Branch:       "main",
+				IncludeGlobs: nil,
+				ExcludeGlobs: nil,
+			}
+			row.Grant.Mode = types.GrantModeAppInstallation
+			row.Grant.App = &types.AppGrant{
+				AppID:          ghAppID,
+				InstallationID: ghInstallationID,
+				PrivateKey:     types.NewSecret(string(pemKey)),
+			}
 		},
 	))
 	require.NoError(t, err)

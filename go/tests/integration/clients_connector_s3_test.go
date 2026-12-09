@@ -18,6 +18,7 @@ import (
 	storages3 "github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/storage/s3"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/config/schema/infra"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/decorate"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/stdx"
@@ -67,7 +68,9 @@ func minioS3Client(endpoint string) connectors3.ClientBuilder {
 //
 // What it tests:
 //   - the SourceBuilder (s3 kind, access-key auth) builds a source whose TestConnection
-//     returns the number of objects under bucket/prefix; a nonexistent bucket yields
+//     returns the number of objects under bucket/prefix; the same source read through
+//     connector.AsContentSource's Changes yields exactly those objects as upserts with
+//     their ETag as version and nothing more to read; a nonexistent bucket yields
 //     CodeInvalidInput.
 func TestConnectorS3Source_TestConnection_RealMinIO(t *testing.T) {
 	t.Parallel()
@@ -85,12 +88,19 @@ func TestConnectorS3Source_TestConnection_RealMinIO(t *testing.T) {
 func minioAccessKeySource(bucket string) interfaces.SourceConfig {
 	return fixtures.Build(func(row *interfaces.SourceConfig) {
 		row.Kind = interfaces.ConnectorKindS3
-		row.Bucket = bucket
-		row.Prefix = "docs/"
-		row.Region = textUsEast1
-		row.AuthMethod = "access_key"
-		row.AccessKeyID = miniofix.RootUser
-		row.SecretAccessKey = miniofix.RootPassword
+		row.Scope = connectors3.Scope{
+			Bucket: bucket,
+			Prefix: "docs/",
+			Region: textUsEast1,
+		}
+		row.Grant.Mode = types.GrantModeAWSAssumeRole
+		row.Grant.AWS = &types.AWSGrant{
+			AuthMethod:      types.AWSAuthAccessKey,
+			RoleARN:         "",
+			ExternalID:      "",
+			AccessKeyID:     miniofix.RootUser,
+			SecretAccessKey: types.NewSecret(miniofix.RootPassword),
+		}
 	})
 }
 
@@ -180,12 +190,31 @@ func testConnectorS3SourceTestConnectionRealMinIOListsOnlyDocsObjects(
 	require.NoError(t, err)
 	assert.Equal(t, wantN, n, "only the two docs/ objects are under the prefix")
 
+	// The same source read through Changes yields the docs/ objects as upserts.
+	page, err := connectorpkg.AsContentSource(src).Changes(ctx, "", 0)
+	require.NoError(t, err)
+	t.Logf("change page: %+v", page)
+
+	refs := make([]types.ItemRef, 0, len(page.Changes))
+	for _, change := range page.Changes {
+		require.Equal(t, types.ChangeUpsert, change.Kind)
+		require.NotEmpty(t, change.Item.Version, "the ETag is the version")
+
+		refs = append(refs, change.Ref)
+	}
+
+	assert.ElementsMatch(t, []types.ItemRef{"docs/a.txt", "docs/b.txt"}, refs)
+	assert.False(t, page.HasMore)
+
 	// A nonexistent bucket is a client-fault error → CodeInvalidInput (not a transport
 	// error).
 	badCfg := *cfg
 
-	badCfg.Bucket = "does-not-exist"
-	badCfg.Prefix = ""
+	badCfg.Scope = connectors3.Scope{
+		Bucket: "does-not-exist",
+		Prefix: "",
+		Region: textUsEast1,
+	}
 
 	badSrc, err := builder.Build(ctx, &badCfg)
 	require.NoError(t, err)

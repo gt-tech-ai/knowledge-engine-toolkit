@@ -16,9 +16,11 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector"
+	connectorgit "github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector/git"
 	connectors3 "github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector/s3"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/decorate"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/stdx"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/fixtures"
@@ -45,18 +47,41 @@ func stubBuilder(
 	}
 }
 
+// s3Cfg is an s3 SourceConfig over bucket "b", prefix "docs/", whose aws_assume_role
+// grant uses method and carries both the access-key and the role material.
 func s3Cfg(method string) interfaces.SourceConfig {
 	return fixtures.Build(func(row *interfaces.SourceConfig) {
 		row.Kind = interfaces.ConnectorKindS3
-		row.Bucket = textB
-		row.Prefix = textDocs
-		row.Region = textUsEast1
-		row.AuthMethod = method
-		row.AccessKeyID = "AK"
-		row.SecretAccessKey = "SK"
-		row.IAMRoleARN = "arn:aws:iam::1:role/r"
-		row.ExternalID = "ext-1"
+		row.Scope = connectors3.Scope{
+			Bucket: textB,
+			Prefix: textDocs,
+			Region: textUsEast1,
+		}
+		row.Grant.Mode = types.GrantModeAWSAssumeRole
+		row.Grant.AWS = &types.AWSGrant{
+			AuthMethod:      types.AWSAuthMethod(method),
+			RoleARN:         "arn:aws:iam::1:role/r",
+			ExternalID:      "ext-1",
+			AccessKeyID:     "AK",
+			SecretAccessKey: types.NewSecret("SK"),
+		}
 	})
+}
+
+// newS3Source builds the s3 kind's source straight from cfg's Grant and its
+// connectors3.Scope, bypassing the builder.
+func newS3Source(
+	ctx context.Context,
+	cfg *interfaces.SourceConfig,
+	stsClient stscreds.AssumeRoleAPIClient,
+	build connectors3.ClientBuilder,
+) (*connectors3.Source, error) {
+	scope, ok := cfg.Scope.(connectors3.Scope)
+	if !ok {
+		return nil, apperr.New(apperr.CodeInvalidInput, "test config has no s3 scope")
+	}
+
+	return connectors3.NewSource(ctx, &cfg.Grant, &scope, stsClient, build)
 }
 
 // TestS3ConnectorSource_TestConnection tests the S3 ConnectorSource probe over a mocked
@@ -90,7 +115,7 @@ func TestS3ConnectorSource_TestConnection(t *testing.T) {
 				row.Key = textDocsB
 			})}, nil)
 
-		src, err := connectors3.NewSource(
+		src, err := newS3Source(
 			ctx,
 			new(s3Cfg(textAccessKey)),
 			nil,
@@ -126,7 +151,7 @@ func testS3ConnectorSourceTestConnectionClassifiesFailures(
 				Fault: smithy.FaultClient, Message: "",
 			})
 
-		src, _ := connectors3.NewSource(
+		src, _ := newS3Source(
 			ctx,
 			new(s3Cfg(textAccessKey)),
 			nil,
@@ -149,7 +174,7 @@ func testS3ConnectorSourceTestConnectionClassifiesFailures(
 			ListObjectsPage(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 			Return(nil, apperr.Sentinel("dial tcp: connection refused"))
 
-		src, _ := connectors3.NewSource(
+		src, _ := newS3Source(
 			ctx,
 			new(s3Cfg(textAccessKey)),
 			nil,
@@ -196,7 +221,7 @@ func TestS3ConnectorSource_ListPage(t *testing.T) {
 				row.Key = textDocsA
 			})}, "tok2", nil)
 
-		src, err := connectors3.NewSource(
+		src, err := newS3Source(
 			ctx,
 			new(s3Cfg(textAccessKey)),
 			nil,
@@ -234,7 +259,7 @@ func testS3ConnectorSourceListPageClassifiesFailures(ctx context.Context, t *tes
 				},
 			)
 
-		src, _ := connectors3.NewSource(
+		src, _ := newS3Source(
 			ctx,
 			new(s3Cfg(textAccessKey)),
 			nil,
@@ -255,7 +280,7 @@ func testS3ConnectorSourceListPageClassifiesFailures(ctx context.Context, t *tes
 			).
 			Return(nil, "", apperr.Sentinel("dial tcp: connection refused"))
 
-		src, _ := connectors3.NewSource(
+		src, _ := newS3Source(
 			ctx,
 			new(s3Cfg(textAccessKey)),
 			nil,
@@ -287,7 +312,7 @@ func TestS3ConnectorSource_AuthSelection(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	storageClient := mocks.NewMockStorageClient(ctrl)
 
-	_, err := connectors3.NewSource(
+	_, err := newS3Source(
 		ctx,
 		new(s3Cfg(textBogus)),
 		nil,
@@ -302,7 +327,7 @@ func TestS3ConnectorSource_AuthSelection(t *testing.T) {
 	for _, method := range []string{textAccessKey, textIamRole} {
 		var captured aws.CredentialsProvider
 
-		_, opErr := connectors3.NewSource(
+		_, opErr := newS3Source(
 			ctx,
 			new(s3Cfg(method)),
 			mocks.NewMockAssumeRoleAPIClient(ctrl),
@@ -319,7 +344,7 @@ func TestS3ConnectorSource_AuthSelection(t *testing.T) {
 
 	var static aws.CredentialsProvider
 
-	_, err = connectors3.NewSource(
+	_, err = newS3Source(
 		ctx,
 		new(s3Cfg(textAccessKey)),
 		nil,
@@ -370,7 +395,7 @@ func TestS3ConnectorSource_RejectsInvalidAuthConfig(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		cfg := s3Cfg(textIamRole)
 
-		cfg.ExternalID = ""
+		cfg.Grant.AWS.ExternalID = ""
 
 		builder := connector.NewSourceBuilder(
 			stdx.Zero[connector.Config](),
@@ -409,7 +434,7 @@ func testS3ConnectorSourceRejectsInvalidAuthConfigCase(
 		) // no EXPECT: STS is never called
 	}
 
-	_, err := connectors3.NewSource(
+	_, err := newS3Source(
 		ctx,
 		&cfg,
 		stsClient,
@@ -440,7 +465,7 @@ func s3InvalidAuthConfigTable() []s3InvalidAuthConfigRow {
 			name:   "iam_role empty role ARN",
 			method: textIamRole,
 			mutate: func(c *interfaces.SourceConfig) {
-				c.IAMRoleARN = ""
+				c.Grant.AWS.RoleARN = ""
 			},
 			nilSTS: false,
 		},
@@ -449,7 +474,7 @@ func s3InvalidAuthConfigTable() []s3InvalidAuthConfigRow {
 			name:   "iam_role empty external id",
 			method: textIamRole,
 			mutate: func(c *interfaces.SourceConfig) {
-				c.ExternalID = ""
+				c.Grant.AWS.ExternalID = ""
 			},
 			nilSTS: false,
 		},
@@ -457,7 +482,7 @@ func s3InvalidAuthConfigTable() []s3InvalidAuthConfigRow {
 			name:   "iam_role whitespace external id",
 			method: textIamRole,
 			mutate: func(c *interfaces.SourceConfig) {
-				c.ExternalID = textSpaceSpaceSpace
+				c.Grant.AWS.ExternalID = textSpaceSpaceSpace
 			},
 			nilSTS: false,
 		},
@@ -465,7 +490,7 @@ func s3InvalidAuthConfigTable() []s3InvalidAuthConfigRow {
 			name:   "iam_role one-char external id",
 			method: textIamRole,
 			mutate: func(c *interfaces.SourceConfig) {
-				c.ExternalID = textX
+				c.Grant.AWS.ExternalID = textX
 			},
 			nilSTS: false,
 		},
@@ -473,7 +498,7 @@ func s3InvalidAuthConfigTable() []s3InvalidAuthConfigRow {
 			name:   "iam_role external id with a space",
 			method: textIamRole,
 			mutate: func(c *interfaces.SourceConfig) {
-				c.ExternalID = "tenant 42"
+				c.Grant.AWS.ExternalID = "tenant 42"
 			},
 			nilSTS: false,
 		},
@@ -481,7 +506,7 @@ func s3InvalidAuthConfigTable() []s3InvalidAuthConfigRow {
 			name:   "access_key empty key id",
 			method: textAccessKey,
 			mutate: func(c *interfaces.SourceConfig) {
-				c.AccessKeyID = ""
+				c.Grant.AWS.AccessKeyID = ""
 			},
 			nilSTS: false,
 		},
@@ -489,7 +514,7 @@ func s3InvalidAuthConfigTable() []s3InvalidAuthConfigRow {
 			name:   "access_key empty secret",
 			method: textAccessKey,
 			mutate: func(c *interfaces.SourceConfig) {
-				c.SecretAccessKey = ""
+				c.Grant.AWS.SecretAccessKey = types.NewSecret("")
 			},
 			nilSTS: false,
 		},
@@ -580,7 +605,7 @@ func testS3ConnectorSourceClassifiesCredentialAndAPIFailuresRunsCase(
 				ListObjectsPage(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 				DoAndReturn(listViaCredentials(&captured))
 
-			src, err := connectors3.NewSource(
+			src, err := newS3Source(
 				ctx,
 				new(s3Cfg(textIamRole)),
 				stsClient,
@@ -682,7 +707,7 @@ func testS3ConnectorSourceClassifiesStatusFailures(
 				ListObjectsPage(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 				Return(nil, apperr.Wrap(apiErr, apperr.CodeInternal, "s3 list b/docs/"))
 
-			src, err := connectors3.NewSource(
+			src, err := newS3Source(
 				ctx,
 				new(s3Cfg(textAccessKey)),
 				nil,
@@ -693,6 +718,67 @@ func testS3ConnectorSourceClassifiesStatusFailures(
 			_, err = src.TestConnection(ctx)
 			require.Equal(t, testCase.want, apperr.Code(err), textVLowerAlt, err)
 		})
+	}
+}
+
+// TestConnectorSourceBuilder_RefusesMisfitConfig tests that the builder refuses a
+// SourceConfig whose Scope or Grant does not fit its kind.
+//
+// Why this test is important:
+//   - Scope is an open interface and Grant carries per-mode material, so a consumer can
+//     hand the s3 kind a git scope or a grant without AWS material. Building anyway
+//     would list the wrong thing or fail later inside AWS with a misleading error.
+//
+// What it tests:
+//   - an s3 kind with a git scope fails CodeInvalidInput naming both kinds; with no
+//     scope it fails CodeInvalidInput naming the s3 scope type; an unknown kind with an
+//     s3 scope fails as an unknown kind, not a scope mismatch; with a grant that has
+//     no AWS material it fails CodeInvalidInput — all before any storage client is
+//     built.
+func TestConnectorSourceBuilder_RefusesMisfitConfig(t *testing.T) {
+	t.Parallel()
+
+	builder := connector.NewSourceBuilder(
+		stdx.Zero[connector.Config](),
+		fixtures.Build(func(d *connector.Deps) {
+			d.BuildS3Client = stubBuilder(nil, nil)
+		}),
+	)
+
+	for name, testCase := range map[string]struct {
+		mutate func(*interfaces.SourceConfig)
+		want   []string
+	}{
+		"scope of another kind": {
+			mutate: func(c *interfaces.SourceConfig) {
+				c.Scope = fixtures.Build(func(*connectorgit.Scope) {})
+			},
+			want: []string{`"s3"`, `"git"`},
+		},
+		"no scope": {
+			mutate: func(c *interfaces.SourceConfig) { c.Scope = nil },
+			want:   []string{`"s3"`, "s3.Scope"},
+		},
+		"unknown kind with a scope": {
+			mutate: func(c *interfaces.SourceConfig) { c.Kind = "bogus" },
+			want:   []string{"want one of", `"bogus"`},
+		},
+		"no aws material": {
+			mutate: func(c *interfaces.SourceConfig) { c.Grant.AWS = nil },
+			want:   []string{"aws_assume_role"},
+		},
+	} {
+		cfg := s3Cfg(textAccessKey)
+
+		testCase.mutate(&cfg)
+
+		_, err := builder.Build(context.Background(), &cfg)
+
+		require.True(t, apperr.Is(err, apperr.CodeInvalidInput), "%s: %v", name, err)
+
+		for _, part := range testCase.want {
+			require.Contains(t, err.Error(), part, name)
+		}
 	}
 }
 
@@ -803,7 +889,7 @@ func TestS3ConnectorSource_IAMRoleSendsExternalID(t *testing.T) {
 
 	var captured aws.CredentialsProvider
 
-	_, err := connectors3.NewSource(
+	_, err := newS3Source(
 		ctx,
 		new(s3Cfg(textIamRole)),
 		stsClient,

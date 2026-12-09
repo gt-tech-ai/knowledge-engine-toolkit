@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
 )
 
 // ConnectorSource is the connector-family read seam any connector type satisfies — an
@@ -16,10 +18,7 @@ import (
 // does NOT fetch or normalize object BODIES — parsing, embedding and ingesting them is
 // the caller's pipeline.
 type ConnectorSource interface {
-	// TestConnection probes the source with the connector's credentials and returns a
-	// bounded count of reachable items (e.g. objects under an S3 bucket/prefix), or a
-	// coded error when the source is unreachable or the credentials are rejected.
-	TestConnection(ctx context.Context) (int, error)
+	ConnectionTester
 
 	// ListPage streams one page of the source's objects starting AFTER continuationToken
 	// (empty = the start of the listing) and returns the page plus the token to resume
@@ -66,79 +65,23 @@ const ConnectorKindGitHub ConnectorKind = "github"
 const ConnectorKindGit ConnectorKind = "git"
 
 // SourceConfig is the primitive, domain-free, AWS-free description a SourceBuilder turns
-// into a ConnectorSource. The consumer maps its own connector record + decrypted
-// credentials onto this at its composition root, so this package never imports consumer
-// types. Its credential fields are already-decrypted plaintext (the consumer owns
-// encryption-at-rest); never log them. A Secret field formats and marshals as
-// [REDACTED].
+// into a ConnectorSource: the kind, the credential it reads with (Grant), and what it
+// reads (Scope, the kind's own typed config). The consumer maps its own connector record
+// + decrypted credentials onto this at its composition root, so this package never
+// imports consumer types. The grant's inline material is already-decrypted plaintext
+// (the consumer owns encryption-at-rest) held as types.Secret, which formats and
+// marshals as ***.
 type SourceConfig struct {
+	// Scope is the kind's own typed selection config: what to read, never the
+	// credential. Its ScopeKind must equal Kind.
+	Scope Scope
+
 	// Kind selects the connector backend.
 	Kind ConnectorKind
-	// Bucket names the source object-store bucket (S3 kind).
-	Bucket string
-	// Prefix restricts the listing to objects under this key prefix (S3 kind).
-	Prefix string
-	// Region is the connector's bucket region (S3 kind); empty falls back to the client
-	// default. The object-store ENDPOINT is deliberately NOT here — it is app-infra (dev
-	// MinIO), captured by the composition root's client builder, not a per-connector
-	// value.
-	Region string
-	// AuthMethod selects the credential strategy: "iam_role" (STS AssumeRole) or
-	// "access_key" (static).
-	AuthMethod string
-	// IAMRoleARN is the role assumed for auth_method=iam_role.
-	IAMRoleARN string
-	// ExternalID is the STS ExternalId sent on every AssumeRole for auth_method=iam_role
-	// (required there). The role's trust policy requires it, which ties the role to the
-	// tenant that owns it: without it, a tenant who registers another tenant's role ARN
-	// could have the platform assume it for them (the confused-deputy problem). The
-	// consumer's platform generates it per tenant and stores it with the connector; it is
-	// never taken from tenant input, or a tenant could present another tenant's role ARN
-	// together with that tenant's id. Format (STS's rule): 2–1224 characters of
-	// [\w+=,.@:/-]; the S3 builder rejects anything else with CodeInvalidInput.
-	ExternalID string
-	// AccessKeyID is the access key id for auth_method=access_key.
-	AccessKeyID string
-	// SecretAccessKey is the secret for auth_method=access_key (already-decrypted
-	// plaintext; never log it).
-	SecretAccessKey string
-	// InventoryBucket is the bucket holding the S3 Inventory report (s3_inventory kind);
-	// empty means Bucket.
-	InventoryBucket string
-	// InventoryManifestKey is the key of the report's manifest.json (s3_inventory kind),
-	// e.g. "<prefix>/<source-bucket>/<config-id>/<timestamp>/manifest.json". It pins one
-	// report; leave it empty and set InventoryPrefix to read the newest.
-	InventoryManifestKey string
-	// InventoryPrefix is the report's configuration folder (s3_inventory kind),
-	// "<prefix>/<source-bucket>/<config-id>/" with its trailing slash. With no
-	// InventoryManifestKey, the source reads the newest report under it whose
-	// manifest.checksum is written (S3 writes it beside a finished manifest.json).
-	InventoryPrefix string
-	// Owner is the repository's owner, a user or organization login (github kind).
-	Owner string
-	// Repo is the repository's name (github kind).
-	Repo string
-	// Branch is the branch listed (github kind); empty means the repository's default
-	// branch.
-	Branch string
-	// AppPrivateKey is the GitHub App's PEM-encoded RSA private key (github kind;
-	// already-decrypted plaintext, redacted when formatted).
-	AppPrivateKey Secret
-	// Root is the work tree's directory (git kind). The consumer sets it from its own
-	// platform config, never from tenant input.
-	Root string
-	// IncludeGlobs keeps only the paths matching at least one pattern (github and git
-	// kinds); empty keeps every path. A "**" segment matches any number of whole
-	// segments.
-	IncludeGlobs []string
-	// ExcludeGlobs drops the paths matching any pattern, after IncludeGlobs (github and
-	// git kinds).
-	ExcludeGlobs []string
-	// GitHubAppID is the GitHub App's numeric id, the JWT issuer (github kind).
-	GitHubAppID int64
-	// InstallationID is the App installation the access token is minted for (github
-	// kind).
-	InstallationID int64
+
+	// Grant is the credential the source reads with: inline material in Grant.AWS (the
+	// S3 kinds) or Grant.App (github); the git kind needs none.
+	Grant types.Grant
 }
 
 // redactedSecret is how a set Secret formats and marshals.
@@ -173,8 +116,10 @@ func (s Secret) MarshalText() ([]byte, error) {
 // connector service depends on and the composition root injects; the concrete builder
 // lives in go/clients/connector.
 type SourceBuilder interface {
-	// Build constructs the ConnectorSource for cfg.Kind, or returns a coded error on an
-	// unknown kind or a construction failure.
+	// Build constructs the ConnectorSource for cfg.Kind. An unknown or empty kind, a
+	// missing Scope, a Scope of another kind or type, and a Grant without the material
+	// the kind needs (Grant.AWS for the S3 kinds, Grant.App for github) are
+	// CodeInvalidInput; a construction failure keeps its own code.
 	// cfg must not be nil.
 	Build(ctx context.Context, cfg *SourceConfig) (ConnectorSource, error)
 }

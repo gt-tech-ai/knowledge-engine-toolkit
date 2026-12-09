@@ -3,14 +3,17 @@
 // GitHub App installation) and Git (a mounted work tree, through the injected
 // GitClient) now, a future kind added as a kinds-table entry +
 // sibling package (ARCHITECTURE.md#the-one-idea). Unlike the other client families, a
-// source is built per request, from the tenant's SourceConfig, so NewSourceBuilder
-// returns the SourceBuilder that runs the kinds table. It imports only the storage
-// INTERFACE — via the injected ClientBuilder — never go/clients/storage, so there is no
-// lateral same-layer import.
+// source is built per request, from the tenant's SourceConfig (its Kind, its Grant and
+// the kind's own Scope, declared beside each backend), so NewSourceBuilder returns the
+// SourceBuilder that runs the kinds table. AsContentSource presents any built source as
+// an interfaces.ContentSource until each kind implements Changes. It imports only the
+// storage INTERFACE — via the injected ClientBuilder — never go/clients/storage, so
+// there is no lateral same-layer import.
 package connector
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -23,6 +26,7 @@ import (
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector/s3inventory"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/decorate"
 )
 
@@ -96,20 +100,8 @@ func kinds(
 		Backends: map[client.Kind]client.Backend[
 			interfaces.SourceConfig, Deps, interfaces.ConnectorSource,
 		]{
-			KindS3: func(
-				ctx context.Context,
-				cfg interfaces.SourceConfig,
-				deps Deps,
-			) (interfaces.ConnectorSource, error) {
-				return connectors3.NewSource(ctx, &cfg, deps.STS, deps.BuildS3Client)
-			},
-			KindS3Inventory: func(
-				ctx context.Context,
-				cfg interfaces.SourceConfig,
-				deps Deps,
-			) (interfaces.ConnectorSource, error) {
-				return s3inventory.NewSource(ctx, &cfg, deps.STS, deps.BuildS3Client)
-			},
+			KindS3:          client.RefConfig(newS3),
+			KindS3Inventory: client.RefConfig(newS3Inventory),
 			KindGitHub: func(
 				_ context.Context,
 				src interfaces.SourceConfig,
@@ -149,18 +141,31 @@ func NewSourceBuilder(cfg Config, deps Deps) interfaces.SourceBuilder {
 }
 
 // Build constructs the decorated ConnectorSource for src.Kind, named "<name>-<kind>";
-// an unknown or empty kind is CodeInvalidInput.
+// an unknown or empty kind, a missing Scope, or a Scope of another kind is
+// CodeInvalidInput.
 // src must not be nil.
 func (b *builder) Build(
 	ctx context.Context,
 	src *interfaces.SourceConfig,
 ) (interfaces.ConnectorSource, error) {
+	table := kinds(&b.cfg)
+
+	// A known kind's Scope must be that kind's; an unknown kind is left to the table,
+	// which names it and the known kinds.
+	_, known := table.Backends[client.Kind(src.Kind)]
+	if known && src.Scope != nil && src.Scope.ScopeKind() != src.Kind {
+		return nil, apperr.New(apperr.CodeInvalidInput, fmt.Sprintf(
+			"connector: kind %q needs a %q scope, got a %q scope",
+			src.Kind, src.Kind, src.Scope.ScopeKind(),
+		))
+	}
+
 	prefix := b.cfg.Name
 	if prefix == "" {
 		prefix = "connector"
 	}
 
-	return kinds(&b.cfg).Build(
+	return table.Build(
 		ctx,
 		client.Kind(src.Kind),
 		*src,
@@ -170,14 +175,80 @@ func (b *builder) Build(
 	)
 }
 
+// scopeOf returns src's Scope as the kind's own type S; a missing Scope, or one of
+// another type, is CodeInvalidInput naming the kind.
+func scopeOf[S interfaces.Scope](src *interfaces.SourceConfig) (S, error) {
+	scope, ok := src.Scope.(S)
+	if !ok {
+		return scope, apperr.New(apperr.CodeInvalidInput, fmt.Sprintf(
+			"connector: kind %q needs a %T scope, got %T", src.Kind, scope, src.Scope,
+		))
+	}
+
+	return scope, nil
+}
+
+// newS3 builds the KindS3 source over src's Scope and aws_assume_role grant.
+func newS3(
+	ctx context.Context,
+	src *interfaces.SourceConfig,
+	deps Deps,
+) (interfaces.ConnectorSource, error) {
+	scope, err := scopeOf[connectors3.Scope](src)
+	if err != nil {
+		return nil, err
+	}
+
+	return connectors3.NewSource(ctx, &src.Grant, &scope, deps.STS, deps.BuildS3Client)
+}
+
+// newS3Inventory builds the KindS3Inventory source over src's Scope and
+// aws_assume_role grant.
+func newS3Inventory(
+	ctx context.Context,
+	src *interfaces.SourceConfig,
+	deps Deps,
+) (interfaces.ConnectorSource, error) {
+	scope, err := scopeOf[s3inventory.Scope](src)
+	if err != nil {
+		return nil, err
+	}
+
+	return s3inventory.NewSource(ctx, &src.Grant, &scope, deps.STS, deps.BuildS3Client)
+}
+
+// gitHubInputs returns src's github Scope and its app_installation material; a
+// missing Scope or a grant with no App material is CodeInvalidInput.
+func gitHubInputs(src *interfaces.SourceConfig) (github.Scope, *types.AppGrant, error) {
+	scope, err := scopeOf[github.Scope](src)
+	if err != nil {
+		return scope, nil, err
+	}
+
+	if src.Grant.App == nil {
+		return scope, nil, apperr.New(
+			apperr.CodeInvalidInput,
+			"connector: github kind needs app_installation grant material",
+		)
+	}
+
+	return scope, src.Grant.App, nil
+}
+
 // newGitHub builds the KindGitHub source for src at baseURL: the App installation's
-// token source over src's App fields, then the tree lister over its repository,
-// branch and globs.
+// token source over src's app_installation grant, then the tree lister over its
+// Scope's repository, branch and globs. A missing Scope or a grant with no App
+// material is CodeInvalidInput.
 func newGitHub(
 	baseURL string,
 	src *interfaces.SourceConfig,
 	deps *GitHubDeps,
 ) (interfaces.ConnectorSource, error) {
+	scope, app, err := gitHubInputs(src)
+	if err != nil {
+		return nil, err
+	}
+
 	var (
 		doer interfaces.HTTPDoer = &http.Client{
 			Transport: nil, CheckRedirect: nil, Jar: nil, Timeout: 0,
@@ -195,9 +266,9 @@ func newGitHub(
 
 	auth, err := github.NewAppAuth(github.AppAuthConfig{
 		BaseURL:        baseURL,
-		PrivateKeyPEM:  src.AppPrivateKey,
-		AppID:          src.GitHubAppID,
-		InstallationID: src.InstallationID,
+		PrivateKeyPEM:  interfaces.Secret(app.PrivateKey.Reveal()),
+		AppID:          app.AppID,
+		InstallationID: app.InstallationID,
 	}, doer, now)
 	if err != nil {
 		return nil, err
@@ -205,20 +276,26 @@ func newGitHub(
 
 	return github.NewSource(&github.Config{
 		BaseURL:      baseURL,
-		Owner:        src.Owner,
-		Repo:         src.Repo,
-		Branch:       src.Branch,
-		IncludeGlobs: src.IncludeGlobs,
-		ExcludeGlobs: src.ExcludeGlobs,
+		Owner:        scope.Owner,
+		Repo:         scope.Repo,
+		Branch:       scope.Branch,
+		IncludeGlobs: scope.IncludeGlobs,
+		ExcludeGlobs: scope.ExcludeGlobs,
 	}, auth, doer)
 }
 
-// newGit builds the KindGit source for src's root and globs over deps' GitClient; no
-// GitClient is CodeInvalidInput (an empty root is refused by the source).
+// newGit builds the KindGit source for src's Scope (root and globs) over deps'
+// GitClient; a missing Scope or no GitClient is CodeInvalidInput (an empty root is
+// refused by the source).
 func newGit(
 	src *interfaces.SourceConfig,
 	deps *GitDeps,
 ) (interfaces.ConnectorSource, error) {
+	scope, err := scopeOf[connectorgit.Scope](src)
+	if err != nil {
+		return nil, err
+	}
+
 	if deps == nil || deps.Client == nil {
 		return nil, apperr.New(
 			apperr.CodeInvalidInput,
@@ -227,8 +304,8 @@ func newGit(
 	}
 
 	return connectorgit.NewSource(&connectorgit.Config{
-		Root:         src.Root,
-		IncludeGlobs: src.IncludeGlobs,
-		ExcludeGlobs: src.ExcludeGlobs,
+		Root:         scope.Root,
+		IncludeGlobs: scope.IncludeGlobs,
+		ExcludeGlobs: scope.ExcludeGlobs,
 	}, deps.Client)
 }

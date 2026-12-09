@@ -20,12 +20,10 @@ const inventoryPrefix = "inv/b/cfg/"
 
 // prefixCfg is inventoryCfg naming the report's folder instead of one manifest.
 func prefixCfg() interfaces.SourceConfig {
-	cfg := inventoryCfg()
-
-	cfg.InventoryManifestKey = ""
-	cfg.InventoryPrefix = inventoryPrefix
-
-	return cfg
+	return inventoryCfgWith(func(scope *s3inventory.Scope) {
+		scope.InventoryManifestKey = ""
+		scope.InventoryPrefix = inventoryPrefix
+	})
 }
 
 // reportKeys lists the report folder as S3 Inventory leaves it, over two listing pages:
@@ -81,10 +79,9 @@ func TestS3Inventory_ReadsTheNewestCompleteReportUnderAPrefix(t *testing.T) {
 		fixture.serve(storageClient, map[string]int{})
 		list(storageClient)
 
-		src, err := s3inventory.NewSource(
+		src, err := newInventorySource(
 			ctx,
 			new(prefixCfg()),
-			nil,
 			stubBuilder(storageClient, nil),
 		)
 		require.NoError(t, err)
@@ -111,11 +108,11 @@ func TestS3Inventory_ReadsTheNewestCompleteReportUnderAPrefix(t *testing.T) {
 				}),
 			}, "", nil)
 	}).ListPage(ctx, "", listPageInputUnderAPrefix)
-	neither := prefixCfg()
+	neither := inventoryCfgWith(func(scope *s3inventory.Scope) {
+		scope.InventoryManifestKey = ""
+	})
 
-	neither.InventoryPrefix = ""
-
-	_, buildErr := s3inventory.NewSource(ctx, &neither, nil, stubBuilder(nil, nil))
+	_, buildErr := newInventorySource(ctx, &neither, stubBuilder(nil, nil))
 
 	require.Equal(t, "2026-11-05T00-00Z/1:1", afterThree)
 	require.Equal(t, fixture.listed, all)

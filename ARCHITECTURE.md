@@ -925,8 +925,9 @@ bound with `With` / `bind` too; v1 keeps the legacy keys.
 Most tiers ship an in-process, stub, or no-op backend, so wiring needs no cloud dependency:
 
 - **Go:** analytics `stub`; lock `local`; outbox sink and outbox store `stub`; messaging, replay buffer, storage `memory`; secrets
-  `env`/`file`; cache, llm, prometheus, transport `stub`; tracer `noop`; metrics no-op when disabled;
-  logger `stdlib`. `database` and `rpc` default to `postgres` and `grpc`: their consumers hold the
+  `env`/`file`; cache, llm, prometheus, transport `stub`; the integration families (token source,
+  content source, directory, sink, seeder, permission graph, install store) `stub`; tracer `noop`;
+  metrics no-op when disabled; logger `stdlib`. `database` and `rpc` default to `postgres` and `grpc`: their consumers hold the
   `*sql.DB` or connection itself.
 - **Python:** cache `local`/`null`; email, safety `noop`; model_gateway `passthrough`; audit, dataset, embedding, facts, llm, retrieval,
   kb_ingestion, semantic_cache, token_ledger, vector `stub`; jobs, lock, messaging, storage `memory`; tracer, metrics `null`;
@@ -1306,8 +1307,34 @@ Python only; the defaults (`qdrant` store, `noop` sink, `stub` metrics querier) 
 ## Connector sources
 
 `interfaces.ConnectorSource` is the read seam a sync crawls a tenant's source with:
-`TestConnection` and the resumable, page-at-a-time `ListPage(token, limit)`. The Go
-`clients/connector` builder picks the backend by `SourceConfig.Kind`:
+`TestConnection` (the `ConnectionTester` role) and the resumable, page-at-a-time
+`ListPage(token, limit)`. The Go `clients/connector` builder turns a
+`SourceConfig{Kind, Grant, Scope}` into one:
+
+- **`Kind`** picks the backend; an empty or unknown kind is `INVALID_INPUT`.
+- **`Scope`** is the kind's own typed selection config, declared in its package:
+  `connector/s3.Scope`, `s3inventory.Scope`, `github.Scope`, `git.Scope`. `interfaces.Scope` is
+  an open interface (`ScopeKind()`), so a provider package declares its own. The config holds
+  it by value (`s3.Scope{…}`, not a pointer). A scope of another kind is `INVALID_INPUT` naming
+  both kinds; no scope, or one of another type, is `INVALID_INPUT` naming the type the kind
+  needs.
+- **`Grant`** (`types.Grant`) is the credential: the S3 kinds read its `aws_assume_role`
+  material in `Grant.AWS` (`AuthMethod` `iam_role` or `access_key`, `RoleARN`, `ExternalID`,
+  `AccessKeyID`, `SecretAccessKey`), and `github` its `app_installation` material in
+  `Grant.App` (`AppID`, `InstallationID`, `PrivateKey`). Missing material is `INVALID_INPUT`.
+  The kinds pick material by kind and do not read `Grant.Mode` (a `TokenSource` dispatches on
+  it).
+  The secrets are `types.Secret`, masked as `***` under every fmt verb and in JSON; `git` takes
+  no grant.
+
+`AsContentSource(src)` presents any of them as an `interfaces.ContentSource` (see
+[Integration contracts](#integration-contracts)) until each kind implements `Changes` itself:
+each listed object is an upsert (key as ref and name, ETag as version, `LastModified` parsed as
+RFC 3339, an unparsable one `INTERNAL`) with no ACL, the listing token is the cursor, and the
+page has more when the token is not empty. `Fetch` and `Permissions` are `INVALID_INPUT`: these
+kinds read no bodies and expose no ACL (their content is the workspace's).
+
+The kinds:
 
 - **`s3`** (the default an S3 connector keeps) lists the bucket under `Prefix`
   (`ListObjectsV2`; the token is S3's continuation token).
@@ -1327,8 +1354,8 @@ Python only; the defaults (`qdrant` store, `noop` sink, `stub` metrics querier) 
   sizes the oversized-object cap never fires).
 
 - **`github`** lists one branch of a GitHub repository (`Owner`, `Repo`, `Branch`; empty is the
-  default branch) as a GitHub App installation (`GitHubAppID`, `InstallationID`,
-  `AppPrivateKey`, an `interfaces.Secret` that formats and marshals as `[REDACTED]`). The App
+  default branch) as a GitHub App installation (the grant's `Grant.App`; the backend takes the
+  key as an `interfaces.Secret`, which formats and marshals as `[REDACTED]`). The App
   JWT (RS256) buys an installation token, cached until five minutes before it expires. The
   first page pins the branch head's commit and every token carries it
   (`v1/<commit>/<offset>/<commit date>`), so a crawl lists one tree even if the branch moves.
@@ -1354,9 +1381,50 @@ Python only; the defaults (`qdrant` store, `noop` sink, `stub` metrics querier) 
   no path leaves the work tree; symlinks and files gone since the listing are skipped. A root
   that is not a work tree, an empty `Root` and a missing GitClient are `INVALID_INPUT`.
 
-The S3 kinds authenticate through `connector/s3.NewStorage` (access key, or STS AssumeRole with
-the tenant's ExternalID) and classify object-store failures with `ClassifyListError`
-(configuration → `INVALID_INPUT`, transport and throttling → `UNAVAILABLE`).
+The S3 kinds authenticate through `connector/s3.NewStorage(ctx, grant, region, sts, build)`
+(access key, or STS AssumeRole with the tenant's ExternalID) and classify object-store failures
+with `ClassifyListError` (configuration → `INVALID_INPUT`, transport and throttling →
+`UNAVAILABLE`).
+
+## Integration contracts
+
+Every third-party integration is a provider that turns a grant into capabilities. The
+contracts live in `core/interfaces`, their data in `core/types`, and none names a provider:
+
+| Contract | Answers | Methods |
+| --- | --- | --- |
+| `TokenSource` | On whose authority do we call? | `Token(ctx, grant)` → `types.Token` (value as `types.Secret`, expiry) |
+| `ContentSource` | What changed, and who may see it? | `Changes(ctx, cursor, limit)`, `Fetch(ctx, ref)`, `Permissions(ctx, ref)`, `TestConnection` |
+| `Directory` | Who are the provider's people and groups? | `Principals(ctx, cursor, limit)` → `types.DirectoryPage` |
+| `Sink` | Push an action out | `Deliver(ctx, action)` → `types.Delivery` |
+| `Seeder` | Fill a sandbox namespace | `Seed(ctx, namespace, set)`, `Reset(ctx, namespace)` |
+| `PermissionGraph` | Who may see an item? | `Apply(ctx, add, remove)`, `Expand(ctx, principal)`, `Check(ctx, ref, principals)` |
+| `InstallStore` | Which grants does an org hold? | `Get`, `List`, `SetStatus`; reads never carry secrets |
+
+- **Grant** (`types.Grant`): org, provider, account, `Mode` (`oauth_code`, `client_credentials`,
+  `jwt_bearer`, `api_key`, `app_installation`, `aws_assume_role`), status (`active`, `revoked`,
+  `error`), scopes, and `InstallID`. Only `aws_assume_role` and `app_installation` carry inline
+  material (`AWS`, `App`), set by the consumer from its own decrypted record; every other mode's
+  material is resolved by a `TokenSource` through `InstallID`. Both payloads format with their
+  secret masked, even behind a pointer under `%s`.
+- **Change page** (`types.ChangePage`): ordered `Changes`, each an `upsert` (item with its
+  `Version` and, when the provider gives it, its ACL), a `delete`, or an `acl`-only change (the
+  item is re-stamped, not re-embedded), plus an opaque `NextCursor` and `HasMore`. `HasMore` true:
+  call again now. `HasMore` false with a cursor: caught up; persist it (a delta token). `HasMore`
+  false with no cursor: the next sync starts over. An expired cursor is `FAILED_PRECONDITION`.
+- **Permissions fail closed.** An `ACL` lists provider `Principal`s (`user`, `group`, `tenant`,
+  `link`, `guest`). A nil `*ACL` on an upsert means "not known yet": the item is visible to no
+  one until `Permissions` resolves it; an empty ACL grants nobody. `PermissionGraph.Check` is
+  false for anything it does not know.
+
+`clients/integration` builds each family from `Config{Kind}` (`NewTokenSource`,
+`NewContentSource`, `NewDirectory`, `NewSink`, `NewSeeder`, `NewPermissionGraph`,
+`NewInstallStore`); the default and only kind today is `stub` (`clients/integration/stub`),
+which does no I/O and fails closed (no token, no install, no item, `Check` false). An unknown
+kind is `INVALID_INPUT` naming the family and its kinds. The factories return undecorated
+backends: client-tier decoration per family arrives with the provider manifests and their
+generator. A per-connector content source with its own grant and scope is built through the
+connector `SourceBuilder`.
 
 ## Entity annotation
 
@@ -1726,6 +1794,13 @@ None of the packages above has a Python mirror yet, and `techai-webutils` is unc
 stepcache,report,gen,scaffold,impact,pins,dataset,schemagen}`, `services/{probe,toolrun}`,
 `execution/{ops,runs}` and `transport/{cobra,mcp,cron}`. Go has no op-service tier: an operation
 runs through `execution/ops`. Python keeps `core/interfaces/op_service.py`.
+
+The connector family and the integration contracts are Go-only too: `core/interfaces`
+(`ConnectorSource`, `ContentSource`, `TokenSource`, `Directory`, `Sink`, `Seeder`,
+`PermissionGraph`, `InstallStore`), their `core/types` (grant, principal, ACL, item, change page),
+`clients/connector` and `clients/integration`. Python consumers reach an integration through
+short-lived tokens a Go service issues, so no Python mirror exists until a Python consumer needs
+one.
 
 ### Go parity gap
 
