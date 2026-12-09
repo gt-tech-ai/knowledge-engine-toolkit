@@ -42,6 +42,9 @@ All notable changes to this project are recorded here. The format follows
 - The Python development lock (`python/techai_webutils/uv.lock`) moves `filelock` (transitive,
   through `huggingface-hub` and `ray`) from 4.2.4 to 4.4.1 for 30 advisories (5 medium, 25
   low; GHSA-22wc-j8c9-7gxg among them). The package's own dependency floors are unchanged.
+- The Go module requires `golang.org/x/net` 0.64.0 for CVE-2026-97044 (IDNA processing) and
+  CVE-2026-97047 (ReverseProxy trailers), which moves `golang.org/x/sync` 0.25.0, `x/sys`
+  0.50.0, `x/text` 0.44.0 and `x/tools` 0.52.0 with it; consumers' builds move to them too.
 
 ## [0.0.91] - 2026-12-05
 
