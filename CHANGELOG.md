@@ -37,6 +37,12 @@ All notable changes to this project are recorded here. The format follows
   implement `Changes`.
 - Generated mocks for every new interface and for `ConnectionTester`.
 
+### Security
+
+- The Python development lock (`python/techai_webutils/uv.lock`) moves `filelock` (transitive,
+  through `huggingface-hub` and `ray`) from 4.2.4 to 4.4.1 for 30 advisories (5 medium, 25
+  low; GHSA-22wc-j8c9-7gxg among them). The package's own dependency floors are unchanged.
+
 ## [0.0.91] - 2026-12-05
 
 ### Added
