@@ -111,6 +111,7 @@ if TYPE_CHECKING:
     from decimal import Decimal
 
     from techai_webutils.clients.model_gateway.routed.config import RoutedConfig
+    from techai_webutils.clients.model_gateway.routed.settings import EscalationSettings
     from techai_webutils.core.interfaces.llm import (
         LLMConfig,
         LLMMessage,
@@ -150,6 +151,8 @@ class _Routed:
     """What the call needs."""
     started: float
     """The clock reading when planning began (``monotonic``, seconds)."""
+    escalation: EscalationSettings
+    """The escalation settings the call runs under (the policy's overrides applied)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,6 +424,7 @@ class RoutedGateway(ModelGateway):
         """
         started = monotonic()
         policy = self._policies.policy(ctx.tenant_id, ctx.workspace_id)
+        escalation = self._adaptive.settings_for(policy)
         filtered = filter_candidates(self._catalog.refs, policy, ctx, req)
         rejections = dict(filtered.rejections)
         route_input = PlanInput(
@@ -439,6 +443,7 @@ class RoutedGateway(ModelGateway):
                     key.rsplit("@", 1)[0], req.prompt_tokens, req.max_tokens
                 ),
                 self._catalog.refs,
+                escalation,
             )
             decision = plan_decision(plan, rejections, policy.mode)
         if decision is None:
@@ -454,7 +459,7 @@ class RoutedGateway(ModelGateway):
         )
         if self._shadow is not None and filtered.direct_model is None:
             self._shadow.submit(ctx, route_input, rejections, decision)
-        return _Routed(plan.ordered, decision, plan, req, started)
+        return _Routed(plan.ordered, decision, plan, req, started, escalation)
 
     def _publish(self, decision: RouteDecision, ctx: RouteContext) -> None:
         """Hand ``decision`` to the sink; count, never raise, a failure.
@@ -593,12 +598,15 @@ class RoutedGateway(ModelGateway):
             failed = _Served(routed.decision, (), None, outcome=OUTCOME_FAILED)
             self._finalize(ctx, routed, failed)
             raise
-        decision, check = routed.decision, self._adaptive.check
+        decision = routed.decision
+        check = self._adaptive.check_for(routed.escalation)
         if check is not None:
             draft = response.content
             verdict = await check.verdict(routed.plan, routed.requirements, draft)
             decision = replace(decision, check_verdict=str(verdict))
-            chain = self._adaptive.rerun(routed.ordered, decision, served, verdict)
+            chain = self._adaptive.rerun(
+                routed.ordered, decision, served, verdict, routed.escalation
+            )
             if chain:
                 try:
                     response, more, served = await self._executor.complete(
@@ -654,14 +662,17 @@ class RoutedGateway(ModelGateway):
             self._finalize(ctx, routed, failed)
             raise
         ttft_ms = _ms(routed.started)
-        decision, check = routed.decision, self._adaptive.check
-        if check is not None and self._adaptive.checks_streams:
+        decision = routed.decision
+        check = self._adaptive.check_for(routed.escalation)
+        if check is not None and self._adaptive.checks_streams_for(routed.escalation):
             held = [item async for item in items]
             draft = "".join(item for item in held if isinstance(item, str))
             verdict = await check.verdict(routed.plan, routed.requirements, draft)
             decision = replace(decision, check_verdict=str(verdict))
             items = replay(held)
-            chain = self._adaptive.rerun(routed.ordered, decision, served, verdict)
+            chain = self._adaptive.rerun(
+                routed.ordered, decision, served, verdict, routed.escalation
+            )
             if chain:
                 items, more, served = await self._executor.stream(
                     chain, self._provider, open_stream

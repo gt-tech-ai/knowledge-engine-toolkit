@@ -69,6 +69,8 @@ class _Setup:
     """The plan the Overlord transport answers (Sonnet first by default)."""
     factory: Callable[[LlmConfig], LLMProvider] | None = None
     """Builds each provider (the stub by default)."""
+    policies: dict[str, object] | None = None
+    """Tenant → routing policy, for the ``config`` policy store (none by default)."""
 
 
 @final
@@ -119,6 +121,7 @@ class _Adaptive:
                 planner=_OVERLORD,
                 plan_cache={"kind": "redis"},
                 escalation=setup.escalation or {},
+                policy_store={"kind": "config", "policies": setup.policies or {}},
             ),
             RoutedGatewayConfigDependencies(
                 provider_factory=factory or (lambda llm: StubLlmProvider(llm.model)),
@@ -468,3 +471,53 @@ async def test_check_never_logs_draft(
     assert response.content == _DRAFT_TEXT
     assert _DRAFT_TEXT not in caplog.text
     assert _DRAFT_TEXT not in out.out + out.err
+
+
+@pytest.mark.asyncio
+async def test_org_policy_overrides_escalation_and_stream_policy(
+    catalog_raw: dict[str, object], routes_raw: dict[str, object]
+) -> None:
+    """Test that an org's routing policy overrides the deployment's escalation settings.
+
+    **Why this test is important:**
+      - An admin sets escalation and the stream policy per org in the console; if the
+        gateway kept reading only its own config, the saved setting would do nothing.
+
+    **What it tests:**
+      - with the deployment's check on and streams passed through, an org policy with
+        ``stream_policy: buffered`` gets its stream checked once
+      - an org policy with ``escalate: false`` turns the check off for that org's calls
+      - an org with no override keeps the deployment's settings (its call is checked)
+
+    Args:
+        catalog_raw: A catalog: Sonnet (two regions), Haiku.
+        routes_raw: Routes named for the steps: generate → Sonnet (then Haiku).
+
+    """
+    buffered = _Adaptive(
+        catalog_raw,
+        routes_raw,
+        _Setup(
+            ctx=_PLAIN,
+            escalation=_CHECKED,
+            policies={"org-1": {"stream_policy": "buffered"}},
+        ),
+    )
+    off = _Adaptive(
+        catalog_raw,
+        routes_raw,
+        _Setup(ctx=_PLAIN, escalation=_CHECKED, policies={"org-1": {"escalate": False}}),
+    )
+    other = _Adaptive(
+        catalog_raw,
+        routes_raw,
+        _Setup(ctx=_PLAIN, escalation=_CHECKED, policies={"org-2": {"escalate": False}}),
+    )
+
+    _ = "".join([t async for t in await buffered.gateway.stream(_MESSAGES)])
+    _ = await off.gateway.complete(_MESSAGES)
+    _ = await other.gateway.complete(_MESSAGES)
+
+    buffered.check.assert_awaited_once()
+    off.check.assert_not_awaited()
+    other.check.assert_awaited_once()

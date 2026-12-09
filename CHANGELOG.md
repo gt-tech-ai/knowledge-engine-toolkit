@@ -4,6 +4,18 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.97] - 2026-12-09
+
+### Added
+
+- Python (`techai-webutils` 0.22.0): a `RoutingPolicy` may override the routed gateway's
+  escalation per tenant: `escalate`, `confidence_threshold`, `max_escalations`, `check`
+  (`none` turns the draft check off; `overlord` checks only where the gateway configures a
+  check) and `stream_policy`. An absent field keeps the gateway's `routed.escalation`.
+  `routing_policy_from_mapping` refuses an out-of-range or unknown value (`INVALID_INPUT`).
+  `AdaptiveExecution` gains `settings_for`, `check_for` and `checks_streams_for`; its
+  `check` attribute and `checks_streams` property are gone (the gateway asks per call).
+
 ## [0.0.96] - 2026-12-09
 
 ### Changed

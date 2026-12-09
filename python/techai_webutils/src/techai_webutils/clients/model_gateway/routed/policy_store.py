@@ -73,7 +73,9 @@ def routing_policy_from_mapping(raw: Mapping[str, object]) -> RoutingPolicy:
             max_cost_per_request must be a decimal.
 
     A ``version`` (the policy's compare-and-swap counter, folded into sticky-plan keys)
-    is coerced to an ``int``.
+    is coerced to an ``int``. The escalation overrides (``escalate``,
+    ``confidence_threshold``, ``max_escalations``, ``check``, ``stream_policy``) are
+    checked against the values the gateway accepts; absent, each keeps the gateway's.
 
     """
     unknown = set(raw) - _POLICY_FIELDS
@@ -91,6 +93,7 @@ def routing_policy_from_mapping(raw: Mapping[str, object]) -> RoutingPolicy:
         })
     if "version" in values:
         values["version"] = _version(values["version"])
+    _check_escalation(values)
     if values.get("max_cost_per_request") is not None:
         try:
             values["max_cost_per_request"] = Decimal(str(values["max_cost_per_request"]))
@@ -98,6 +101,69 @@ def routing_policy_from_mapping(raw: Mapping[str, object]) -> RoutingPolicy:
             msg = "routing policy max_cost_per_request must be a decimal"
             raise invalid(msg) from None
     return cast("Callable[..., RoutingPolicy]", RoutingPolicy)(**values)
+
+
+_CHECKS = frozenset({"none", "overlord"})
+"""The ``check`` values a policy may set."""
+_STREAM_POLICIES = frozenset({"passthrough", "buffered"})
+"""The ``stream_policy`` values a policy may set."""
+
+
+def _is_fraction(value: object) -> bool:
+    """Return whether ``value`` is a number in [0, 1] (a boolean is not).
+
+    Args:
+        value: The field's value.
+
+    Returns:
+        Whether ``value`` is a number in [0, 1].
+
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return 0.0 <= float(value) <= 1.0
+
+
+def _is_count(value: object) -> bool:
+    """Return whether ``value`` is a non-negative integer (a boolean is not).
+
+    Args:
+        value: The field's value.
+
+    Returns:
+        Whether ``value`` is a non-negative integer.
+
+    """
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+_ESCALATION_RULES: tuple[tuple[str, Callable[[object], bool], str], ...] = (
+    ("escalate", lambda value: isinstance(value, bool), "a boolean"),
+    ("confidence_threshold", _is_fraction, "a number in [0, 1]"),
+    ("max_escalations", _is_count, "a non-negative integer"),
+    ("check", lambda value: value in _CHECKS, "none or overlord"),
+    ("stream_policy", lambda value: value in _STREAM_POLICIES, "passthrough or buffered"),
+)
+"""Each escalation override: its field, its check and what it must be."""
+
+
+def _check_escalation(values: Mapping[str, object]) -> None:
+    """Refuse a policy's escalation override that the gateway could not apply.
+
+    Args:
+        values: The policy's fields.
+
+    Raises:
+        invalid: ``escalate`` is not a boolean, ``confidence_threshold`` is not a
+            number in [0, 1], ``max_escalations`` is not a non-negative integer, or
+            ``check`` / ``stream_policy`` is not one of its values.
+
+    """
+    for name, valid, what in _ESCALATION_RULES:
+        value = values.get(name)
+        if value is not None and not valid(value):
+            msg = f"routing policy {name} must be {what}"
+            raise invalid(msg)
 
 
 @dataclass(frozen=True, slots=True)
