@@ -731,7 +731,8 @@ func testS3ConnectorSourceClassifiesStatusFailures(
 //
 // What it tests:
 //   - an s3 kind with a git scope fails CodeInvalidInput naming both kinds; with no
-//     scope it fails CodeInvalidInput naming the s3 scope type; with a grant that has
+//     scope it fails CodeInvalidInput naming the s3 scope type; an unknown kind with an
+//     s3 scope fails as an unknown kind, not a scope mismatch; with a grant that has
 //     no AWS material it fails CodeInvalidInput — all before any storage client is
 //     built.
 func TestConnectorSourceBuilder_RefusesMisfitConfig(t *testing.T) {
@@ -757,6 +758,10 @@ func TestConnectorSourceBuilder_RefusesMisfitConfig(t *testing.T) {
 		"no scope": {
 			mutate: func(c *interfaces.SourceConfig) { c.Scope = nil },
 			want:   []string{`"s3"`, "s3.Scope"},
+		},
+		"unknown kind with a scope": {
+			mutate: func(c *interfaces.SourceConfig) { c.Kind = "bogus" },
+			want:   []string{"want one of", `"bogus"`},
 		},
 		"no aws material": {
 			mutate: func(c *interfaces.SourceConfig) { c.Grant.AWS = nil },

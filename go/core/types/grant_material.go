@@ -1,6 +1,12 @@
 package types
 
-import "fmt"
+import (
+	"fmt"
+	"io"
+)
+
+// nilText is what the Format methods write for a nil receiver, as fmt does.
+const nilText = "<nil>"
 
 // AWSAuthMethod selects how an aws_assume_role grant signs requests.
 type AWSAuthMethod string
@@ -43,6 +49,12 @@ type AWSGrant struct {
 // fmt prints a struct reached through a pointer field under %s by its bad-verb path,
 // which skips the Secret's own Format and would print the plaintext.
 func (g *AWSGrant) Format(state fmt.State, _ rune) {
+	if g == nil {
+		_, _ = io.WriteString(state, nilText)
+
+		return
+	}
+
 	_, _ = fmt.Fprintf(
 		state,
 		"{auth_method:%s role_arn:%s external_id:%s access_key_id:%s secret_access_key:%v}",
@@ -70,6 +82,12 @@ type AppGrant struct {
 // Format writes the grant with its private key masked, whatever the verb (see
 // AWSGrant.Format for why).
 func (g *AppGrant) Format(state fmt.State, _ rune) {
+	if g == nil {
+		_, _ = io.WriteString(state, nilText)
+
+		return
+	}
+
 	_, _ = fmt.Fprintf(state, "{app_id:%d installation_id:%d private_key:%v}",
 		g.AppID, g.InstallationID, g.PrivateKey)
 }

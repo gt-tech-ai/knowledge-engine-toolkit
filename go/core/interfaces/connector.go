@@ -116,8 +116,10 @@ func (s Secret) MarshalText() ([]byte, error) {
 // connector service depends on and the composition root injects; the concrete builder
 // lives in go/clients/connector.
 type SourceBuilder interface {
-	// Build constructs the ConnectorSource for cfg.Kind, or returns a coded error on an
-	// unknown kind or a construction failure.
+	// Build constructs the ConnectorSource for cfg.Kind. An unknown or empty kind, a
+	// missing Scope, a Scope of another kind or type, and a Grant without the material
+	// the kind needs (Grant.AWS for the S3 kinds, Grant.App for github) are
+	// CodeInvalidInput; a construction failure keeps its own code.
 	// cfg must not be nil.
 	Build(ctx context.Context, cfg *SourceConfig) (ConnectorSource, error)
 }

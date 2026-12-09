@@ -1259,12 +1259,16 @@ Python only; the defaults (`qdrant` store, `noop` sink, `stub` metrics querier) 
 - **`Kind`** picks the backend; an empty or unknown kind is `INVALID_INPUT`.
 - **`Scope`** is the kind's own typed selection config, declared in its package:
   `connector/s3.Scope`, `s3inventory.Scope`, `github.Scope`, `git.Scope`. `interfaces.Scope` is
-  an open interface (`ScopeKind()`), so a provider package declares its own. A scope of
-  another kind, or none, is `INVALID_INPUT` naming both.
+  an open interface (`ScopeKind()`), so a provider package declares its own. The config holds
+  it by value (`s3.Scope{…}`, not a pointer). A scope of another kind is `INVALID_INPUT` naming
+  both kinds; no scope, or one of another type, is `INVALID_INPUT` naming the type the kind
+  needs.
 - **`Grant`** (`types.Grant`) is the credential: the S3 kinds read its `aws_assume_role`
   material in `Grant.AWS` (`AuthMethod` `iam_role` or `access_key`, `RoleARN`, `ExternalID`,
   `AccessKeyID`, `SecretAccessKey`), and `github` its `app_installation` material in
   `Grant.App` (`AppID`, `InstallationID`, `PrivateKey`). Missing material is `INVALID_INPUT`.
+  The kinds pick material by kind and do not read `Grant.Mode` (a `TokenSource` dispatches on
+  it).
   The secrets are `types.Secret`, masked as `***` under every fmt verb and in JSON; `git` takes
   no grant.
 

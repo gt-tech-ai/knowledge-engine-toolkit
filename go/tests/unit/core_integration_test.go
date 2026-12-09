@@ -9,13 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	connectorgit "github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector/git"
-	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector/github"
-	connectors3 "github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector/s3"
-	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector/s3inventory"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
-	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/stdx"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/mocks"
 )
 
@@ -49,34 +44,6 @@ func TestIntegrationSeams_MocksSatisfyContracts(t *testing.T) {
 
 	for _, seam := range seams {
 		require.NotNil(t, seam)
-	}
-}
-
-// TestScopeKinds tests that each connector kind's Scope names that kind.
-//
-// Why this test is important:
-//   - The connector builder refuses a SourceConfig whose Scope belongs to another kind;
-//     a Scope naming the wrong kind would make its own kind unbuildable, or let one
-//     kind's backend read another kind's selection.
-//
-// What it tests:
-//   - s3, s3_inventory, github and git Scope values report their kind constants.
-func TestScopeKinds(t *testing.T) {
-	t.Parallel()
-
-	want := map[interfaces.ConnectorKind]interfaces.Scope{
-		interfaces.ConnectorKindS3: connectors3.Scope{
-			Bucket: "",
-			Prefix: "",
-			Region: "",
-		},
-		interfaces.ConnectorKindS3Inventory: stdx.Zero[s3inventory.Scope](),
-		interfaces.ConnectorKindGitHub:      stdx.Zero[github.Scope](),
-		interfaces.ConnectorKindGit:         stdx.Zero[connectorgit.Scope](),
-	}
-
-	for kind, scope := range want {
-		require.Equal(t, kind, scope.ScopeKind())
 	}
 }
 
@@ -268,4 +235,36 @@ func TestGrant_RedactsSecrets(t *testing.T) {
 	}
 
 	require.Contains(t, outputs[0], "AKIAEXAMPLE", "the JSON keeps the key id")
+}
+
+// tokenHolder holds a Token behind a pointer field, the way a token cache entry does.
+type tokenHolder struct {
+	// Token is the cached token.
+	Token *types.Token
+}
+
+// TestToken_RedactsValue tests that formatting or marshaling a Token, alone or behind a
+// pointer field, never emits its value.
+//
+// Why this test is important:
+//   - A token is a live bearer credential and the type most likely to sit behind a
+//     pointer in a cache entry; fmt's bad-verb path under %s skips a nested Secret's own
+//     Format, so a token printed in a log line would leak without Token's.
+//
+// What it tests:
+//   - %v, %+v, %s and %#v of a holder with a *Token field (value and pointer) and its
+//     JSON encoding contain no token value and still show the non-secret Extra field.
+func TestToken_RedactsValue(t *testing.T) {
+	t.Parallel()
+
+	holder := tokenHolder{Token: &types.Token{
+		Expiry: integrationModified(),
+		Extra:  map[string]string{"bot_user": "U123"},
+		Value:  types.NewSecret("bearer-token-value"),
+	}}
+
+	for _, out := range renderings(t, holder, &holder) {
+		require.NotContains(t, out, "bearer-token-value")
+		require.Contains(t, out, "U123")
+	}
 }

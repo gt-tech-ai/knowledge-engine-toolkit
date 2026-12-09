@@ -52,7 +52,9 @@ type ContentSource interface {
 // the credential, which is the SourceConfig's Grant. Each kind declares its Scope type
 // in its own package. The interface is open, not sealed, so provider packages
 // (including generated ones) declare theirs outside core; the builder refuses a Scope
-// whose ScopeKind is not the config's Kind.
+// whose ScopeKind is not the config's Kind. A SourceConfig holds its Scope by value
+// (s3.Scope{…}, not &s3.Scope{…}); a backend refuses a pointer as a Scope of the wrong
+// type.
 type Scope interface {
 	// ScopeKind names the connector kind the scope configures.
 	ScopeKind() ConnectorKind

@@ -51,7 +51,8 @@ const (
 // kinds hold inline (aws_assume_role, app_installation) carry it, in AWS or App, and
 // only when the consumer sets it from its own decrypted connector record; an install
 // store's reads never set either. Every secret is a Secret, so a Grant formatted or
-// marshaled leaks nothing.
+// marshaled leaks nothing; its JSON is therefore a redacted view, never a round trip
+// (a masked Secret does not decode), and inline material is only ever set in code.
 type Grant struct {
 	// AWS is the inline material of an aws_assume_role grant; nil for every other mode
 	// and on every install-store read.
@@ -61,7 +62,7 @@ type Grant struct {
 	// and on every install-store read.
 	App *AppGrant `json:"app,omitempty"`
 
-	// ID identifies the grant (the install's id in the consumer's store).
+	// ID identifies this grant record: the key InstallStore.Get and SetStatus take.
 	ID string `json:"id"`
 
 	// Org is the organization the grant belongs to; a grant never serves another org.
@@ -73,14 +74,17 @@ type Grant struct {
 	// Account is the provider's tenant, workspace or organization id the grant covers.
 	Account string `json:"account"`
 
-	// Mode is how the provider grants access.
+	// Mode is how the provider grants access; a TokenSource dispatches on it. KE's
+	// connector kinds do not read it: each kind takes the material it needs (AWS or
+	// App) and refuses a grant without it.
 	Mode GrantMode `json:"mode"`
 
 	// Status is the grant's lifecycle state.
 	Status GrantStatus `json:"status"`
 
-	// InstallID references the install whose sealed material a TokenSource resolves;
-	// empty for a grant whose material is inline.
+	// InstallID is the key a TokenSource resolves the sealed material by. An install
+	// store sets it on every read of a non-inline mode (it equals ID when the consumer
+	// keeps one grant per install); it is empty for a grant whose material is inline.
 	InstallID string `json:"install_id,omitempty"`
 
 	// Scopes are the provider scopes the grant holds.

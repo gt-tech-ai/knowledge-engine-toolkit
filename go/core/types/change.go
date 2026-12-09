@@ -28,7 +28,7 @@ type Change struct {
 
 	// ACL is the item's access list. For ChangeACL it is required. For ChangeUpsert, nil
 	// means the provider did not give it: the caller resolves it with
-	// Source.Permissions, and until then the item is visible to no one (fail closed).
+	// ContentSource.Permissions, and until then the item is visible to no one (fail closed).
 	// A non-nil empty ACL grants access to nobody.
 	ACL *ACL `json:"acl,omitempty"`
 

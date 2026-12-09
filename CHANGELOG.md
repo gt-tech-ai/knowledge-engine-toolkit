@@ -11,7 +11,7 @@ All notable changes to this project are recorded here. The format follows
 - `core/interfaces.SourceConfig` is `{Kind, Grant, Scope}`; its flat S3, S3 Inventory, GitHub and
   git fields are gone. Selection moved to each kind's own `Scope` (`clients/connector/s3.Scope`,
   `s3inventory.Scope`, `github.Scope`, `git.Scope`; `interfaces.Scope` is the open interface they
-  implement). Credentials moved to `Grant` (`core/types.Grant`): `AuthMethod`, `IAMRoleARN`,
+  implement; set it by value, `s3.Scope{…}`, not `&s3.Scope{…}`). Credentials moved to `Grant` (`core/types.Grant`): `AuthMethod`, `IAMRoleARN`,
   `ExternalID`, `AccessKeyID` and `SecretAccessKey` to `Grant.AWS` (`RoleARN`; the secret is now a
   `types.Secret`), and `GitHubAppID`, `InstallationID` and `AppPrivateKey` to `Grant.App`
   (`AppID`, `InstallationID`, `PrivateKey` as a `types.Secret`). Migrate: build the kind's

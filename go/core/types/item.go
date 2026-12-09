@@ -6,8 +6,8 @@ import "time"
 // It is opaque to everything but the source kind that issued it.
 type ItemRef string
 
-// Item is one piece of content a Source yields: its identity and the metadata a sync
-// decides by. Its body is read separately, through Source.Fetch.
+// Item is one piece of content a ContentSource yields: its identity and the metadata a
+// sync decides by. Its body is read separately, through ContentSource.Fetch.
 type Item struct {
 	// Modified is when the item last changed; zero when the source does not say.
 	Modified time.Time `json:"modified"`

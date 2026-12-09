@@ -67,8 +67,8 @@ type Seeder interface {
 // secret material: a Grant it returns has AWS and App nil, and a TokenSource resolves
 // the sealed material by the grant's InstallID.
 type InstallStore interface {
-	// Get returns the install with id. An unknown id is CodeNotFound; an unreachable
-	// store is CodeUnavailable.
+	// Get returns the install whose Grant.ID is id, with InstallID set for a non-inline
+	// mode. An unknown id is CodeNotFound; an unreachable store is CodeUnavailable.
 	Get(ctx context.Context, id string) (types.Grant, error)
 
 	// List returns org's installs, none when it has none. An unreachable store is

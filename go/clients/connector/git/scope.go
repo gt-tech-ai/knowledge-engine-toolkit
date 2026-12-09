@@ -1,6 +1,9 @@
 package git
 
-import "github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
+import (
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/stdx"
+)
 
 // Scope selects what the git kind lists: one work tree on a mounted filesystem,
 // filtered by path globs.
@@ -18,7 +21,7 @@ type Scope struct {
 }
 
 // Ensure Scope configures a connector kind.
-var _ interfaces.Scope = (*Scope)(nil)
+var _ interfaces.Scope = stdx.Zero[Scope]()
 
 // ScopeKind names the git kind.
 func (Scope) ScopeKind() interfaces.ConnectorKind {

@@ -148,7 +148,12 @@ func (b *builder) Build(
 	ctx context.Context,
 	src *interfaces.SourceConfig,
 ) (interfaces.ConnectorSource, error) {
-	if src.Scope != nil && src.Scope.ScopeKind() != src.Kind {
+	table := kinds(&b.cfg)
+
+	// A known kind's Scope must be that kind's; an unknown kind is left to the table,
+	// which names it and the known kinds.
+	_, known := table.Backends[client.Kind(src.Kind)]
+	if known && src.Scope != nil && src.Scope.ScopeKind() != src.Kind {
 		return nil, apperr.New(apperr.CodeInvalidInput, fmt.Sprintf(
 			"connector: kind %q needs a %q scope, got a %q scope",
 			src.Kind, src.Kind, src.Scope.ScopeKind(),
@@ -160,7 +165,7 @@ func (b *builder) Build(
 		prefix = "connector"
 	}
 
-	return kinds(&b.cfg).Build(
+	return table.Build(
 		ctx,
 		client.Kind(src.Kind),
 		*src,

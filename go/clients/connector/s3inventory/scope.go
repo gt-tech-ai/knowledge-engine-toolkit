@@ -1,6 +1,9 @@
 package s3inventory
 
-import "github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
+import (
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/stdx"
+)
 
 // Scope selects what the s3_inventory kind reads: the objects under Prefix in Bucket,
 // as the bucket's S3 Inventory report lists them.
@@ -30,7 +33,7 @@ type Scope struct {
 }
 
 // Ensure Scope configures a connector kind.
-var _ interfaces.Scope = (*Scope)(nil)
+var _ interfaces.Scope = stdx.Zero[Scope]()
 
 // ScopeKind names the s3_inventory kind.
 func (Scope) ScopeKind() interfaces.ConnectorKind {
