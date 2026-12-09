@@ -182,6 +182,41 @@ All notable changes to this project are recorded here. The format follows
   scoped token takes a `current,previous` rotation pair and is compared in constant time; a
   scoped token with no token or no method is `AppValueError` at build time.
 
+## [0.0.94] - 2026-12-08
+
+Go only; `techai-webutils` is unchanged.
+
+### Added
+
+- `foundation/pins`: `Policy.MinimumReleaseAge` and `Policy.HostRules` (a new `HostRule` type
+  with `matchHost`, `hostType` and `timeout`) render as `minimumReleaseAge` and `hostRules` in
+  `renovate.json`. A release cooldown holds a version back until it has been published that
+  long, and a host rule lengthens the request timeout for a registry whose package documents
+  exceed Renovate's 60 s default. Both keys are omitted when unset, so a policy that sets
+  neither renders byte-for-byte what it did before.
+
+## [0.0.93] - 2026-12-08
+
+Python: `techai-webutils` 0.20.17.
+
+### Fixed
+
+- `clients/parsing`: an OLE2 compound file (the legacy Office container) is `XLS` only when its
+  declared type or file name says spreadsheet (`xls`, `xlsx`, `application/vnd.ms-excel`);
+  otherwise it is `UNKNOWN`, so a legacy `.doc` or `.ppt` parses to `unsupported_format` instead
+  of failing in the spreadsheet converter as `conversion_failed`. An OLE2 file with no telling
+  name, which was taken for a spreadsheet, is now unsupported too.
+- `clients/parsing`: `MarkItDownParser` converts HTML whole. It removes `<head>` blocks and
+  `<html>`/`<body>` tags first, because MarkItDown converts only the first `<body>` it finds: a
+  page that embeds each table as its own `<html><body>` block (Federal Register pages do) kept
+  its first table and lost the rest, about 90% of its text. A normal page converts to the same
+  text. The path lane reads an HTML file into memory, which MarkItDown's HTML converter already
+  did.
+- `clients/retrieval`: the vector engine cites a passage's page from its chunk's `page_start`
+  when it has no `page_number`, as the Bedrock engine already did, so an OpenSearch or Qdrant
+  citation names the page a sink stored. Both engines read it through the new
+  `core.interfaces.retrieval.passage_page`.
+
 ## [0.0.92] - 2026-12-07
 
 ### Added

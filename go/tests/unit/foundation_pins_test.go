@@ -33,7 +33,11 @@ func pinsEcosystems() map[string]string {
 // pinsPolicy is a full update policy with one gated entry of each kind.
 func pinsPolicy() pins.Policy {
 	return pins.Policy{
-		Timezone:            "UTC",
+		Timezone:          "UTC",
+		MinimumReleaseAge: pinsReleaseAge,
+		HostRules: []pins.HostRule{
+			{MatchHost: "registry.npmjs.org", HostType: "", Timeout: pinsHostTimeoutMS},
+		},
 		Extends:             []string{"config:recommended"},
 		Labels:              []string{"dependencies"},
 		Schedule:            []string{"before 6am on Monday"},
@@ -126,6 +130,7 @@ const pinsGolden = `{
   },
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "timezone": "UTC",
+  "minimumReleaseAge": "7 days",
   "extends": [
     "config:recommended"
   ],
@@ -202,6 +207,12 @@ const pinsGolden = `{
     "**/node_modules/**",
     ".venv/**"
   ],
+  "hostRules": [
+    {
+      "matchHost": "registry.npmjs.org",
+      "timeout": 180000
+    }
+  ],
   "prHourlyLimit": 2,
   "prConcurrentLimit": 5
 }
@@ -270,6 +281,47 @@ func TestFoundationPins_Render(t *testing.T) {
 	assert.Empty(t, cfg.CustomManagers)
 }
 
+// TestFoundationPins_RenderOmitsUnsetCooldown tests a policy without a release age
+// or host rules.
+//
+// Why this test is important:
+//   - Every consumer's committed config is under a byte-for-byte drift check, so a
+//     policy that sets neither field must render exactly what it rendered before the
+//     fields existed, or every consumer drifts on upgrade.
+//
+// What it tests:
+//   - With MinimumReleaseAge and HostRules unset, the output has neither key; with a
+//     host rule that sets only matchHost, the rule renders without hostType or timeout.
+func TestFoundationPins_RenderOmitsUnsetCooldown(t *testing.T) {
+	t.Parallel()
+
+	ecosystemSet := pins.EcosystemSet{
+		Managers:    []pins.Manager{pins.ManagerGomod},
+		IgnorePaths: nil,
+		GoModule:    "",
+	}
+	policy := pinsPolicy()
+
+	policy.MinimumReleaseAge = ""
+	policy.HostRules = nil
+
+	got, err := pins.Render(ecosystemSet, &policy)
+	require.NoError(t, err)
+	assert.NotContains(t, string(got), `"minimumReleaseAge"`)
+	assert.NotContains(t, string(got), `"hostRules"`)
+
+	policy.HostRules = []pins.HostRule{
+		{MatchHost: "example.org", HostType: "", Timeout: 0},
+	}
+	got, err = pins.Render(ecosystemSet, &policy)
+	require.NoError(t, err)
+	assert.Contains(
+		t,
+		string(got),
+		"\"hostRules\": [\n    {\n      \"matchHost\": \"example.org\"\n    }\n  ],",
+	)
+}
+
 // TestFoundationPins_Generator tests the config as a generator.
 //
 // Why this test is important:
@@ -307,6 +359,12 @@ const (
 
 	// prHourlyLimit is the PRHourlyLimit field in pinsPolicy.
 	prHourlyLimit = 2
+
+	// pinsReleaseAge is the MinimumReleaseAge field in pinsPolicy.
+	pinsReleaseAge = "7 days"
+
+	// pinsHostTimeoutMS is the host rule's Timeout in pinsPolicy, in milliseconds.
+	pinsHostTimeoutMS = 180000
 
 	// wantPackageRulesLen is the expected package rules len.
 	wantPackageRulesLen = 4

@@ -3,6 +3,8 @@
 import io
 import zipfile
 
+import pytest
+
 from techai_webutils.clients.parsing.isolated.detect import detect_format
 from techai_webutils.core.domain import DocumentFormat
 
@@ -90,17 +92,44 @@ class TestDetectFormat:
         assert detect_format("csv", "noext", b"a,b") is DocumentFormat.CSV
 
     @staticmethod
-    def test_ole2_magic_detects_legacy_xls() -> None:
-        """Test that the OLE2 magic signature detects a legacy .xls document.
+    @pytest.mark.parametrize(
+        ("declared", "filename", "expected"),
+        [
+            ("", "a.xls", DocumentFormat.XLS),
+            ("application/vnd.ms-excel", "a.bin", DocumentFormat.XLS),
+            ("xls", "noext", DocumentFormat.XLS),
+            ("", "old.xlsx", DocumentFormat.XLS),
+            ("", "a.doc", DocumentFormat.UNKNOWN),
+            ("", "a.ppt", DocumentFormat.UNKNOWN),
+            ("application/msword", "a.bin", DocumentFormat.UNKNOWN),
+            ("", "a.bin", DocumentFormat.UNKNOWN),
+            ("", "mislabeled.docx", DocumentFormat.UNKNOWN),
+        ],
+    )
+    def test_ole2_magic_is_xls_only_when_named_a_spreadsheet(
+        declared: str, filename: str, expected: DocumentFormat
+    ) -> None:
+        """Test that an OLE2 file is a legacy .xls only when its type or name says so.
 
         **Why this test is important:**
-          - Legacy Excel is a distinct binary container (OLE2, not ZIP); missing it would
-            route .xls documents to the wrong parser.
+          - OLE2 is the container of every legacy Office format (.xls, .doc, .ppt), and
+            only .xls is supported. Taking every OLE2 file for a spreadsheet sent legacy
+            Word and PowerPoint files to the spreadsheet converter, which failed them as
+            ``conversion_failed`` instead of reporting them unsupported.
 
         **What it tests:**
-          - Content starting with the OLE2 magic detects as XLS.
+          - OLE2 bytes named ``.xls`` (or ``.xlsx``: a legacy workbook saved under the
+            new name), or declared as ``xls`` or the Excel MIME type, detect as XLS.
+          - OLE2 bytes named ``.doc`` or ``.ppt``, declared as Word, named nothing
+            Office, or named ``.docx`` (which the bytes contradict) detect as UNKNOWN.
+
+        Args:
+            declared: The declared content type or format token.
+            filename: The file name.
+            expected: The format the bytes must detect as.
+
         """
-        assert detect_format("", "a.bin", b"\xd0\xcf\x11\xe0rest") is DocumentFormat.XLS
+        assert detect_format(declared, filename, b"\xd0\xcf\x11\xe0rest") is expected
 
     @staticmethod
     def test_bad_zip_is_unknown() -> None:
