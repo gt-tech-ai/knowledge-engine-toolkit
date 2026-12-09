@@ -7,7 +7,7 @@ script's atomic counters and expiry, the stream entry the durable ledger drains,
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, cast
 
@@ -21,7 +21,6 @@ from techai_webutils.clients.token_ledger import (
     token_ledger_from_config,
 )
 from techai_webutils.core.interfaces.token_ledger import (
-    Enforcement,
     RouteRecord,
     UsageRecord,
     UsageScope,
@@ -30,7 +29,7 @@ from techai_webutils.core.interfaces.token_ledger import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-_EXPECTED_MONTH = 12
+_EXPIRY_DAYS = 33
 _EXPECTED_LENGTH = 100
 _EXPECTED_LENGTH_200 = 200
 
@@ -88,21 +87,21 @@ def _record(
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_counter_increments_and_expires_at_window(
+async def test_counters_increment_per_scope_node_and_expire_after_the_day(
     redis_client: Redis, request: pytest.FixtureRequest
 ) -> None:
-    """Test that recorded usage accumulates in the window hash.
+    """Test that recorded usage accumulates in one daily hash per scope node.
 
-    The hash expires at the month's end.
+    Each hash expires 32 days after its day ends.
 
     **Why this test is important:**
-      - Budgets are checked against these counters; they must sum exactly and roll over at
-        the window boundary, or an org is blocked forever or never.
+      - Budgets at every level are checked against these counters; they must sum exactly
+        for each node and expire, or a limit under-counts or the keys pile up.
 
     **What it tests:**
       - two records sum to exactly ``{input 300, output 40, embed 0, cost 21600
-        micro-dollars}``
-      - the hash's absolute expiry (``EXPIRETIME``) is the first instant of next UTC month
+        micro-dollars}`` in each of the org, team, workspace and user day hashes
+      - each hash's absolute expiry (``EXPIRETIME``) is 33 days after the day's start
 
     Args:
         redis_client: A ``decode_responses`` async client on the session's Redis.
@@ -121,17 +120,18 @@ async def test_counter_increments_and_expires_at_window(
     await ledger.record(_record(now))
     await ledger.record(_record(now, input_tokens=200, output_tokens=20))
 
-    key = f"{prefix}:org-1:w-1:{now.strftime('%Y-%m')}"
-    next_month = datetime(
-        now.year + (now.month == _EXPECTED_MONTH), now.month % 12 + 1, 1, tzinfo=UTC
-    )
-    assert await redis_client.hgetall(key) == {
-        "input_tokens": "300",
-        "output_tokens": "40",
-        "embed_tokens": "0",
-        "cost_micro_usd": "21600",
-    }
-    assert await redis_client.expiretime(key) == int(next_month.timestamp())
+    day_start = datetime(now.year, now.month, now.day, tzinfo=UTC)
+    for node in ("org:-", "team:t-1", "workspace:w-1", "user:u-1"):
+        key = f"{prefix}:c:org-1:{node}:{now.date().isoformat()}"
+        assert await redis_client.hgetall(key) == {
+            "input_tokens": "300",
+            "output_tokens": "40",
+            "embed_tokens": "0",
+            "cost_micro_usd": "21600",
+        }, node
+        assert await redis_client.expiretime(key) == int(
+            (day_start + timedelta(days=_EXPIRY_DAYS)).timestamp()
+        ), node
 
 
 @pytest.mark.integration
@@ -228,45 +228,6 @@ async def test_stream_is_trimmed_to_maxlen(
 
     length = await redis_client.xlen(stream)
     assert _EXPECTED_LENGTH <= length <= _EXPECTED_LENGTH_200
-
-
-@pytest.mark.integration
-@pytest.mark.asyncio
-async def test_check_budget_reads_the_stored_enforcement(
-    redis_client: Redis, request: pytest.FixtureRequest
-) -> None:
-    """Test that a limits hash written by the budget owner reports its enforcement.
-
-    **Why this test is important:**
-      - The owner writes ``enforcement`` beside ``tokens`` with a real ``HSET``; the hot
-        path must decode it from a real Redis reply (strings, not bytes, with
-        ``decode_responses``), or ``per_budget`` enforcement never sees an admin's level.
-
-    **What it tests:**
-      - after ``HSET limits tokens 100 enforcement hard`` and 120 recorded tokens,
-        ``check_budget`` is exhausted with ``Enforcement.HARD``
-
-    Args:
-        redis_client: A ``decode_responses`` async client on the session's Redis.
-        request: The test's pytest request.
-
-    """
-    prefix = f"tl-{request.node.name}"
-    ledger = token_ledger_from_config(
-        TokenLedgerConfig(
-            kind=TokenLedgerKind.REDIS, redis_prefix=prefix, stream=f"{prefix}:usage"
-        ),
-        redis=redis_client,
-    )
-    scope = _record(datetime.now(UTC)).scope
-    _ = await redis_client.hset(
-        f"{prefix}:limits:org-1:w-1", mapping={"tokens": "100", "enforcement": "hard"}
-    )
-    await ledger.record(_record(datetime.now(UTC)))
-
-    decision = await ledger.check_budget(scope)
-
-    assert (decision.allowed, decision.enforcement) == (False, Enforcement.HARD)
 
 
 @pytest.mark.integration

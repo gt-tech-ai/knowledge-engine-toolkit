@@ -1,18 +1,22 @@
 """``RedisTokenLedger`` — the hot-path ``TokenLedger`` over the app's async Redis client.
 
-Layout (``<prefix>`` is ``TokenLedgerConfig.redis_prefix``, ``token_ledger`` by default; a
-scope with no workspace uses ``-``):
+Layout (``<prefix>`` is ``TokenLedgerConfig.redis_prefix``, ``token_ledger`` by default).
+A call's ``UsageScope`` belongs to up to four **nodes** — the org (``org:-``), its team,
+workspace and user (``team:<id>``, ``workspace:<id>``, ``user:<id>``):
 
-- **Counters** — a hash per scope and window, ``<prefix>:{org}:{workspace}:{window}``,
-  with integer fields ``input_tokens``, ``output_tokens``, ``embed_tokens`` and
-  ``cost_micro_usd``. ``{window}`` is the UTC month (``2026-10``) for a monthly ledger and
-  the UTC day (``2026-10-09``) for a daily or rolling-30-day one (rolling sums the last 30
-  daily hashes). Each hash expires at its window's end (a daily hash kept for rolling
-  expires 30 days later).
-- **Limits** — a hash ``<prefix>:limits:{org}:{workspace}`` with optional fields
-  ``tokens`` (integer), ``cost_usd`` (decimal string) and ``enforcement`` (``shadow``,
-  ``soft`` or ``hard``: the budget's own level, reported on the decision; missing or
-  unknown is ``None``), written by the durable ledger's owner. A missing cap is no limit.
+- **Counters** — a hash per node and UTC day, ``<prefix>:c:{org}:{level}:{id}:{day}``
+  (``2026-12-09``), with integer fields ``input_tokens``, ``output_tokens``,
+  ``embed_tokens`` and ``cost_micro_usd``. One record increments every node of its scope;
+  each hash expires 32 days after its day. A period is a **sum of days**: ``daily`` is
+  today, ``rolling_30d`` the last 30 days, ``monthly`` the days since the limit's reset
+  day (1-28, default 1).
+- **Limits** — a hash per node and period, ``<prefix>:l:{org}:{level}:{id}:{period}``,
+  with optional fields ``tokens`` (integer), ``cost_usd`` (decimal string),
+  ``enforcement`` (``shadow``, ``soft`` or ``hard``: the limit's own level, reported on
+  the decision; missing or unknown is ``None``), ``reset_day`` (monthly) and ``rpm``
+  (requests per minute), written by the durable ledger's owner. A missing cap is no limit.
+- **Request counters** — ``<prefix>:r:{org}:{level}:{id}:{minute}``, one ``INCR`` per
+  ``admit`` at each node that has an ``rpm``, expiring after 120 s.
 - **Usage stream** — ``TokenLedgerConfig.stream``; one entry per record with the fields
   ``org_id, team_id, workspace_id, user_id, model, operation`` (the ``CallKind``),
   ``input_tokens, output_tokens, embed_tokens, cost_usd`` (decimal string),
@@ -25,11 +29,19 @@ scope with no workspace uses ``-``):
   ``operation=refusal``, model ``none``, its ``step``, ``reason`` and ``binding``; it
   touches no counter.
 
-``record`` is one Lua script (counters + expiry + stream entry in one atomic round-trip;
-redis-py runs it with ``EVALSHA`` and loads it on a cache miss). Because the script
-touches a per-scope key and the shared stream, it needs a non-cluster Redis (or a cluster
-where both hash to one slot). ``record`` and ``check_budget`` fail open (a Redis error or
-an unparsable limits hash allows the call); the cost counter is the record's cost rounded
+``check_budget`` reads every node's limits for the three periods in one pipeline, then
+only the daily counters the present limits need, and **the most restrictive limit
+decides**: any exhausted limit refuses (the decision carries the strictest enforcement
+among the exhausted ones, and ``binding`` names the limit as ``<level>:<id>:<period>``);
+otherwise the decision reports the tightest remaining allowance. ``admit`` counts one
+request per scope node with an ``rpm`` in one script and refuses the call over the
+quota (``quota_exceeded``, binding ``<level>:<id>:rpm``).
+
+``record`` is one Lua script (every node's counters + expiry + the stream entry in one
+atomic round-trip; redis-py runs it with ``EVALSHA`` and loads it on a cache miss).
+Because the script touches several keys and the shared stream, it needs a non-cluster
+Redis. ``record``, ``check_budget`` and ``admit`` fail open (a Redis error or an
+unparsable limits hash allows the call); the cost counter is the record's cost rounded
 half-even to the micro-dollar, as ``cost_of`` rounds it; ``usage`` is an approximate
 snapshot of the counters — the authoritative aggregate is the durable ledger behind a
 consumer-supplied kind.
@@ -37,11 +49,31 @@ consumer-supplied kind.
 
 from __future__ import annotations
 
-from calendar import monthrange
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import TYPE_CHECKING, cast, final, override
 
+from techai_webutils.clients.token_ledger.redis.decision import (
+    ENFORCEMENT_RANK,
+    MICROS,
+    decide,
+    parse_enforcement,
+    parse_limits,
+    standing,
+    strictest_enforcement,
+)
+from techai_webutils.clients.token_ledger.redis.entry import (
+    stream_entry,
+    text,
+    utcnow,
+)
+from techai_webutils.clients.token_ledger.redis.scopes import (
+    COUNTER_TTL_DAYS,
+    ScopeNode,
+    clamp_reset_day,
+    scope_nodes,
+    window_days,
+)
 from techai_webutils.core.errors.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.token_ledger import (
     LEDGER_UNAVAILABLE_REASON,
@@ -61,6 +93,7 @@ from techai_webutils.foundation.tokens.cost import MICRO_DOLLAR
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+    from datetime import date
 
     from redis.asyncio import Redis
     from redis.typing import EncodableT, FieldT
@@ -72,125 +105,56 @@ COUNTER_FIELDS = ("input_tokens", "output_tokens", "embed_tokens", "cost_micro_u
 """The integer fields of a counter hash, in the order the script increments and reads
 them."""
 
-_MICROS = Decimal(1_000_000)
-"""Micro-dollars per dollar (the cost counter is an integer of micro-dollars)."""
+_PERIODS = (Period.DAILY, Period.MONTHLY, Period.ROLLING_30D)
+"""The periods a node can carry a limit for, in the order ties are broken."""
 
-_ROLLING_DAYS = 30
-"""Days summed by a rolling-30-day ledger."""
+_RATE_TTL_SECONDS = 120
+"""How long a minute's request counter lives (a minute plus slack)."""
 
-_NO_WORKSPACE = "-"
-"""Key segment for a scope without a workspace."""
+QUOTA_EXCEEDED_REASON = "quota_exceeded"
+"""The ``BudgetDecision.reason`` of an ``admit`` over a node's request quota."""
 
 RECORD_SCRIPT = """
-redis.call('HINCRBY', KEYS[1], 'input_tokens', ARGV[3])
-redis.call('HINCRBY', KEYS[1], 'output_tokens', ARGV[4])
-redis.call('HINCRBY', KEYS[1], 'embed_tokens', ARGV[5])
-redis.call('HINCRBY', KEYS[1], 'cost_micro_usd', ARGV[6])
-redis.call('EXPIREAT', KEYS[1], ARGV[1])
+local nodes = #KEYS - 1
+for i = 1, nodes do
+  redis.call('HINCRBY', KEYS[i], 'input_tokens', ARGV[3])
+  redis.call('HINCRBY', KEYS[i], 'output_tokens', ARGV[4])
+  redis.call('HINCRBY', KEYS[i], 'embed_tokens', ARGV[5])
+  redis.call('HINCRBY', KEYS[i], 'cost_micro_usd', ARGV[6])
+  redis.call('EXPIREAT', KEYS[i], ARGV[1])
+end
 local fields = {}
 for i = 7, #ARGV do fields[#fields + 1] = ARGV[i] end
-return redis.call('XADD', KEYS[2], 'MAXLEN', '~', ARGV[2], '*', unpack(fields))
+return redis.call('XADD', KEYS[#KEYS], 'MAXLEN', '~', ARGV[2], '*', unpack(fields))
 """
-"""Atomically increment a scope's window counters, set their expiry and append the usage
-entry."""
+"""Atomically increment every scope node's day counters, set their expiry and append the
+usage entry. ``KEYS`` are the node counters then the stream."""
 
-
-def _utcnow() -> datetime:
-    """Return the current UTC time (the window clock; patched in tests).
-
-    Returns:
-        The current UTC time (the window clock; patched in tests).
-
-    """
-    return datetime.now(UTC)
-
-
-def _text(value: bytes | str | None) -> str | None:
-    """Decode a Redis reply value (bytes when ``decode_responses`` is off).
-
-    Args:
-        value: The reply value.
-
-    Returns:
-        A Redis reply value (bytes when ``decode_responses`` is off).
-
-    """
-    return value.decode() if isinstance(value, bytes) else value
-
-
-def _rfc3339(ts: datetime) -> str:
-    """Render ``ts`` in UTC as RFC 3339 with a ``Z`` suffix.
-
-    Args:
-        ts: The time.
-
-    Returns:
-        The RFC 3339 timestamp.
-
-    """
-    return ts.astimezone(UTC).isoformat().replace("+00:00", "Z")
-
-
-def _flag(*, value: bool) -> str:
-    """Render a boolean as a stream field (``1`` or ``0``).
-
-    Args:
-        value: The flag.
-
-    Returns:
-        ``1`` when set, else ``0``.
-
-    """
-    return "1" if value else "0"
-
-
-def stream_entry(usage: UsageRecord) -> dict[str, str]:
-    """Return the usage stream entry's fields for ``usage``.
-
-    The always-present fields first, then the optional ones (``pricing_model``,
-    ``reason``, ``binding`` and the route's) only when set, to keep the stream small.
-
-    Args:
-        usage: One call's usage.
-
-    Returns:
-        The entry's field names and string values.
-
-    """
-    scope = usage.scope
-    entry = {
-        "org_id": scope.org_id,
-        "team_id": scope.team_id or "",
-        "workspace_id": scope.workspace_id or "",
-        "user_id": scope.user_id or "",
-        "model": usage.model,
-        "operation": usage.operation,
-        "input_tokens": str(usage.input_tokens),
-        "output_tokens": str(usage.output_tokens),
-        "embed_tokens": str(usage.embed_tokens),
-        "cost_usd": str(usage.cost_usd),
-        "pricing_version": usage.pricing_version,
-        "trace_id": usage.trace_id,
-        "step": usage.step,
-        "latency_ms": str(usage.latency_ms),
-        "cache_hit": _flag(value=usage.cache_hit),
-        "ts": _rfc3339(usage.ts),
-    }
-    optional = {
-        "pricing_model": usage.pricing_model,
-        "reason": usage.reason,
-        "binding": usage.binding,
-    }
-    if usage.route is not None:
-        optional |= {
-            "route_decider": usage.route.decider,
-            "route_reason": usage.route.reason,
-            "route_confidence": str(usage.route.confidence),
-            "route_escalated": _flag(value=usage.route.escalated),
-            "route_task_class": usage.route.task_class,
-            "route_served_model": usage.route.served_model,
-        }
-    return entry | {key: value for key, value in optional.items() if value}
+ADMIT_SCRIPT = """
+local out = {}
+for i = 1, #KEYS, 4 do
+  local rpm, enforcement = 0, ''
+  for j = 0, 2 do
+    local value = tonumber(redis.call('HGET', KEYS[i + j], 'rpm'))
+    if value and value > 0 and (rpm == 0 or value < rpm) then
+      rpm = value
+      enforcement = redis.call('HGET', KEYS[i + j], 'enforcement') or ''
+    end
+  end
+  local count = 0
+  if rpm > 0 then
+    count = redis.call('INCR', KEYS[i + 3])
+    if count == 1 then redis.call('EXPIRE', KEYS[i + 3], tonumber(ARGV[1])) end
+  end
+  out[#out + 1] = rpm
+  out[#out + 1] = count
+  out[#out + 1] = enforcement
+end
+return out
+"""
+"""Count one request per scope node that has an ``rpm`` limit. ``KEYS`` are, per node, its
+three limits hashes (daily, monthly, rolling) then its minute's request counter; the reply
+is ``rpm, count, enforcement`` per node (``rpm`` 0 when the node has no quota)."""
 
 
 @final
@@ -207,37 +171,25 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
         config: TokenLedgerConfig,
         *,
         metrics: MetricsProvider | None = None,
-        clock: Callable[[], datetime] = _utcnow,
+        clock: Callable[[], datetime] = utcnow,
     ) -> None:
-        """Bind the client and config, register the record script and the failure counter.
+        """Bind the client and config, register the scripts and the failure counter.
 
-        ``clock`` returns the current UTC time the budget window is read at (injected for
-        tests).
+        ``clock`` returns the current UTC time the budget windows are read at (injected
+        for tests).
 
         Args:
             redis: The Redis client.
-            config: The key prefix, windows and limits.
+            config: The key prefix and the stream.
             metrics: Where the failure counter is created.
             clock: Reads the current time.
 
-        Raises:
-            AppError: ``INVALID_INPUT`` when ``config.window`` is not a ``Period`` value
-                (a plain string such as ``"rolling_30d"`` from YAML is accepted and
-                coerced).
-
         """
-        try:
-            self._window = Period(config.window)
-        except ValueError as exc:
-            raise AppError(
-                ErrorCode.INVALID_INPUT,
-                f"unknown token ledger window {config.window!r}",
-                cause=exc,
-            ) from exc
         self._redis = redis
         self._config = config
         self._clock = clock
         self._script = redis.register_script(RECORD_SCRIPT)
+        self._admit_script = redis.register_script(ADMIT_SCRIPT)
         self._logger = get_logger("token_ledger")
         self._failed: MetricCounter | None = None
         if metrics is not None:
@@ -247,102 +199,52 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
                 [],
             )
 
-    @staticmethod
-    def _workspace(scope: UsageScope) -> str:
-        """Return the key segment for ``scope``'s workspace.
+    def _counter_key(self, org: str, node: ScopeNode, day: date) -> str:
+        """Return the counter hash key of ``node`` on ``day``.
 
         Args:
-            scope: Who the usage is billed to.
+            org: The organization.
+            node: The scope node.
+            day: The UTC day.
 
         Returns:
-            The key segment for ``scope``'s workspace.
+            The counter hash key.
 
         """
-        return scope.workspace_id or _NO_WORKSPACE
+        return f"{self._config.redis_prefix}:c:{org}:{node.key()}:{day.isoformat()}"
 
-    def _counter_key(self, scope: UsageScope, window: str) -> str:
-        """Return the counter hash key for ``scope`` and window id ``window``.
+    def _limits_key(self, org: str, node: ScopeNode, period: Period) -> str:
+        """Return the limits hash key of ``node`` for ``period``.
 
         Args:
-            scope: Who the usage is billed to.
-            window: The window's bucket.
+            org: The organization.
+            node: The scope node.
+            period: The budget period.
 
         Returns:
-            The counter hash key for ``scope`` and window id ``window``.
+            The limits hash key.
 
         """
-        workspace = self._workspace(scope)
-        return f"{self._config.redis_prefix}:{scope.org_id}:{workspace}:{window}"
+        return f"{self._config.redis_prefix}:l:{org}:{node.key()}:{period.value}"
 
-    def _limits_key(self, scope: UsageScope) -> str:
-        """Return the limits hash key for ``scope``.
+    def _rate_key(self, org: str, node: ScopeNode, now: datetime) -> str:
+        """Return the request counter key of ``node`` for ``now``'s minute.
 
         Args:
-            scope: Who the usage is billed to.
-
-        Returns:
-            The limits hash key for ``scope``.
-
-        """
-        return (
-            f"{self._config.redis_prefix}:limits:{scope.org_id}:{self._workspace(scope)}"
-        )
-
-    def _monthly(self) -> bool:
-        """Return True when counters are kept per month (else per day).
-
-        Returns:
-            True when counters are kept per month (else per day).
-
-        """
-        return self._window == Period.MONTHLY
-
-    def _bucket(self, ts: datetime) -> tuple[str, int]:
-        """Return the window id ``ts`` falls in and that bucket's expiry (epoch seconds).
-
-        Args:
-            ts: The time.
-
-        Returns:
-            The window id ``ts`` falls in and that bucket's expiry.
-
-        """
-        utc = ts.astimezone(UTC)
-        if self._monthly():
-            days = monthrange(utc.year, utc.month)[1]
-            start = datetime(utc.year, utc.month, 1, tzinfo=UTC)
-            return utc.strftime("%Y-%m"), int((start + timedelta(days=days)).timestamp())
-        day_end = datetime(utc.year, utc.month, utc.day, tzinfo=UTC) + timedelta(days=1)
-        keep = (
-            timedelta(days=_ROLLING_DAYS)
-            if self._window == Period.ROLLING_30D
-            else timedelta(0)
-        )
-        return utc.strftime("%Y-%m-%d"), int((day_end + keep).timestamp())
-
-    def _window_keys(self, scope: UsageScope, now: datetime) -> list[str]:
-        """Return the counter keys the current window sums (one, or 30 days for rolling).
-
-        Args:
-            scope: Who the usage is billed to.
+            org: The organization.
+            node: The scope node.
             now: The current time.
 
         Returns:
-            The counter keys the current window sums.
+            The request counter key.
 
         """
-        if self._window == Period.ROLLING_30D:
-            return [
-                self._counter_key(
-                    scope, (now - timedelta(days=i)).astimezone(UTC).strftime("%Y-%m-%d")
-                )
-                for i in range(_ROLLING_DAYS)
-            ]
-        return [self._counter_key(scope, self._bucket(now)[0])]
+        minute = int(now.timestamp()) // 60
+        return f"{self._config.redis_prefix}:r:{org}:{node.key()}:{minute}"
 
     @override
     async def record(self, usage: UsageRecord) -> None:
-        """Increment the window counters and append the usage in one script.
+        """Increment every scope node's day counters and append the usage in one script.
 
         It never raises.
 
@@ -350,25 +252,27 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
             usage: One call's tokens and cost.
 
         """
-        window, expire_at = self._bucket(usage.ts)
         scope = usage.scope
-        entry = stream_entry(usage)
+        day = usage.ts.astimezone(UTC).date()
+        expire_at = int(
+            (
+                datetime(day.year, day.month, day.day, tzinfo=UTC)
+                + timedelta(days=COUNTER_TTL_DAYS + 1)
+            ).timestamp()
+        )
         args: list[str | int] = [
             expire_at,
             self._config.stream_maxlen,
             usage.input_tokens,
             usage.output_tokens,
             usage.embed_tokens,
-            int(
-                usage.cost_usd.quantize(MICRO_DOLLAR, rounding=ROUND_HALF_EVEN) * _MICROS
-            ),
+            int(usage.cost_usd.quantize(MICRO_DOLLAR, rounding=ROUND_HALF_EVEN) * MICROS),
         ]
-        for key, value in entry.items():
+        for key, value in stream_entry(usage).items():
             args += [key, value]
+        keys = [self._counter_key(scope.org_id, n, day) for n in scope_nodes(scope)]
         try:
-            await self._script(
-                keys=[self._counter_key(scope, window), self._config.stream], args=args
-            )
+            await self._script(keys=[*keys, self._config.stream], args=args)
         except Exception:
             if self._failed is not None:
                 self._failed.inc()
@@ -418,25 +322,57 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
                 "token refusal record failed", org_id=scope.org_id, exc_info=True
             )
 
-    async def _read(self, keys: list[str], limits_key: str | None) -> list[object]:
-        """Read the counter hashes and the limits hash in one pipeline.
-
-        The pipeline is not transactional.
+    async def _read_limits(
+        self, org: str, nodes: list[ScopeNode]
+    ) -> list[tuple[ScopeNode, Period, dict[str, str]]]:
+        """Read every node's limits hash for every period in one pipeline.
 
         Args:
-            keys: The counter hashes.
-            limits_key: The limits hash; ``None`` reads none.
+            org: The organization.
+            nodes: The scope's nodes.
 
         Returns:
-            The counter hashes.
+            Each (node, period) that has a limits hash, with its fields.
 
         """
+        pairs = [(node, period) for node in nodes for period in _PERIODS]
         async with self._redis.pipeline(transaction=False) as pipe:
-            for key in keys:
-                _ = pipe.hmget(key, *COUNTER_FIELDS)
-            if limits_key is not None:
-                _ = pipe.hgetall(limits_key)
-            return await pipe.execute()
+            for node, period in pairs:
+                _ = pipe.hgetall(self._limits_key(org, node, period))
+            replies = cast("list[object]", await pipe.execute())
+        found: list[tuple[ScopeNode, Period, dict[str, str]]] = []
+        for (node, period), reply in zip(pairs, replies, strict=True):
+            fields = {
+                cast("str", text(k)): cast("str", text(v))
+                for k, v in cast("Mapping[bytes | str, bytes | str]", reply).items()
+            }
+            if fields:
+                found.append((node, period, fields))
+        return found
+
+    async def _read_days(
+        self, org: str, needed: dict[ScopeNode, set[date]]
+    ) -> dict[tuple[ScopeNode, date], tuple[int, int, int, int]]:
+        """Read the daily counters of every needed (node, day) in one pipeline.
+
+        Args:
+            org: The organization.
+            needed: The days to read per node.
+
+        Returns:
+            The counters of each (node, day); a missing hash reads as zeros.
+
+        """
+        pairs = [(node, day) for node, days in needed.items() for day in sorted(days)]
+        if not pairs:
+            return {}
+        async with self._redis.pipeline(transaction=False) as pipe:
+            for node, day in pairs:
+                _ = pipe.hmget(self._counter_key(org, node, day), *COUNTER_FIELDS)
+            replies = cast("list[object]", await pipe.execute())
+        return {
+            pair: self._sum([reply]) for pair, reply in zip(pairs, replies, strict=True)
+        }
 
     @staticmethod
     def _sum(rows: list[object]) -> tuple[int, int, int, int]:
@@ -454,27 +390,25 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
         totals = [0, 0, 0, 0]
         for row in rows:
             for i, value in enumerate(cast("list[bytes | str | None]", row)):
-                text = _text(value)
-                totals[i] += int(text) if text else 0
+                digits = text(value)
+                totals[i] += int(digits) if digits else 0
         return totals[0], totals[1], totals[2], totals[3]
 
     @override
     async def check_budget(self, scope: UsageScope) -> BudgetDecision:
-        """Compare the window's counters with the scope's limits.
+        """Compare every scope node's windows with its limits; the most restrictive wins.
 
         A Redis or parse error fails open.
 
         Args:
-            scope: The org, workspace and user making the call.
+            scope: The org, team, workspace and user making the call.
 
         Returns:
-            The budget decision.
+            The budget decision; ``binding`` names the deciding limit.
 
         """
-        keys = self._window_keys(scope, self._clock())
         try:
-            replies = await self._read(keys, self._limits_key(scope))
-            return self._decide(replies)
+            return await self._evaluate(scope)
         except Exception:
             self._logger.warning(
                 "token budget check failed open", org_id=scope.org_id, exc_info=True
@@ -486,116 +420,156 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
                 remaining_cost_usd=None,
             )
 
-    def _decide(self, replies: list[object]) -> BudgetDecision:
-        """Return the budget decision for the counter rows.
-
-        The trailing reply is the limits hash.
+    async def _evaluate(self, scope: UsageScope) -> BudgetDecision:
+        """Read the limits and the counters they need, and decide.
 
         Args:
-            replies: The counters and limits read.
+            scope: The org, team, workspace and user making the call.
 
         Returns:
             The budget decision.
 
-        A callee raises ``ValueError``: A counter or limit value is not a number (the
-        caller fails open).
-
-        A callee raises ``decimal.InvalidOperation``: ``cost_usd`` is not a decimal (the
-        caller fails open).
-
         """
-        input_tokens, output_tokens, embed_tokens, cost_micros = self._sum(replies[:-1])
-        limits = {
-            _text(cast("bytes | str", k)): _text(cast("bytes | str", v))
-            for k, v in dict(cast("Mapping[object, object]", replies[-1])).items()
-        }
-        token_limit = limits.get("tokens")
-        cost_limit = limits.get("cost_usd")
-        enforcement = _enforcement(limits.get("enforcement"))
-        if token_limit is None and cost_limit is None:
+        now = self._clock()
+        org = scope.org_id
+        read = await self._read_limits(org, scope_nodes(scope))
+        limits = parse_limits(read)
+        if not limits:
             return BudgetDecision(
                 allowed=True,
                 reason="no_limit",
                 remaining_tokens=None,
                 remaining_cost_usd=None,
+                enforcement=strictest_enforcement(read),
+            )
+        needed: dict[ScopeNode, set[date]] = {}
+        for limit in limits:
+            days = window_days(limit.period, limit.reset_day, now)
+            needed.setdefault(limit.node, set()).update(days)
+        counters = await self._read_days(org, needed)
+        return decide([standing(limit, counters, now) for limit in limits])
+
+    @override
+    async def admit(self, scope: UsageScope) -> BudgetDecision:
+        """Count one request against every scope node's per-minute quota.
+
+        A node with no ``rpm`` is not counted. The call is refused when any node is over
+        its quota (``quota_exceeded``, binding ``<level>:<id>:rpm``, the strictest
+        enforcement among the nodes over); a Redis error fails open.
+
+        Args:
+            scope: The org, team, workspace and user making the query.
+
+        Returns:
+            The quota decision.
+
+        """
+        now = self._clock()
+        org = scope.org_id
+        nodes = scope_nodes(scope)
+        keys: list[str] = []
+        for node in nodes:
+            keys += [self._limits_key(org, node, p) for p in _PERIODS]
+            keys.append(self._rate_key(org, node, now))
+        try:
+            reply = cast(
+                "list[bytes | str | int]",
+                await self._admit_script(keys=keys, args=[_RATE_TTL_SECONDS]),
+            )
+        except Exception:
+            self._logger.warning(
+                "token request admit failed open", org_id=org, exc_info=True
+            )
+            return BudgetDecision(
+                allowed=True,
+                reason=LEDGER_UNAVAILABLE_REASON,
+                remaining_tokens=None,
+                remaining_cost_usd=None,
+            )
+        over: list[tuple[ScopeNode, Enforcement | None]] = []
+        limited = False
+        for i, node in enumerate(nodes):
+            rpm, count, enforcement = reply[3 * i : 3 * i + 3]
+            if int(rpm) > 0:
+                limited = True
+            if int(rpm) > 0 and int(count) > int(rpm):
+                over.append((
+                    node,
+                    parse_enforcement(text(cast("bytes | str", enforcement))),
+                ))
+        if over:
+            node, enforcement = max(over, key=lambda o: ENFORCEMENT_RANK[o[1]])
+            return BudgetDecision(
+                allowed=False,
+                reason=QUOTA_EXCEEDED_REASON,
+                remaining_tokens=None,
+                remaining_cost_usd=None,
                 enforcement=enforcement,
+                binding=f"{node.key()}:rpm",
             )
-        remaining_tokens = None
-        remaining_cost = None
-        if token_limit is not None:
-            remaining_tokens = max(
-                int(token_limit) - (input_tokens + output_tokens + embed_tokens), 0
-            )
-        if cost_limit is not None:
-            spent = Decimal(cost_micros) / _MICROS
-            remaining_cost = max(Decimal(cost_limit) - spent, Decimal(0)).quantize(
-                Decimal("0.000001")
-            )
-        exhausted = remaining_tokens == 0 or remaining_cost == 0
         return BudgetDecision(
-            allowed=not exhausted,
-            reason="budget_exhausted" if exhausted else "within_budget",
-            remaining_tokens=remaining_tokens,
-            remaining_cost_usd=remaining_cost,
-            enforcement=enforcement,
+            allowed=True,
+            reason="within_quota" if limited else "no_limit",
+            remaining_tokens=None,
+            remaining_cost_usd=None,
         )
+
+    async def _reset_day(self, org: str, node: ScopeNode, period: Period) -> int:
+        """Return the reset day stored on ``node``'s monthly limits hash (1 by default).
+
+        Args:
+            org: The organization.
+            node: The scope node.
+            period: The period being summed; only ``monthly`` has a reset day.
+
+        Returns:
+            The reset day, 1 to 28.
+
+        """
+        if period is not Period.MONTHLY:
+            return 1
+        stored = text(
+            await self._redis.hget(self._limits_key(org, node, period), "reset_day")
+        )
+        return clamp_reset_day(int(stored)) if stored else 1
 
     @override
     async def usage(self, scope: UsageScope, period: Period) -> UsageSummary:
-        """Return an approximate summary from the counters of the configured window.
+        """Return an approximate summary of ``scope``'s deepest node over ``period``.
 
-        Only ``period == config.window`` is answerable from the hot-path counters; any
-        other period raises ``INVALID_INPUT`` (the authoritative aggregate is the durable
-        ledger's). A Redis error raises ``UNAVAILABLE``.
+        The node is the user's if the scope names one, else the workspace's, the team's
+        or the org's; a monthly period starts on that node's stored reset day. The
+        authoritative aggregate is the durable ledger's. A Redis error raises
+        ``UNAVAILABLE``.
 
         Args:
-            scope: The org, workspace and user to total.
+            scope: The org, team, workspace and user to total.
             period: The window to total over.
 
         Returns:
-            An approximate summary from the counters of the configured window.
+            An approximate summary from the node's day counters.
 
         Raises:
-            AppError: Redis token ledger keeps ``self._window`` counters; cannot answer
-                ``period``; token ledger counters unavailable.
+            AppError: Token ledger counters unavailable.
 
         """
-        if period != self._window:
-            raise AppError(
-                ErrorCode.INVALID_INPUT,
-                f"redis token ledger keeps {self._window} counters; cannot answer "
-                f"{period}",
-            )
+        node = scope_nodes(scope)[-1]
         try:
-            replies = await self._read(self._window_keys(scope, self._clock()), None)
+            reset_day = await self._reset_day(scope.org_id, node, period)
+            days = window_days(period, reset_day, self._clock())
+            counters = await self._read_days(scope.org_id, {node: set(days)})
         except Exception as exc:
             raise AppError(
                 ErrorCode.UNAVAILABLE, "token ledger counters unavailable", cause=exc
             ) from exc
-        input_tokens, output_tokens, embed_tokens, cost_micros = self._sum(replies)
+        input_tokens, output_tokens, embed_tokens, cost_micros = (
+            sum(counters[node, day][i] for day in days) for i in range(4)
+        )
         return UsageSummary(
             scope=scope,
             period=period,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             embed_tokens=embed_tokens,
-            cost_usd=(Decimal(cost_micros) / _MICROS).quantize(Decimal("0.000001")),
+            cost_usd=(Decimal(cost_micros) / MICROS).quantize(MICRO_DOLLAR),
         )
-
-
-def _enforcement(raw: str | None) -> Enforcement | None:
-    """Return the budget's stored enforcement, or ``None`` when it is missing or unknown.
-
-    Args:
-        raw: The stored enforcement value.
-
-    Returns:
-        The budget's stored enforcement.
-
-    """
-    if raw is None:
-        return None
-    try:
-        return Enforcement(raw)
-    except ValueError:
-        return None

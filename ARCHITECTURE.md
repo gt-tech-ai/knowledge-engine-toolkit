@@ -283,6 +283,24 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `latency_ms`, `cache_hit` and, when set, `pricing_model`, `reason`, `binding` and `route_*`.
   Recording never raises. Metrics: `ai_tokens_total{org,workspace,model,type}`,
   `ai_cost_usd_total{org,workspace,model}`.
+- **Python — Redis token ledger.** `clients/token_ledger/redis.RedisTokenLedger` is the hot path
+  behind `TokenLedger`. A call's `UsageScope` belongs to up to four **scope nodes** (org, team,
+  workspace, user); `record` increments one daily counter hash per node
+  (`<prefix>:c:{org}:{level}:{id}:{day}`, 32 days of expiry) and appends the usage entry in one
+  Lua script. A period is a sum of days: `daily` today, `rolling_30d` the last 30, `monthly` the
+  days since the limit's `reset_day` (1–28). Limits are one hash per node and period
+  (`<prefix>:l:{org}:{level}:{id}:{period}`: `tokens`, `cost_usd`, `enforcement`, `reset_day`,
+  `rpm`), written by the budget owner. `check_budget` reads every node's limits in one pipeline,
+  then only the counters the present limits need; **the most restrictive limit decides** and the
+  decision's `binding` names it (`<level>:<id>:<period>`; the exhausted limit with the strictest
+  enforcement wins). `admit(scope)` counts one request per node with an `rpm` in one script
+  (`<prefix>:r:{org}:{level}:{id}:{minute}`, 120 s expiry) and answers `quota_exceeded` with binding
+  `<level>:<id>:rpm`; `clients/decorators/quota_gate.admit_or_raise` is the once-per-query gate a
+  server calls before any model call (it applies the `BudgetPolicy`, counts the outcome and records
+  the refusal). `record_refusal` appends a zero-token `refusal` entry without touching a counter.
+  Everything fails open on a Redis error. `usage(scope, period)` totals the scope's deepest node.
+  The key layout replaced the earlier per-window counters (`TokenLedgerConfig.window` is gone):
+  counters start from zero at the first deploy, and the durable ledger's owner rebuilds them.
 - **Python — audit proxy.** `clients/decorators/audit_proxy.AuditProxy` runs the input
   `SafetyCheck` on the last user message (`block` → audited `blocked`, then `FORBIDDEN` before the
   model; `redact` → the model gets the redacted text), the call, the output check (`redact` →

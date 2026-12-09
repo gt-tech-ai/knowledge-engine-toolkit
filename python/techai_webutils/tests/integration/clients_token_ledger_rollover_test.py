@@ -24,7 +24,7 @@ from techai_webutils.clients.token_ledger.redis import RedisTokenLedger
 from techai_webutils.core.errors import QuotaExceededError
 from techai_webutils.core.interfaces.llm import LLMMessage, LLMProvider, LLMResponse
 from techai_webutils.core.interfaces.metrics import MetricsProvider
-from techai_webutils.core.interfaces.token_ledger import Period, UsageRecord, UsageScope
+from techai_webutils.core.interfaces.token_ledger import UsageRecord, UsageScope
 from techai_webutils.foundation.tokens.cost import ModelPrice, PriceTable
 from techai_webutils.foundation.tokens.policy import BudgetPolicy, Enforcement
 
@@ -85,7 +85,7 @@ def _ledger(
     clock: Callable[[], datetime],
     metrics: MetricsProvider | None = None,
 ) -> RedisTokenLedger:
-    """Return a daily-window ledger under ``prefix`` reading the window at ``clock``.
+    """Return a ledger under ``prefix`` reading the windows at ``clock``.
 
     Args:
         client: The Redis client.
@@ -94,14 +94,13 @@ def _ledger(
         metrics: Receives the ledger's series.
 
     Returns:
-        A daily-window ledger under ``prefix`` reading the window at ``clock``.
+        The ledger.
 
     """
     return RedisTokenLedger(
         client,
         TokenLedgerConfig(
             kind=TokenLedgerKind.REDIS,
-            window=Period.DAILY,
             redis_prefix=prefix,
             stream=f"{prefix}:s",
         ),
@@ -152,7 +151,9 @@ async def test_exhausted_budget_is_served_again_after_rollover(
 
     """
     prefix = f"tl-{request.node.name}"
-    _ = await redis_client.hset(f"{prefix}:limits:org-1:w-1", mapping={"tokens": "100"})
+    _ = await redis_client.hset(
+        f"{prefix}:l:org-1:workspace:w-1:daily", mapping={"tokens": "100"}
+    )
     now = {"t": _LAST_SECOND}
     ledger = _ledger(redis_client, prefix, lambda: now["t"])
 

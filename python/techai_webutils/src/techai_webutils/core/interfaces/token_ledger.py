@@ -234,6 +234,23 @@ class TokenLedger(ManagedResource, ABC):
         """
 
     @abstractmethod
+    async def admit(self, scope: UsageScope) -> BudgetDecision:
+        """Count one request against ``scope``'s per-minute request quotas.
+
+        A server calls it once per query, before any model call, so a query's rewrite,
+        generation and title count once. It never raises for a ledger outage; a backend
+        with no quotas allows.
+
+        Args:
+            scope: The org, team, workspace and user making the query.
+
+        Returns:
+            Whether the query may proceed; when it may not, ``reason`` is
+            ``quota_exceeded`` and ``binding`` names the quota (``<level>:<id>:rpm``).
+
+        """
+
+    @abstractmethod
     async def record(self, usage: UsageRecord) -> None:
         """Record one call's usage; best-effort, never raises for a ledger outage.
 

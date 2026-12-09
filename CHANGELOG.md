@@ -8,7 +8,18 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
-- Python token ledger: a usage's `operation` is now the call kind (`CallKind`:
+- **Breaking** — Python Redis token ledger (`techai-webutils` 0.21.0): every scope node and
+  period is enforced, and a per-minute request quota is added. `record` increments one daily
+  counter hash per node of the call's scope (org, team, workspace, user) at
+  `<prefix>:c:{org}:{level}:{id}:{day}`; limits are one hash per node and period at
+  `<prefix>:l:{org}:{level}:{id}:{period}` with `tokens`, `cost_usd`, `enforcement`,
+  `reset_day` (monthly, 1–28) and `rpm`; a period is the sum of its days. `check_budget` reads
+  them all, the most restrictive limit decides and `BudgetDecision.binding` names it.
+  `usage(scope, period)` answers any period for the scope's deepest node.
+  `TokenLedgerConfig.window` is removed and the old `<prefix>:{org}:{workspace}:{window}` and
+  `<prefix>:limits:{org}:{workspace}` keys are no longer read or written, so counters start from
+  zero and a limits writer must write the new keys before a budget binds.
+- Python token ledger (`techai-webutils` 0.21.0): a usage's `operation` is now the call kind (`CallKind`:
   `llm_complete`, `llm_stream`, `embed`, `refusal`) and the pipeline step moves to a new
   `UsageRecord.step`; a cache hit is `cache_hit=True` on the plain step, no longer
   `<step>.cache_hit`. `UsageRecord` gains `step`, `latency_ms`, `route` (`RouteRecord`),
@@ -20,14 +31,6 @@ All notable changes to this project are recorded here. The format follows
   step-valued `operation` must read `step`. `ai_budget_would_exceed_total` gains the labels
   `outcome` (`served` or `refused`) and `reason`.
 
-### Added
-
-- Python token ledger: `TokenLedger.record_refusal(scope, step, reason, binding)` (a new
-  abstract method; the stub discards it) appends a zero-token `operation=refusal` entry to the
-  usage stream and touches no counter. `TokenAccountingProxy` counts every refused call and
-  records it before raising `QuotaExceededError`; a failure to record is logged, counted in
-  `token_ledger_record_failed_total` and never replaces the error.
-
 ### Fixed
 
 - Python model gateway: `ModelGatewayDependencies` gains `checker` and `cache`, and
@@ -37,6 +40,16 @@ All notable changes to this project are recorded here. The format follows
   the collaborator the factory dropped.
 
 ### Added
+
+- Python token ledger (`techai-webutils` 0.21.0): `TokenLedger.admit(scope)` counts one
+  request against each scope node's `rpm` (a new abstract method: a custom backend must
+  implement it; the stub allows) and `clients/decorators/quota_gate.admit_or_raise` is the
+  once-per-query gate that applies a `BudgetPolicy`, counts the outcome and records the
+  refusal. `TokenLedger.record_refusal(scope, step, reason, binding)` (a new abstract method;
+  the stub discards it) appends a zero-token `operation=refusal` entry to the
+  usage stream and touches no counter. `TokenAccountingProxy` counts every refused call and
+  records it before raising `QuotaExceededError`; a failure to record is logged, counted in
+  `token_ledger_record_failed_total` and never replaces the error.
 
 - Python model gateway: the `historical` ranker and complete route decisions
   (`techai-webutils` 0.20.16). Ranker kind `historical` reorders `cost_aware`'s candidates

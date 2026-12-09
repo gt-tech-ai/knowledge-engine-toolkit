@@ -1,4 +1,4 @@
-"""AI-band decorators: span enrichment, audit, accounting, usage taps, eval sampling.
+"""AI-band decorators: span enrichment, audit, accounting, quota gate, usage taps, eval.
 
 The semantic cache's read-through proxy lives with its family, in
 ``clients.semantic_cache``.
@@ -13,6 +13,7 @@ from techai_webutils.clients.decorators.eval_sampling import (
     EvalSamplingOptions,
     EvalSamplingProxy,
 )
+from techai_webutils.clients.decorators.quota_gate import admit_or_raise
 from techai_webutils.clients.decorators.token_accounting import (
     TokenAccountingProxy,
     usage_from_llm,
@@ -28,6 +29,7 @@ __all__ = [
     "EvalSamplingProxy",
     "TokenAccountingProxy",
     "UsageTapProvider",
+    "admit_or_raise",
     "tap_usage",
     "usage_from_llm",
 ]
