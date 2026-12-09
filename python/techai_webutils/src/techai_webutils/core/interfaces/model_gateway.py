@@ -51,6 +51,9 @@ class RouteContext:
     only."""
     user_id: str = ""
     """The end user making the call (empty for a system call); attribution only."""
+    conversation_id: str = ""
+    """The conversation the call belongs to; empty makes the call ineligible for a
+    sticky plan."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,11 +104,50 @@ class RouteDecision:
     estimated_cost: Decimal | None = None
     """The plan's estimated cost of the call, in US dollars."""
     actual_cost: Decimal | None = None
-    """The call's cost from the provider's usage, in US dollars."""
+    """The call's cost from the provider's usage, in US dollars (``None`` when the model
+    is unpriced or nothing was served)."""
     tokens: int = 0
     """Input plus output tokens the call used."""
+    tokens_in: int = 0
+    """Input tokens the call used."""
+    tokens_out: int = 0
+    """Output tokens the call used."""
+    ttft_ms: int | None = None
+    """Milliseconds from planning to a stream's first item; ``None`` for a completion."""
+    latency_ms: int = 0
+    """Milliseconds from planning to the end of the call (a stream's last item)."""
     outcome: str = ""
-    """How the answer was judged afterwards (filled by later feedback)."""
+    """How the call ended: ``ok``, ``failed`` (every endpoint failed, or a permanent
+    error), ``escalated`` (served after a step up) or ``cancelled`` (a stream the
+    caller closed early); empty before it runs."""
+    selection_propensity: float = 1.0
+    """The probability the ranker put the served-first candidate first (1.0 for a
+    deterministic ranker or a decider that is not a ranker); off-policy evaluation
+    weighs each decision by it."""
+    served_rank: int = 0
+    """The served endpoint's position in ``candidates`` (0 is the first choice)."""
+    ranker_version: str = ""
+    """The ranker (and its prior snapshot) that ordered the candidates."""
+    classifier_version: str = ""
+    """The classifier (and its artifact version) that chose the route."""
+    shadow_task_class: str = ""
+    """The shadow classifier's class for the same request (empty without one)."""
+    shadow_classifier_version: str = ""
+    """The shadow artifact's version."""
+    agreed: bool | None = None
+    """On a shadow decision: whether it chose the live decision's first model;
+    ``None`` when nothing was compared."""
+    cost_delta: Decimal | None = None
+    """On a shadow decision: its first model's estimated cost minus the live one's,
+    in US dollars; ``None`` when either is unpriced."""
+    escalation_reason: str = ""
+    """Why the call escalated (``low_confidence``, ``planner``, ``check_rejected``) or
+    why it could not (``escalation_blocked_by_cap``); empty when it did not try."""
+    check_verdict: str = ""
+    """The post-check's verdict: ``ok``, ``rejected``, or ``skipped`` (it timed out or
+    failed, so the draft was sent unchecked); empty when no check ran."""
+    sticky: bool = False
+    """Whether the plan came from the conversation's sticky-plan cache."""
 
 
 RouteContextProvider = Callable[[], RouteContext]

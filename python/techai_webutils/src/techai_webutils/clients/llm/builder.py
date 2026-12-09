@@ -1,9 +1,11 @@
 """Config-selected LLM provider factory (foundation/logger ``NewFromConfig`` pattern).
 
-``LlmConfig.kind`` selects a stub, a local Ollama model, AWS Bedrock or any
-OpenAI-compatible ``/v1/chat/completions`` server; the model id is the consumer's choice
-(there is no built-in default). Unknown kinds fail loudly. The Bedrock client is imported
-lazily so the stub path never loads the AWS SDK.
+``LlmConfig.kind`` selects a stub, a local Ollama model, AWS Bedrock, any
+OpenAI-compatible ``/v1/chat/completions`` server, or a model provider's public API
+directly (``anthropic``, ``openai``, ``google``, ``openrouter``, each keyed by
+``LlmConfig.api_key``); the model id is the consumer's choice (there is no built-in
+default). Unknown kinds fail loudly. The Bedrock client is imported lazily so the stub
+path never loads the AWS SDK.
 """
 
 from __future__ import annotations
@@ -13,6 +15,8 @@ from typing import TYPE_CHECKING, cast
 
 import httpx
 
+from techai_webutils.clients.llm.anthropic import new_anthropic_provider
+from techai_webutils.clients.llm.hosted import HOSTED, new_hosted_provider
 from techai_webutils.clients.llm.openai_compatible import OpenAICompatibleLlmProvider
 from techai_webutils.clients.llm.stub import StubLlmProvider
 from techai_webutils.core.errors import AppValueError
@@ -35,7 +39,7 @@ __all__ = ["LlmConfig", "LlmKind", "LlmThinking", "new_llm_from_config"]
 """``LlmConfig``, ``LlmKind`` and ``LlmThinking`` live in ``core.types.llm`` and are
 re-exported here, the factory's home."""
 
-_MODEL_KINDS = frozenset({LlmKind.OLLAMA, LlmKind.BEDROCK, LlmKind.OPENAI_COMPATIBLE})
+_MODEL_KINDS = frozenset(set(LlmKind) - {LlmKind.STUB})
 """The kinds that need ``LlmConfig.model`` (every kind but the stub)."""
 
 
@@ -84,21 +88,22 @@ def _build_bedrock(config: LlmConfig) -> LLMProvider:
 
 
 def new_llm_from_config(config: LlmConfig) -> LLMProvider:
-    """Build the stub, ollama, bedrock or openai_compatible LLMProvider.
+    """Build the LLMProvider ``config.kind`` names.
 
-    The ollama, bedrock and openai_compatible kinds require ``config.model``
-    (``ValueError`` when empty): there is no built-in default, and a provider with no
-    model would only fail on its first request.
+    Every kind but the stub requires ``config.model`` (``AppValueError`` when empty):
+    there is no built-in default, and a provider with no model would only fail on its
+    first request. The direct-provider kinds also require ``config.api_key``.
 
     Args:
         config: Selects the backend and carries its settings.
 
     Returns:
-        The stub, ollama, bedrock or openai_compatible LLMProvider.
+        The provider for ``config.kind``.
 
     Raises:
         AppValueError: ``config.kind`` llm kind requires a model id, got empty; unknown
-            llm kind: ``config.kind``.
+            llm kind: ``config.kind``. A callee raises it for a direct-provider kind with
+            no api key.
 
     """
     if config.kind is LlmKind.STUB:
@@ -132,5 +137,9 @@ def new_llm_from_config(config: LlmConfig) -> LLMProvider:
         )
     if config.kind is LlmKind.BEDROCK:
         return _build_bedrock(config)
+    if config.kind is LlmKind.ANTHROPIC:
+        return new_anthropic_provider(config)
+    if config.kind in HOSTED:
+        return new_hosted_provider(config)
     msg = f"unknown llm kind: {config.kind!r}"
     raise AppValueError(msg)

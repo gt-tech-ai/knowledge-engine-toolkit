@@ -140,6 +140,11 @@ class SQSConfig:
     attributes_timeout_seconds: float = 5.0
     """Timeout of the subscribe-time ``GetQueueAttributes`` call (run only when a
     ``DeliveryConfig`` setting needs it)."""
+    fair_queues: frozenset[str] = frozenset()
+    """Topics whose queue is an SQS fair queue: a keyed publish to one sends its group
+    (else its key) as ``MessageGroupId``, so the queue shares consumers between groups.
+    A standard queue needs no attribute to be fair; empty (the default) sends no group
+    id anywhere."""
 
     def queue_url_for(self, topic: str) -> str:
         """Return the queue URL ``topic`` is sent to and received from.

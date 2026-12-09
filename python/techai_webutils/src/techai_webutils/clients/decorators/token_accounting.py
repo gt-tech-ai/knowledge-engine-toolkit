@@ -13,19 +13,31 @@ A transparent ``__getattr__`` proxy over an ``LLMProvider``, a ``ModelGateway`` 
    ``QuotaExceededError`` **before** the inner call; ``shadow`` serves and counts
    ``ai_budget_would_exceed_total``;
 3. awaits the inner call, then records one ``UsageRecord`` priced from the injected
-   ``PriceTable`` — a stream once its terminal ``StreamUsage`` arrives. An unpriced model
-   records ``cost_usd=0`` with ``pricing_version="missing"`` and is counted; a call the
-   semantic cache answered (``served_from_cache()``) records one zero-token
-   ``<step>.cache_hit`` usage instead.
+   ``PriceTable`` — a stream once its terminal ``StreamUsage`` arrives. The record's
+   ``operation`` is the call kind (``CallKind``: ``llm_complete``, ``llm_stream``,
+   ``embed``), its ``step`` the pipeline step, its ``latency_ms`` the call's wall time
+   (read from the injected monotonic ``timer``) and its ``route`` the gateway's decision
+   when one served the call. A call the gateway routed is priced under the catalog id it
+   chose when the price table has one (``pricing_model``), else under the model the
+   provider reports. An unpriced model records ``cost_usd=0`` with
+   ``pricing_version="missing"`` and is counted; a call the semantic cache answered
+   (``served_from_cache()``) records one zero-token usage with ``cache_hit=True``.
+
+A refused call (step 2) is counted and recorded too: ``ledger.record_refusal`` appends a
+zero-token ``refusal`` entry carrying the step, the machine reason and the binding limit.
 
 Recording never raises into the caller. Metrics:
-``ai_tokens_total{org,workspace,model,type}``, ``ai_cost_usd_total{org,workspace,model}``.
+``ai_tokens_total{org,workspace,model,type}``, ``ai_cost_usd_total{org,workspace,model}``,
+``ai_budget_would_exceed_total{org,outcome,reason}`` (``served`` in shadow mode,
+``refused`` before ``QuotaExceededError``).
 Every other attribute passes through untouched.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import functools
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -36,12 +48,15 @@ from opentelemetry import trace
 from techai_webutils.core.errors import QuotaExceededError
 from techai_webutils.core.interfaces.embedding import EmbeddingResult
 from techai_webutils.core.interfaces.llm import LLMResponse, StreamUsage
+from techai_webutils.core.interfaces.model_gateway import current_route_decision
 from techai_webutils.core.interfaces.semantic_cache import (
     served_from_cache,
     set_served_from_cache,
 )
 from techai_webutils.core.interfaces.token_ledger import (
     LEDGER_UNAVAILABLE_REASON,
+    CallKind,
+    RouteRecord,
     UsageRecord,
 )
 from techai_webutils.foundation.logger.logger import get_logger
@@ -52,6 +67,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
     from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
+    from techai_webutils.core.interfaces.model_gateway import RouteDecision
     from techai_webutils.core.interfaces.token_ledger import (
         BudgetDecision,
         TokenLedger,
@@ -95,6 +111,12 @@ class UsageStamp:
     ts: datetime
     """The ``ts`` value of ``usage_from_llm``."""
 
+    latency_ms: int = 0
+    """The call's wall time in milliseconds."""
+
+    route: RouteRecord | None = None
+    """How the gateway routed the call (``None`` when none did)."""
+
 
 def usage_from_llm(
     scope: UsageScope,
@@ -106,8 +128,10 @@ def usage_from_llm(
     """Return the ``UsageRecord`` for one model call's result.
 
     A completion or stream reports input and output tokens; a list of embeddings reports
-    their summed ``token_count`` as ``embed_tokens``. An unpriced model costs ``0`` under
-    ``pricing_version="missing"``.
+    their summed ``token_count`` as ``embed_tokens``. The ``operation`` is the call kind
+    the result's type implies (a ``StreamUsage`` is ``llm_stream``). A call whose route
+    names a catalog id the price table prices is priced under it (``pricing_model``). An
+    unpriced model costs ``0`` under ``pricing_version="missing"``.
 
     Args:
         scope: Who the usage is billed to.
@@ -123,11 +147,20 @@ def usage_from_llm(
     if isinstance(result, list):
         model = result[0].model if result else ""
         counts = (0, 0, sum(r.token_count for r in result))
+        kind = CallKind.EMBED
     else:
         model = result.model
         counts = (result.input_tokens, result.output_tokens, 0)
+        kind = (
+            CallKind.LLM_STREAM
+            if isinstance(result, StreamUsage)
+            else CallKind.LLM_COMPLETE
+        )
+    priced_as = model
+    if options.route is not None and options.route.served_model in prices.prices:
+        priced_as = options.route.served_model
     cost = estimate_cost(
-        model,
+        priced_as,
         prices,
         input_tokens=counts[0],
         output_tokens=counts[1],
@@ -136,7 +169,7 @@ def usage_from_llm(
     return UsageRecord(
         scope=scope,
         model=model,
-        operation=step,
+        operation=kind,
         input_tokens=counts[0],
         output_tokens=counts[1],
         embed_tokens=counts[2],
@@ -144,7 +177,45 @@ def usage_from_llm(
         cost_usd=cost if cost is not None else Decimal(0),
         pricing_version=prices.version if cost is not None else MISSING_PRICING,
         trace_id=options.trace_id,
+        step=step,
+        latency_ms=options.latency_ms,
+        route=options.route,
+        pricing_model=priced_as if priced_as != model else "",
     )
+
+
+def _route_record(decision: RouteDecision | None) -> RouteRecord | None:
+    """Return the ``RouteRecord`` of a gateway's decision, or ``None`` without one.
+
+    Args:
+        decision: The decision the gateway left for the call.
+
+    Returns:
+        The record of ``decision``.
+
+    """
+    if decision is None:
+        return None
+    return RouteRecord(
+        decider=decision.decider,
+        reason=decision.reason,
+        confidence=decision.confidence,
+        escalated=decision.escalated,
+        task_class=decision.route,
+        served_model=decision.model_id,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Mark:
+    """The state read before a call starts: when it did and the gateway decision then."""
+
+    started: float
+    """The monotonic reading the call started at."""
+
+    route_before: RouteDecision | None
+    """The route decision visible before the call; a decision that is still this object
+    afterwards was left by an earlier call, not this one."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -172,6 +243,10 @@ class TokenAccountingOptions:
     clock: Callable[[], datetime] = _utcnow
     """Returns the usage timestamp (injected for tests)."""
 
+    timer: Callable[[], float] = time.monotonic
+    """Returns monotonic seconds; a call's ``latency_ms`` is the difference across it
+    (injected for tests)."""
+
 
 @final
 class TokenAccountingProxy:
@@ -192,6 +267,7 @@ class TokenAccountingProxy:
         self._policy = options.policy
         self._step = options.step
         self._clock = options.clock
+        self._timer = options.timer
         self._logger = get_logger("token_accounting")
         self._counters: dict[str, MetricCounter] = {}
         if options.metrics is not None:
@@ -208,8 +284,8 @@ class TokenAccountingProxy:
                 ),
                 (
                     "ai_budget_would_exceed_total",
-                    "Calls served over budget in shadow mode.",
-                    ["org"],
+                    "Calls over budget by outcome: served (shadow) or refused.",
+                    ["org", "outcome", "reason"],
                 ),
                 ("ai_budget_check_failed_total", "Budget checks that failed open.", []),
                 (
@@ -288,13 +364,55 @@ class TokenAccountingProxy:
         verdict = decide(self._policy, decision, error)
         if verdict.serve:
             if verdict.would_exceed:
-                self._count("ai_budget_would_exceed_total", org=scope.org_id)
+                self._count(
+                    "ai_budget_would_exceed_total",
+                    org=scope.org_id,
+                    outcome="served",
+                    reason=verdict.reason,
+                )
             return scope
+        self._count(
+            "ai_budget_would_exceed_total",
+            org=scope.org_id,
+            outcome="refused",
+            reason=verdict.reason,
+        )
+        await self._record_refusal(
+            scope, verdict.reason, decision.binding if decision is not None else ""
+        )
         msg = f"AI budget exhausted for organization {scope.org_id}"
         raise QuotaExceededError(msg, org_id=scope.org_id, reason=verdict.reason)
 
+    async def _record_refusal(self, scope: UsageScope, reason: str, binding: str) -> None:
+        """Record the refused call on the ledger; log a failure, never raise it.
+
+        Args:
+            scope: Who the refused call was charged to.
+            reason: The machine reason.
+            binding: The limit that refused (empty when unknown).
+
+        """
+        try:
+            await self._ledger.record_refusal(scope, self._step, reason, binding)
+        except Exception:
+            self._logger.warning(
+                "budget refusal record failed", org_id=scope.org_id, exc_info=True
+            )
+
+    def _mark(self) -> _Mark:
+        """Return the state a call starts from.
+
+        Returns:
+            The monotonic reading and the route decision visible now.
+
+        """
+        return _Mark(started=self._timer(), route_before=current_route_decision())
+
     def _usage(
-        self, scope: UsageScope, result: LLMResponse | StreamUsage | list[EmbeddingResult]
+        self,
+        scope: UsageScope,
+        result: LLMResponse | StreamUsage | list[EmbeddingResult],
+        mark: _Mark,
     ) -> UsageRecord:
         """Return the call's usage.
 
@@ -303,46 +421,52 @@ class TokenAccountingProxy:
         Args:
             scope: Who the usage is billed to.
             result: The call's response, stream usage or embeddings.
+            mark: The state the call started from.
 
         Returns:
             The call's usage: priced tokens.
 
         """
+        latency_ms = round((self._timer() - mark.started) * 1000)
+        decision = current_route_decision()
+        route = (
+            _route_record(decision)
+            if decision is not mark.route_before and not isinstance(result, list)
+            else None
+        )
+        stamp = UsageStamp(
+            trace_id=_trace_id(), ts=self._clock(), latency_ms=latency_ms, route=route
+        )
+        usage = usage_from_llm(scope, self._step, result, self._prices, options=stamp)
         if not served_from_cache():
-            return usage_from_llm(
-                scope,
-                self._step,
-                result,
-                self._prices,
-                options=UsageStamp(trace_id=_trace_id(), ts=self._clock()),
-            )
-        if isinstance(result, list):
-            model = result[0].model if result else ""
-        else:
-            model = result.model
-        return UsageRecord(
-            scope=scope,
-            model=model,
-            operation=f"{self._step}.cache_hit",
+            return usage
+        return dataclasses.replace(
+            usage,
             input_tokens=0,
             output_tokens=0,
-            ts=self._clock(),
+            embed_tokens=0,
+            cost_usd=Decimal(0),
             pricing_version=self._prices.version,
-            trace_id=_trace_id(),
+            pricing_model="",
+            cache_hit=True,
         )
 
     async def _record(
-        self, scope: UsageScope, result: LLMResponse | StreamUsage | list[EmbeddingResult]
+        self,
+        scope: UsageScope,
+        result: LLMResponse | StreamUsage | list[EmbeddingResult],
+        mark: _Mark,
     ) -> None:
         """Count and record one call's usage; log a failure, never raise it.
 
         Args:
             scope: Who the usage is billed to.
             result: The call's response, stream usage or embeddings.
+            mark: The state the call started from.
 
         """
         try:
-            record = self._usage(scope, result)
+            record = self._usage(scope, result, mark)
             self._emit(record)
             await self._ledger.record(record)
         except Exception:
@@ -389,11 +513,12 @@ class TokenAccountingProxy:
         @functools.wraps(attr)
         async def call(*args: object, **kwargs: object) -> object:
             scope = await self._gate()
+            mark = self._mark()
             result = await cast("Callable[..., Awaitable[object]]", attr)(*args, **kwargs)
             if scope is not None:
                 usage = [result] if isinstance(result, EmbeddingResult) else result
                 await self._record(
-                    scope, cast("LLMResponse | list[EmbeddingResult]", usage)
+                    scope, cast("LLMResponse | list[EmbeddingResult]", usage), mark
                 )
             return result
 
@@ -423,11 +548,12 @@ class TokenAccountingProxy:
             *args: object, **kwargs: object
         ) -> AsyncIterator[str | StreamUsage]:
             scope = await self._gate()
+            mark = self._mark()
             opener = cast(
                 "Callable[..., Awaitable[AsyncIterator[str | StreamUsage]]]", source
             )
             items = await opener(*args, **kwargs)
-            return self._relay(items, scope, keep_usage=keep_usage)
+            return self._relay(items, scope, mark, keep_usage=keep_usage)
 
         return stream
 
@@ -435,6 +561,7 @@ class TokenAccountingProxy:
         self,
         items: AsyncIterator[str | StreamUsage],
         scope: UsageScope | None,
+        mark: _Mark,
         *,
         keep_usage: bool,
     ) -> AsyncIterator[str | StreamUsage]:
@@ -448,6 +575,7 @@ class TokenAccountingProxy:
         Args:
             items: The inner stream.
             scope: Who the usage is billed to; ``None`` records nothing.
+            mark: The state the call started from.
             keep_usage: Whether to re-yield the ``StreamUsage`` item.
 
         Yields:
@@ -462,4 +590,4 @@ class TokenAccountingProxy:
                     continue
             yield item
         if scope is not None and usage is not None:
-            await self._record(scope, usage)
+            await self._record(scope, usage, mark)

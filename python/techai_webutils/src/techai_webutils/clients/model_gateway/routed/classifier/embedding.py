@@ -26,9 +26,13 @@ if TYPE_CHECKING:
     )
     from techai_webutils.core.interfaces.embedding import EmbeddingProvider
     from techai_webutils.core.interfaces.model_gateway import RouteContext
+    from techai_webutils.core.types.route_classifier import QueryEmbedding
     from techai_webutils.core.types.routing import Route
 
 logger = get_logger(__name__)
+
+_KIND = "embedding"
+"""The name this classifier reports as ``Classification.classifier``."""
 
 
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
@@ -114,17 +118,28 @@ class EmbeddingRouteClassifier:
             scores[name] = sum(best) / len(best)
         return scores
 
-    async def classify(self, ctx: RouteContext, query: str) -> Classification:
+    async def classify(
+        self,
+        ctx: RouteContext,
+        query: str,
+        *,
+        embedding: QueryEmbedding | None = None,
+    ) -> Classification:
         """Return the most similar route above its threshold, else the step's route.
 
         Args:
             ctx: The request's routing context.
             query: The query.
+            embedding: Ignored: the exemplars were embedded by this classifier's own
+                embedder, so the query is embedded by it too (the per-request memo
+                makes that free when the caller used the same model).
 
         Returns:
-            The most similar route above its threshold, else the step's route.
+            The most similar route above its threshold, else the step's route, with the
+            gap to the runner-up as ``margin``.
 
         """
+        del embedding
         fallback = await self._fallback.classify(ctx, query)
         try:
             if self._exemplars is None:
@@ -132,11 +147,19 @@ class EmbeddingRouteClassifier:
             vector = (await self._embedding.embed(query, input_type="query")).embedding
         except Exception:
             logger.exception("classify failed")
-            return Classification(route=fallback.route, confidence=0.0, degraded=True)
+            return Classification(
+                route=fallback.route,
+                confidence=0.0,
+                degraded=True,
+                classifier=_KIND,
+            )
         scores = self._scores(vector)
         if not scores:
             return fallback
+        ranked = sorted(scores.values(), reverse=True)
+        margin = ranked[0] - ranked[1] if len(ranked) > 1 else ranked[0]
         best = max(scores, key=lambda name: scores[name])
-        if scores[best] >= self._routes[best].threshold:
-            return Classification(route=best, confidence=scores[best])
-        return Classification(route=fallback.route, confidence=scores[best])
+        route = best if scores[best] >= self._routes[best].threshold else fallback.route
+        return Classification(
+            route=route, confidence=scores[best], margin=margin, classifier=_KIND
+        )

@@ -1,7 +1,10 @@
 """Domain error to gRPC status code mapper.
 
 Maps ``AppError`` codes to gRPC status codes and client-safe messages from the error-code
-taxonomy (``core/errors/codes.py``), the same source as Go's ``clients/rpc/wire``.
+taxonomy (``core/errors/codes.py``), the same source as Go's ``clients/rpc/wire``. A quota
+refusal also carries its machine reason as a standard ``google.rpc.ErrorInfo`` in the
+status details (``status_trailers``), which every gRPC language reads natively (Go
+``status.FromError(err).Details()``).
 """
 
 from __future__ import annotations
@@ -9,13 +12,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import grpc
+from google.protobuf.any_pb2 import Any as AnyProto
+from google.rpc.error_details_pb2 import ErrorInfo
+from google.rpc.status_pb2 import Status
 
 from techai_webutils.core.errors.codes import (
     FIXED_CLIENT_MESSAGE,
     GRPC_STATUS,
     SAFE_MESSAGE,
 )
-from techai_webutils.core.errors.errors import AppError, ErrorCode
+from techai_webutils.core.errors.errors import AppError, ErrorCode, QuotaExceededError
 
 if TYPE_CHECKING:
     from techai_webutils.core.interfaces.logger import Logger
@@ -40,6 +46,43 @@ _FIXED_CLIENT_MESSAGE: dict[ErrorCode, str] = {
 The taxonomy's ``fixed_client_message`` codes, each answered with its ``SAFE_MESSAGE``:
 the fixed string strips any provider or implementation detail that must never reach a
 client (the raw text is still recorded server-side). """
+
+
+QUOTA_ERROR_DOMAIN = "quota.knowledge-engine"
+"""The ``ErrorInfo.domain`` of a quota refusal's details: the reason codes it carries
+(``budget_exhausted``, ``quota_exceeded``, ``rate_limited``, …) are the engine's."""
+
+STATUS_DETAILS_KEY = "grpc-status-details-bin"
+"""The trailing-metadata key gRPC carries a serialized ``google.rpc.Status`` under."""
+
+
+def status_trailers(
+    err: Exception, code: grpc.StatusCode, message: str
+) -> tuple[tuple[str, bytes], ...]:
+    """Return the trailing metadata that carries ``err``'s machine reason, if it has one.
+
+    A ``QuotaExceededError`` becomes one ``google.rpc.Status`` (``code`` and ``message``,
+    which must match the call's own status, or a Go caller rejects the details) holding
+    an ``ErrorInfo{reason, domain=QUOTA_ERROR_DOMAIN}``. The reason is a machine code
+    already safe for the caller; no other detail (the org id) is sent. Any other error
+    carries nothing.
+
+    Args:
+        err: The handler's exception.
+        code: The status code the call aborts with.
+        message: The status message the call aborts with.
+
+    Returns:
+        ``((STATUS_DETAILS_KEY, <serialized Status>),)``, or ``()``.
+
+    """
+    if not isinstance(err, QuotaExceededError):
+        return ()
+    info = ErrorInfo(reason=str(err.details.get("reason", "")), domain=QUOTA_ERROR_DOMAIN)
+    packed = AnyProto()
+    _ = packed.Pack(info)
+    status = Status(code=code.value[0], message=message, details=[packed])
+    return ((STATUS_DETAILS_KEY, status.SerializeToString()),)
 
 
 def safe_status(err: AppError) -> tuple[grpc.StatusCode, str]:
@@ -99,7 +142,8 @@ def abort_with_error(
 ) -> None:
     """Set gRPC error status on the servicer context and abort.
 
-    Convenience wrapper combining ``to_grpc_status`` with ``context.abort``.
+    Convenience wrapper combining ``to_grpc_status`` with ``context.abort``; a quota
+    refusal's reason rides the trailing metadata (``status_trailers``).
 
     Args:
         context: The servicer context.
@@ -108,4 +152,7 @@ def abort_with_error(
 
     """
     code, message = to_grpc_status(err, logger)
+    trailers = status_trailers(err, code, message)
+    if trailers:
+        context.set_trailing_metadata(trailers)
     context.abort(code, message)

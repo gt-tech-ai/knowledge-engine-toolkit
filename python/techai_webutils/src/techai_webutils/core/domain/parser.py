@@ -11,11 +11,14 @@ dataclasses of scalars/lists so a boundary DTO is "a queue message waiting to ha
 stage's checkpoint artifact and hand-off), tagged with ``PARSED_FORMAT_VERSION``; a reader
 accepts its own version and the one before (N/N-1). ``join_parsed`` joins the parts of a
 document parsed in page ranges (``PagedParser``) back into one, and ``page_spans`` says
-where each page's text sits in that document's markdown.
+where each page's text sits in that document's markdown. ``page_index`` and
+``page_range_of`` turn offsets in that markdown into the pages they sit on
+(``core.interfaces.chunker.with_page_ranges`` stamps them onto chunks).
 """
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, cast
@@ -210,6 +213,50 @@ def page_spans(document: ParsedDocument) -> tuple[PageSpan, ...]:
         cursor = start + len(text)
         spans.append(PageSpan(page.page_number, start, cursor))
     return tuple(spans)
+
+
+def page_index(spans: Sequence[PageSpan], offset: int) -> int:
+    """Return the index in ``spans`` of the page ``offset`` sits on.
+
+    That is the last page starting at or before ``offset``, so text in a gap between two
+    located pages belongs to the page before it, and an offset before the first page
+    belongs to the first.
+
+    Args:
+        spans: The document's page spans, ascending (``page_spans``); not empty.
+        offset: An offset in the document's markdown.
+
+    Returns:
+        The page's index in ``spans``; 0 for an offset before the first page.
+
+    """
+    return max(bisect_right(spans, offset, key=lambda span: span.start) - 1, 0)
+
+
+def page_range_of(
+    spans: Sequence[PageSpan], start: int, end: int
+) -> tuple[int, int] | None:
+    """Return the first and last page a chunk ``[start, end)`` sits on.
+
+    Pages follow ``page_index``, the last page from the chunk's last character
+    (``end - 1``), so a chunk ending where a page starts stays on the page before.
+
+    Args:
+        spans: The document's page spans, ascending (``page_spans``).
+        start: The chunk's first offset.
+        end: One past the chunk's last offset.
+
+    Returns:
+        ``(page_start, page_end)`` as page numbers, or ``None`` when the document has no
+        spans (every format but PDF) or the chunk has a negative offset (a chunk the
+        text does not contain verbatim).
+
+    """
+    if not spans or start < 0 or end < 0:
+        return None
+    first = spans[page_index(spans, start)].page_number
+    last = spans[page_index(spans, max(end - 1, start))].page_number
+    return first, last
 
 
 def _first_page(part: ParsedDocument) -> int:

@@ -29,6 +29,10 @@ from techai_webutils.core.errors import AppError, ErrorCode, UnavailableError
 from techai_webutils.core.interfaces.metrics import MetricsProvider
 from techai_webutils.core.interfaces.model_gateway import RouteContext
 from techai_webutils.core.interfaces.routing import RoutePlanner, RouteTransport
+from techai_webutils.core.types.route_classifier import (
+    QueryEmbedding,
+    ShadowClassification,
+)
 from techai_webutils.core.types.routing import PlanInput, PlanRequest, RoutingPlan
 
 _EXPECTED_AWAIT_COUNT = 2
@@ -391,3 +395,62 @@ async def test_overlord_planner_sends_the_team_and_user(
         ("team-1", "user-1"),
         ("", ""),
     ]
+
+
+@pytest.mark.asyncio
+async def test_overlord_planner_forwards_the_embedding_and_reads_the_shadow_verdict(
+    catalog_raw: dict[str, object], routes_raw: dict[str, object]
+) -> None:
+    """Test that the remote plan gets the embedding and returns the shadow verdict.
+
+    **Why this test is important:**
+      - The Overlord's trained student classifies the query embedding the caller already
+        computed; dropping it forces a cold fallback on every request, and dropping the
+        shadow verdict leaves the next artifact's promotion with nothing to compare.
+
+    **What it tests:**
+      - an input with an embedding → the ``PlanRequest`` carries its vector and model
+      - the remote plan's shadow verdict, propensity and versions land on the ``Plan``
+
+    Args:
+        catalog_raw: A catalog: Sonnet (two regions), Haiku.
+        routes_raw: Routes named for the steps: generate → Sonnet (then Haiku).
+
+    """
+    verdict = ShadowClassification(route="extract", confidence=0.7, artifact_version="a2")
+    transport = _transport(
+        RoutingPlan(
+            task_class="lookup",
+            model_id="anthropic/haiku",
+            shadow_classification=verdict,
+            selection_propensity=0.4,
+            ranker_version="historical@p1",
+            classifier_version="distilled@a1",
+        )
+    )
+    planner, catalog = _planner(catalog_raw, routes_raw, transport)
+    embedded = PlanInput(
+        query="how long is the refund window",
+        candidates=catalog.refs,
+        embedding=QueryEmbedding((0.5, -0.25), "titan-v2"),
+    )
+
+    plan = await planner.plan(_CTX, embedded)
+
+    sent = [
+        cast("list[object]", call.args)[0]
+        for call in cast(
+            "list[object]", cast("AsyncMock", transport.route).await_args_list
+        )
+    ]
+    request = cast("PlanRequest", sent[0])
+    assert (request.query_embedding, request.embedding_model_id) == (
+        (0.5, -0.25),
+        "titan-v2",
+    )
+    assert plan.shadow_classification == verdict
+    assert (plan.selection_propensity, plan.ranker_version, plan.classifier_version) == (
+        0.4,
+        "historical@p1",
+        "distilled@a1",
+    )

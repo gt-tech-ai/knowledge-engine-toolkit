@@ -4,19 +4,22 @@ The embedding-granularity chunk seam a ``KnowledgeBase`` indexer applies per ind
 (NOT a standalone stage — an index-stage collaborator). Config-selected backends in
 ``techai_webutils.clients.chunking`` satisfy it. A structure-aware backend (the
 ``sentence`` kind) also satisfies ``StructuredChunker``: each chunk keeps its source span,
-section path, element type and the entities inside it. Imported by full submodule path
+section path, element type and the entities inside it. ``with_page_ranges`` stamps the
+source pages onto the chunks a chunker left unranged. Imported by full submodule path
 (not re-exported from ``core.interfaces``).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+from techai_webutils.core.domain import page_range_of
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from techai_webutils.core.domain import Turn
+    from techai_webutils.core.domain import PageSpan, Turn
     from techai_webutils.core.interfaces.annotator import Entity
 
 
@@ -74,6 +77,38 @@ class StructuredChunk:
     does not track pages, or a document that has none."""
     page_end: int | None = None
     """The last source page the chunk touches; ``None`` when ``page_start`` is."""
+
+
+def with_page_ranges(
+    chunks: Sequence[StructuredChunk], spans: Sequence[PageSpan]
+) -> list[StructuredChunk]:
+    """Return ``chunks`` with the pages of each unranged chunk filled in.
+
+    A chunk that already carries ``page_start`` keeps it (its chunker tracked pages
+    itself), and a chunk ``page_range_of`` cannot place stays unranged. The input chunks
+    are not changed: a stamped chunk is a new object.
+
+    Args:
+        chunks: The chunks of one document, with offsets into its markdown.
+        spans: That document's page spans (``core.domain.page_spans``).
+
+    Returns:
+        The chunks, in order, each ranged where its pages are known.
+
+    """
+    stamped: list[StructuredChunk] = []
+    for chunk in chunks:
+        pages = (
+            None
+            if chunk.page_start is not None
+            else page_range_of(spans, chunk.start, chunk.end)
+        )
+        stamped.append(
+            chunk
+            if pages is None
+            else replace(chunk, page_start=pages[0], page_end=pages[1])
+        )
+    return stamped
 
 
 @runtime_checkable

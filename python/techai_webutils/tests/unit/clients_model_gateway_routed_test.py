@@ -21,11 +21,14 @@ from techai_webutils.clients.model_gateway.routed.catalog import (
     ModelCatalog,
     parse_routes,
 )
-from techai_webutils.clients.model_gateway.routed.gateway import RoutedGatewayDependencies
+from techai_webutils.clients.model_gateway.routed.dependencies import (
+    RoutedGatewayDependencies,
+)
 from techai_webutils.clients.model_gateway.routed.policy_store import (
     routing_policy_store_from_config,
 )
 from techai_webutils.core.errors import AppError, ErrorCode, UnavailableError
+from techai_webutils.core.interfaces.cache import Cache
 from techai_webutils.core.interfaces.embedding import EmbeddingProvider, EmbeddingResult
 from techai_webutils.core.interfaces.llm import LLMMessage, LLMProvider
 from techai_webutils.core.interfaces.model_gateway import (
@@ -33,7 +36,11 @@ from techai_webutils.core.interfaces.model_gateway import (
     RouteContext,
     current_route_decision,
 )
-from techai_webutils.core.interfaces.routing import RoutePlanner, RoutingPolicyStore
+from techai_webutils.core.interfaces.routing import (
+    RouteChecker,
+    RoutePlanner,
+    RoutingPolicyStore,
+)
 from techai_webutils.core.types.routing import RoutingPolicy
 
 if TYPE_CHECKING:
@@ -486,4 +493,54 @@ def test_cost_aware_gateway_without_prices_fails_at_boot(
             ),
         )
 
+    assert excinfo.value.code == ErrorCode.INVALID_INPUT
+
+
+def test_factory_forwards_the_checker_and_the_plan_cache_store(
+    catalog_raw: dict[str, object], routes_raw: dict[str, object]
+) -> None:
+    """Test that the gateway factory hands its checker and cache to the routed gateway.
+
+    **Why this test is important:**
+      - ``escalation.check: overlord`` refuses to boot without a checker and a ``redis``
+        plan cache without a cache; an app builds its gateways through the factory, so a
+        factory that drops either makes both features impossible to turn on.
+
+    **What it tests:**
+      - with ``check: overlord`` and ``plan_cache.kind: redis``, a factory call given a
+        checker and a cache builds a routed gateway
+      - the same config without them still refuses to boot (``INVALID_INPUT``)
+
+    Args:
+        catalog_raw: A catalog: Sonnet (two regions), Haiku.
+        routes_raw: Routes named for the steps: generate → Sonnet (then Haiku).
+
+    """
+    config = GatewayConfig(
+        kind=GatewayKind.ROUTED,
+        routed=RoutedConfig(
+            catalog=catalog_raw,
+            routes=routes_raw,
+            escalation={"enabled": True, "check": "overlord"},
+            plan_cache={"kind": "redis"},
+        ),
+    )
+
+    gateway = new_model_gateway_from_config(
+        config,
+        options=ModelGatewayDependencies(
+            provider_factory=lambda llm: StubLlmProvider(llm.model),
+            checker=MagicMock(spec=RouteChecker),
+            cache=MagicMock(spec=Cache),
+        ),
+    )
+    with pytest.raises(AppError) as excinfo:
+        _ = new_model_gateway_from_config(
+            config,
+            options=ModelGatewayDependencies(
+                provider_factory=lambda llm: StubLlmProvider(llm.model)
+            ),
+        )
+
+    assert isinstance(gateway, RoutedGateway)
     assert excinfo.value.code == ErrorCode.INVALID_INPUT

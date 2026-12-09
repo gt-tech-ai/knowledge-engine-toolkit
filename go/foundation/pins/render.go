@@ -30,6 +30,10 @@ type Config struct {
 	// Timezone is the IANA timezone the schedules are evaluated in.
 	Timezone string `json:"timezone"`
 
+	// MinimumReleaseAge is how long a release must have been published before
+	// Renovate proposes it (e.g. "7 days"; omitted when empty).
+	MinimumReleaseAge string `json:"minimumReleaseAge,omitempty"`
+
 	// Extends lists the shared Renovate presets this config inherits.
 	Extends []string `json:"extends"`
 
@@ -48,6 +52,9 @@ type Config struct {
 
 	// IgnorePaths are path globs Renovate skips (omitted when empty).
 	IgnorePaths []string `json:"ignorePaths,omitempty"`
+
+	// HostRules tune Renovate's requests per registry host (omitted when empty).
+	HostRules []HostRule `json:"hostRules,omitempty"`
 
 	// PRHourlyLimit caps PRs opened per hour (0 = unlimited).
 	PRHourlyLimit int `json:"prHourlyLimit"`
@@ -171,6 +178,8 @@ func Build(ecosystemSet EcosystemSet, policy *Policy) Config {
 		PRConcurrentLimit:   policy.PRConcurrentLimit,
 		Schedule:            slices.Clone(policy.Schedule),
 		Timezone:            policy.Timezone,
+		MinimumReleaseAge:   policy.MinimumReleaseAge,
+		HostRules:           slices.Clone(policy.HostRules),
 		LockFileMaintenance: policy.LockFileMaintenance,
 		PackageRules:        rules,
 		CustomManagers:      gated(ecosystemSet, policy.CustomManagers),

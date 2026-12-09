@@ -256,6 +256,50 @@ class TestVectorRetrievalEngine:
 
     @staticmethod
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("metadata", "page"),
+        [
+            ({"page_start": "3", "page_end": "4"}, 3),
+            ({"page_number": "7", "page_start": "3"}, _EXPECTED_PAGE_NUMBER),
+            ({"page_start": "2.0"}, 2),
+            ({"page_start": "2.5"}, None),
+            ({}, None),
+        ],
+    )
+    async def test_retrieve_cites_a_chunks_page_start_when_it_has_no_page_number(
+        metadata: dict[str, str], page: int | None
+    ) -> None:
+        """A chunk indexed with its page range is cited on its first page.
+
+        Why this test is important:
+          - A sink stores a chunk's pages as ``page_start``/``page_end``, the keys the
+            Bedrock engine already reads; the vector engine read only ``page_number``,
+            which nothing writes, so no OpenSearch or Qdrant citation ever named a page.
+
+        What it tests:
+          - ``page_start`` alone gives the page; ``page_number`` wins over it; a
+            whole-number float reads as the number and a fraction or no key as None.
+
+        Args:
+            metadata: The hit's stored metadata.
+            page: The page the result must cite.
+
+        """
+        hit = VectorSearchResult(
+            document_id="doc-1",
+            chunk_id="doc-1:0",
+            content="c",
+            score=0.9,
+            metadata=metadata,
+        )
+        engine = VectorRetrievalEngine(_embedder(), _store([hit]), "documents")
+
+        [result] = await engine.retrieve("q")
+
+        assert result.page_number == page
+
+    @staticmethod
+    @pytest.mark.asyncio
     async def test_retrieve_warns_when_index_id_names_another_collection() -> None:
         """A per-call index_id the engine cannot honour is logged.
 

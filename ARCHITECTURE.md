@@ -264,16 +264,43 @@ collaborator or zero timeout skips its layer; recovery needs none.
   outermost AI-band decorator over an `LLMProvider`, `ModelGateway` or `EmbeddingProvider`: it reads
   the request's `UsageScope` from an injected `UsageScopeProvider` (no scope → passthrough), asks
   `TokenLedger.check_budget` before the call and applies `foundation/tokens/policy.decide`
-  (`shadow` serves and counts `ai_budget_would_exceed_total`; `soft` and `hard` reject an
+  (`shadow` serves and counts `ai_budget_would_exceed_total{org,outcome=served,reason}`; `soft`
+  and `hard` count `outcome=refused`, append a zero-token `refusal` entry through
+  `TokenLedger.record_refusal(scope, step, reason, binding)`, then reject an
   exhausted budget with `QuotaExceededError` before the inner call; a ledger error — raised, or a
   `LEDGER_UNAVAILABLE_REASON` decision — serves under `soft` and rejects under `hard`, unless
   `on_ledger_error` overrides; with `BudgetPolicy.per_budget` an exhausted budget is enforced at
   the level its owner stored, `BudgetDecision.enforcement`, which the Redis ledger reads from the
   limits hash's `enforcement` field), and records one priced `UsageRecord`
-  after it (a stream at its terminal `StreamUsage`; a semantic-cache hit, flagged through
-  `core/interfaces/semantic_cache.served_from_cache()`, as one zero-token `<step>.cache_hit`).
+  after it (a stream at its terminal `StreamUsage`). The record's `operation` is the call kind
+  (`CallKind`: `llm_complete`, `llm_stream`, `embed`, `refusal`), never the step: the pipeline
+  step is `step`, the wall time `latency_ms` (the injected monotonic `timer`), and the gateway's
+  decision `route` (`RouteRecord`, taken only when the call itself left a new one). A routed call
+  is priced under the route's catalog id when the price table has one (`pricing_model`), else
+  under the model the provider reports. A semantic-cache hit, flagged through
+  `core/interfaces/semantic_cache.served_from_cache()`, is one zero-token usage with
+  `cache_hit=True` on the plain step. The Redis usage stream carries these as `step`,
+  `latency_ms`, `cache_hit` and, when set, `pricing_model`, `reason`, `binding` and `route_*`.
   Recording never raises. Metrics: `ai_tokens_total{org,workspace,model,type}`,
   `ai_cost_usd_total{org,workspace,model}`.
+- **Python — Redis token ledger.** `clients/token_ledger/redis.RedisTokenLedger` is the hot path
+  behind `TokenLedger`. A call's `UsageScope` belongs to up to four **scope nodes** (org, team,
+  workspace, user); `record` increments one daily counter hash per node
+  (`<prefix>:c:{org}:{level}:{id}:{day}`, 32 days of expiry) and appends the usage entry in one
+  Lua script. A period is a sum of days: `daily` today, `rolling_30d` the last 30, `monthly` the
+  days since the limit's `reset_day` (1–28). Limits are one hash per node and period
+  (`<prefix>:l:{org}:{level}:{id}:{period}`: `tokens`, `cost_usd`, `enforcement`, `reset_day`,
+  `rpm`), written by the budget owner. `check_budget` reads every node's limits in one pipeline,
+  then only the counters the present limits need; **the most restrictive limit decides** and the
+  decision's `binding` names it (`<level>:<id>:<period>`; the exhausted limit with the strictest
+  enforcement wins). `admit(scope)` counts one request per node with an `rpm` in one script
+  (`<prefix>:r:{org}:{level}:{id}:{minute}`, 120 s expiry) and answers `quota_exceeded` with binding
+  `<level>:<id>:rpm`; `clients/decorators/quota_gate.admit_or_raise` is the once-per-query gate a
+  server calls before any model call (it applies the `BudgetPolicy`, counts the outcome and records
+  the refusal). `record_refusal` appends a zero-token `refusal` entry without touching a counter.
+  Everything fails open on a Redis error. `usage(scope, period)` totals the scope's deepest node.
+  The key layout replaced the earlier per-window counters (`TokenLedgerConfig.window` is gone):
+  counters start from zero at the first deploy, and the durable ledger's owner rebuilds them.
 - **Python — audit proxy.** `clients/decorators/audit_proxy.AuditProxy` runs the input
   `SafetyCheck` on the last user message (`block` → audited `blocked`, then `FORBIDDEN` before the
   model; `redact` → the model gets the redacted text), the call, the output check (`redact` →
@@ -286,6 +313,17 @@ collaborator or zero timeout skips its layer; recovery needs none.
   decision. `AuditEnforcement` `shadow` counts
   `audit_record_failures_total` and serves; `enforced` raises (a coded error keeps its code, else
   `INTERNAL`).
+- **Python — online eval sampling.** `clients/decorators/eval_sampling.EvalSamplingProxy`
+  is the outermost layer of the AI band, inside recovery. It returns each `answer` (the
+  `EvalSamplingOptions.method`) first, then, with probability `sample_rate`, grades the call
+  in an `asyncio` task (at most `max_inflight` at once; a sample beyond is dropped and
+  counted). The injected `capture` maps the call to an `OnlineEvalCapture` (case, output,
+  tenant labels; `None` or no org skips it); the grade is recorded as a content-free,
+  tenant-scoped `OnlineEvalSample` (`core/interfaces/online_eval`) through an
+  `OnlineEvalSink`, moves the `eval_online_pass_rate` EWMA gauge and publishes one
+  `eval_results` fact with `source=online`. Nothing in the task reaches the caller (counted
+  `eval_online_samples_total{outcome=error}`); at `sample_rate` 0.0 every attribute is the
+  inner one. `drain()` awaits the running grades on shutdown.
 - **Python — semantic cache proxy.** `clients/semantic_cache/proxy.SemanticCacheProxy`
   is a read-through decorator around one bound method (`SemanticCacheBinding`: the unary `method`,
   optionally a `stream_method`, and how arguments map to a query and a `CacheNamespace`). A hit
@@ -350,7 +388,7 @@ Outermost → innermost:
 | Pipeline, Workflow | `go/{pipelines/pipeline,workflows/workflow}` (`Tier`) | Recovery → Logging → Tracing → Metrics → Timeout |
 | Execution job | `go/execution/job` (`Tier`) | Recovery → Logging → Tracing → Metrics → Timeout |
 | Python tiers | `clients/client.py`, `controllers/handler.py`, `repos/repository.py`, `services/service.py`, `pipelines/pipeline.py`, `workflows/workflow.py`, `execution/job/base.py` (each `tier()`) | the Go order of the same tier, switched and tuned by the same `decoration` section |
-| Python gRPC server | `controllers/grpc/interceptors.server_interceptors` (`controllers.interceptors.lay_out`, the `transport.Interceptors` twin) | the Controller tier, op `pkg.Service/Method`, as `grpc.aio` interceptors: gRPC-native Tracing (continues the caller's trace, sets `traceresponse`), Metrics (`grpc_server_*`) and Logging stand in for the tier's; `Edge.authn` (`service_auth`, `AuthServerInterceptor`) runs just before Auth and `Edge.inner` (`ValidatingServerInterceptor`) last. Every RPC shape runs as one coroutine (a stream written with `context.write`), so the tier wraps a whole stream, which gets no timeout. A handler's own status passes unchanged; a coded error becomes the status of its code |
+| Python gRPC server | `controllers/grpc/interceptors.server_interceptors` (`controllers.interceptors.lay_out`, the `transport.Interceptors` twin) | the Controller tier, op `pkg.Service/Method`, as `grpc.aio` interceptors: gRPC-native Tracing (continues the caller's trace, sets `traceresponse`), Metrics (`grpc_server_*`) and Logging stand in for the tier's; `Edge.authn` (`service_auth`, whose `ScopedToken`s admit a second caller only to the methods each names, and `AuthServerInterceptor`) runs just before Auth and `Edge.inner` (`ValidatingServerInterceptor`) last. Every RPC shape runs as one coroutine (a stream written with `context.write`), so the tier wraps a whole stream, which gets no timeout. A handler's own status passes unchanged; a coded error becomes the status of its code, and a `QuotaExceededError` also carries its machine reason as a `google.rpc.ErrorInfo{reason, domain="quota.knowledge-engine"}` in the status details (`controllers/grpc/errors.status_trailers`; a Go caller reads it with `status.FromError(err).Details()`) |
 | Python service health | `controllers/health.start_health_server` | the HTTP surface beside a gRPC port: `/healthz` liveness, `/readyz` gated on a drain flag and a dependency probe (503 with the failed names), `/metrics`; requests run under the aiohttp observability middleware |
 | Python gRPC client | `clients/rpc/grpc/interceptors.client_interceptors` (installed by `new_rpc_channel_from_config`) | the Client tier under `RpcConfig.name`, op `pkg.Service/Method`; per attempt the trace context and `RpcConfig.service_token` ride the outgoing metadata. A server status is coded by `grpc_error_to_app_error` for the tier and returned verbatim; a tier-made failure becomes an `AioRpcError` of its code. A server stream only carries the metadata (`grpc.aio` opens it lazily) |
 | Python messaging | `clients/messaging` (`decorate`; `new_messaging_from_config`, `new_messaging_subscriber_from_config`) | as Go: each publish runs through the Client tier under `MessagingConfig.name` as op `<topic>`, each handler call through the handler tier as `<name>.handler` (`ClientBase.handler`; never retried, broken or bulkheaded), in PRODUCER and CONSUMER spans (`ClientBase.producer` / `ClientBase.handler`). The publisher's trace context (`foundation/tracer.inject` / `continued`) rides SQS message attributes and memory-broker metadata, so the handler continues the publisher's trace. A memory publisher and subscriber connect through the `broker` both factories take |
@@ -1013,6 +1051,14 @@ The messaging contracts are broker-neutral, and each Kind maps them onto its bro
   - `LeaseExtender.extend` keeps a long handler's message leased; on SQS it is
     `ChangeMessageVisibility`.
   - `SQSConfig.topic_queue_urls` maps topics to queues.
+  - `SQSConfig.fair_queues` names the topics whose queue is an SQS fair queue (a standard queue
+    whose messages carry a group id). A keyed publish to one sends its `group` (keyword-only on
+    `publish_keyed`; a `groups` list parallel to the items on `publish_batch_keyed`), else its
+    key, as `MessageGroupId`, so the queue shares its consumers between groups and one tenant's
+    backlog does not delay another's. Other topics get no group id. The memory backend records
+    the group under `MESSAGE_GROUP_METADATA`; Go's outbox sink groups the same way through its
+    `FairQueues`. ElasticMQ accepts a group id on a standard queue from 1.7.1 (1.6.6 rejects
+    it), the version both languages' integration fixtures run.
   - `MessagingConfig.max_payload_bytes` (256 KiB) rejects a larger payload with `INVALID_INPUT`
     before it is sent.
 - **Backlog.** `BacklogProbe.backlog(topic)` returns `Backlog(messages, oldest_age_seconds)`, and
@@ -1215,6 +1261,15 @@ Python only; the defaults (`qdrant` store, `noop` sink, `stub` metrics querier) 
   an optional bearer `api_key` (never in a repr). A stream that sends nothing for
   `stall_timeout_seconds` (60) fails with `TIMEOUT`. HTTP failures map through
   `foundation.resilience.http_boundary.httpx_error_to_app_error` (429/5xx transient).
+- **Direct-provider LLM Kinds.** `LlmKind.anthropic`, `openai`, `google` and `openrouter`
+  (`DIRECT_PROVIDER_KINDS`) call a model provider's public API with `LlmConfig.api_key`
+  (required). The three OpenAI-wire kinds are the `openai_compatible` provider at the
+  provider's fixed endpoint (`clients.llm.hosted.HOSTED`); `anthropic` speaks the Messages API
+  over httpx (the SDK was rejected: its `docstring-parser` dependency clobbers pydoclint's
+  fork). All report the requested model id, the one the price table knows, and share the
+  stall-guarded SSE reader (`clients.llm.sse`). A routed catalog refuses a direct-provider
+  endpoint that does not declare `leaves_cloud_boundary: true`, the flag the data-policy
+  filter reads.
 - **Query and document embeddings.** `EmbeddingProvider.embed` / `embed_batch` take
   `input_type` (`query` or `document`, the default). Query-time callers (the vector engine, the
   semantic cache, the route classifier) pass `query`. `EmbeddingConfig.query_prefix` /
@@ -1516,6 +1571,31 @@ inside its last page, else where that page ends; a run reaching the last page ta
 with no page range. The constructor (and so the factory) refuses `unit_pages < 1`, which is the
 config default, and an out-of-range `overlap_pages`.
 
+The page lookup is shared. `core.domain.page_index(spans, offset)` is the index of the last page
+starting at or before an offset (text in a gap between located pages belongs to the page before;
+text before the first page to the first), and `page_range_of(spans, start, end)` is a chunk's
+`(page_start, page_end)` by that rule, its last page taken from `end - 1`; it is `None` with no
+spans or a negative offset. `core.interfaces.chunker.with_page_ranges(chunks, spans)` stamps
+that range onto every chunk a chunker left unranged (a ranged chunk keeps its own, and new chunks
+come back), so a consumer can cite pages whatever chunker ran. These are Python-only: Go has no
+document page spans.
+
+## Parse quality
+
+`core.domain.parse_quality` scores a parse on signals that need no hand-written answer, so a
+pinned corpus of real-world files can gate a parser change. `score_parse(doc, *, has_tables,
+chunk_pages=None, baseline_chars=None)` returns a `ParseQuality`: the `(cid:N)` placeholders in
+the Markdown, the share of visible characters that are U+FFFD or Private Use Area code points,
+the share of word tokens of `MERGED_WORD_LETTERS` (15) or more letters (a vocabulary-free proxy
+for words run together), the pipe rows in a document known to have no tables, the share of chunks
+with a page range (`None` with no chunks), and the stripped length over a baseline's (`None`
+without one). `regressions(score, baseline, tolerance=DEFAULT_TOLERANCE)` names the signals that
+got worse: a fault count whose baseline is zero fails on any rise, another fails above
+`baseline * (1 + tolerance)` (5% by default), page coverage fails on any drop, and the length
+ratio fails below `baseline * (1 - tolerance)`; either fails when it was measured and no longer
+is. The scorer is a pure function of the parse; the corpus, its licences and its baselines belong
+to the consumer. Python-only, like the parsers it scores.
+
 ## Structured parse and the layout parser
 
 `core.domain.document_ir` is the parse IR: `DocumentBlock`s in reading order, typed by `BlockType`
@@ -1572,13 +1652,15 @@ server starts. `parser_from_config(..., metrics=)` records each child's start ti
 `parse_child_start_seconds` histogram, labelled by `operation` (`parse_document`,
 `page_count_path`, `parse_pages_path`, `render_page_png`, ...).
 
-`MarkItDownParser`, which `isolated` runs in the child, converts every format with markitdown and
-also extracts a PDF's per-page text with pymupdf for citations. markitdown extracts a whole PDF
-with pdfplumber once a single page looks like a form or a table, and pdfplumber drops the
-inter-word spaces of tightly typeset text, so a typeset book indexed about half its words run
-together. When a PDF's Markdown holds under 80% of the page text's words, the page text, one
-block per page, becomes the Markdown, as `parse_pages` already produces, and the parser logs a
-warning with both counts.
+`MarkItDownParser`, which `isolated` runs in the child, converts every format but PDF with
+markitdown. A PDF is read with pymupdf: its per-page text, one block per page, is the Markdown on
+every lane (`parse`, `parse_path`, `parse_pages`), and markitdown converts a PDF only when pymupdf
+extracts no pages from it. markitdown's PDF output runs the words of tightly typeset text together
+(pdfplumber, chosen once a page looks like a form or a table) and writes `(cid:N)` for glyphs it
+cannot map; a word-count comparison did not catch it, because the run-together text kept nearly
+as many tokens. The tables pdfplumber recovered are lost with it, so a PDF whose tables matter goes
+to the layout parser. Page text is NFKC-normalized, so ligatures (`ﬁ`), full-width forms and
+superscripts index as the text a query types.
 
 Some typesetters put ligatures (`c_t`, `T_h`), small caps and oldstyle figures at Private Use
 Area code points, so a word such as "fact" indexes as "fa" plus a character no query matches.
@@ -1727,9 +1809,40 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
 
 - **Evals:** `core/interfaces/{dataset,evaluator,grader}.py`, `clients/dataset`
   (`stub`, `jsonl`, a supplied `aiops`), `clients/grader` (`stub`; `parse`, parse quality
-  against golden blocks; `ranking`, recall@k, nDCG@k and reciprocal rank), `services/evaluator.py`
+  against golden blocks; `ranking`, recall@k, nDCG@k and reciprocal rank; `code`, hermetic
+  checks of the answer: `exact_match`, `regex`, `contains`, `json_schema` (the `grader-code`
+  extra), `citation_precision`, `citation_recall` and the `rubric` proxy; `llm_judge`, an
+  injected judge `LLMProvider` scoring by a `JudgePrompt` rubric, built at an eval
+  composition root and never on the request path; `composite`, the weighted mean of child
+  graders labelled by aspect, passing when its required children pass, each child's verdict
+  kept in `GradeResult.components`), `services/evaluator.py`
   (`ThresholdEvaluator`) and `services/eval_runner.py` (`run_eval`, a dataset to an `EvalReport`
-  with per-case results and baseline regressions). Go's `foundation/dataset` (the YAML data loader) is unrelated.
+  with per-case results and baseline regressions; `report_eval_telemetry`, the one place a
+  report becomes the `eval_score` histogram `{model, prompt_version, grader, mode}` and,
+  per baselined grader, the `eval_score_drift` gauge `{model, prompt_version, grader}`,
+  fail-open). Go's `foundation/dataset` (the YAML data loader) is unrelated.
+- **Eval-gated promotion:** `core/interfaces/eval_gate.py` (`EvalGate.check(candidate) ->
+  GateDecision{passed, offline_pass_rate, online_pass_rate, threshold, reason}`,
+  `OnlinePassRateSource.pass_rate(candidate, window)`, `OfflineEvalRun`) and
+  `services/eval_gate` (`stub`, the default, passes every candidate with the reason "no
+  baseline"; `threshold` runs the injected offline suite as a parity gate (pass rate at the
+  threshold, no baseline regression) and reads the online sampled pass rate over
+  `canary_window_s` (an empty window fails), naming every failed check in `reason`). The
+  candidate is an opaque id: a prompt pin and a model registry call `check` identically and
+  promote only on `passed`. A failed run or read raises (`TIMEOUT`, else `UNAVAILABLE`; a
+  coded error keeps its code), so the caller refuses the promotion: the gate fails closed.
+- **Prompts:** `core/interfaces/prompt_store.py` (`PromptStore`: async `get(name, version)`,
+  `list_versions`, `diff`, `put`, `pin(name, version, env)`; `PromptTemplate` of `LLMMessage`s
+  versioned by a 12-hex content hash, `render(**vars)` filling `$name` / `${name}`) and
+  `clients/prompt_store` (`static`, the default: the consumer's packaged templates, passed in
+  as `templates`, read-only (`put` / `pin` are `FORBIDDEN`); `registry` is consumer-supplied
+  through `backends`). KE holds no prompt text.
+- **Drift:** `core/interfaces/drift.py` (`DriftDetector.detect(baseline, current)`,
+  `ScoreDistribution` of bucketed grader scores under a `DriftKey`, `DriftResult`) and
+  `clients/drift` (`stub`, the default, never drifts; `statistical`, the population
+  stability index in pure Python against `threshold`, `insufficient_samples` below
+  `min_samples`, one fact per detection to the `quality_drift` cube through an injected
+  `FactPublisher`, fail-open).
 - **Safety:** `core/interfaces/safety.py` (`SafetyCheck`, `SafetyResult`, `blocked_error` →
   `FORBIDDEN`) and `clients/safety` (`noop`, `regex`, and the lazily loaded `comprehend` and
   `bedrock_guardrails`, whose aiobotocore client opens on the first scan).
@@ -1764,7 +1877,8 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
 - **Routing:** `core/types/routing.py` (capabilities, endpoint refs, routes, `RoutingPolicy`,
   plans) and `core/interfaces/routing.py` (`RouteClassifier`, `CandidateRanker`, `RoutePlanner`,
   `RoutingPolicyStore`, `RouteDecisionSink`). `clients/model_gateway/routed` holds the
-  boot-validated catalog (each endpoint's `LlmConfig`, `fallback_model` stripped), the
+  boot-validated catalog (each endpoint's `LlmConfig`, `fallback_model` stripped; a model
+  marked `distilled` must name the `evaluation` run that measured its quality, ADR-0096 A1), the
   deterministic filter, the `config` policy store, `RefreshingPolicyStore` (a synchronous
   store over a snapshot an injected async loader refreshes on an interval; workspace, then
   tenant, then a fallback store; a failed refresh keeps the last snapshot and counts
@@ -1772,8 +1886,10 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   `new_model_gateway_from_config` in place of `routed.policy_store`, and the stage `Kind`s:
   classifier `stub` /
   `embedding` (exemplars embedded once at the gateway's `__aenter__`; an embedder outage at
-  request time degrades to the step's route), ranker `static_order` / `cost_aware` (objective,
-  hard caps that drop, quality floor, budget bias from the injected `TokenLedger`; every
+  request time degrades to the step's route) / `distilled` / `llm` / `tiered` (the learned
+  classifiers, below), ranker `static_order` / `cost_aware` (objective,
+  hard caps that drop, quality floor, a distilled endpoint meeting the floor first, budget bias
+  from the injected `TokenLedger`; every
   ranker is a `PricedCandidateRanker`, whose `rank_priced` costs from a table passed per call, so
   a remote planner whose prices arrive with each request builds one ranker at boot), planner
   `local` / `overlord` (a remote `RoutingPlan` through the product's injected `RouteTransport`;
@@ -1788,6 +1904,93 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   whose `routed_config` assembles a `RoutedConfig`), so a consumer's settings load refuses a bad
   entry naming its path. `clients/embedding/memo.MemoizedEmbedding`
   embeds a text once per request, so the classifier and the semantic cache share one call.
+- **Routing — adaptive execution.** A `Plan` carries directives as well as endpoints
+  (`reasoning_level`, `context_strategy`, `tools`, `max_cost_usd`, `max_latency_ms`,
+  `escalate`, `teacher_pending`, `requirements`, `shadow_classification`); the `overlord`
+  planner copies them from the remote `RoutingPlan`; the `local` planner sets
+  `reasoning_level` from the classification (`high` for high complexity or a reasoning
+  need, `low` for low complexity, else `medium`), narrows the candidates to those meeting
+  the classifier's predicted hard needs (`capability`; never to nothing) and carries the
+  rest of the classification. The gateway applies them per
+  call (`routed/directives.py`): the context strategy trims the history (`full`, `trimmed`:
+  the system messages plus the last `TRIMMED_HISTORY`, `minimal`: plus the last user message
+  only), the reasoning level reaches only an endpoint whose `Capabilities.reasoning` is set
+  (`LLMConfig.reasoning_level`), and the plan's caps drop endpoints `over_cap` on top of the
+  policy's (they only tighten). The tools directive is carried but not applied: the LLM tier
+  has no tool calling yet. `ChainExecutor`'s call now receives the endpoint it serves.
+  `routed.escalation` (`EscalationSettings`, off by default) runs through
+  `routed/adaptive.AdaptiveExecution`: a flagged or unsure plan (below
+  `confidence_threshold`) starts at the next-stronger planned endpoint by quality prior
+  (`routed/escalation.py`; a stronger model only a cap removed records
+  `escalation_blocked_by_cap`), and with `check: overlord` the draft goes to the injected
+  `RouteChecker` (`core/interfaces/routing.py`; the gRPC backend is the product's, passed as
+  `ModelGatewayDependencies.checker`, and the `redis` plan cache's `Cache` as `.cache`) under
+  `check_timeout_ms` before it is sent: a rejection re-runs once one step up while
+  `max_escalations` allows, a timeout or error sends the draft (`skipped`), the draft is never
+  logged, and a stream is checked only under `stream_policy: buffered`. `routed.plan_cache`
+  (`PlanCacheSettings`: `noop` by default, or `redis` over the injected KE `Cache`) wraps the
+  live planner in `routed/sticky.StickyRoutePlanner`: a call with a `conversation_id` is keyed
+  `PlanCacheKey(org, workspace, conversation, class, requirements hash, policy version)`, a
+  hit re-maps the stored endpoint keys onto this call's filtered candidates and skips the
+  planner (reason `sticky`), and a provisional plan (`teacher_pending`, fail-open, degraded
+  class) is served but not stored. The `redis` kind folds a per-org generation into every key,
+  so `invalidate(org)` drops the org's plans and the Overlord's `ConversationHintKey` hints at
+  once; a failed or breaker-open endpoint invalidates its org. Errors are misses. Metrics:
+  `routed_escalations_total{stage,reason}`, `routed_check_total{verdict}`,
+  `routed_plan_cache_total{result}`.
+- **Routing — learned classifiers (ADR-0096 A2).** `Classification` carries complexity,
+  the five predicted needs (`PlanRequirements`), the top-1 vs top-2 `margin`, a `shadow`
+  verdict, `teacher_pending` and the answering `classifier`; `RouteRequirements` gains the
+  `json`, `vision`, `long_context` and `reasoning` needs (`requirements_hash` adds one only
+  when set, so existing sticky keys hold), and the filter drops a model that lacks tools,
+  JSON or vision when the call needs it. Catalog models may carry `scores` (task class →
+  `[0, 1]`): every quality comparison in `cost_aware` reads `quality_for(route)`, and a route
+  naming a scored model without its class fails the boot. `RouteClassifier.classify` takes an
+  optional `embedding` (a `QueryEmbedding`, also on `PlanInput` and `PlanRequest`).
+  `routed/classifier/distilled.py` is the student: a head loaded by version from a
+  `RouterArtifactSource` (`core/interfaces/routing.py`; `routed/learning` ships the `none`
+  source and the `noop` `RoutingSampleSink`) — an optional ReLU layer, then softmax class,
+  complexity and sigmoid needs heads in numpy — that classifies only vectors from its own
+  embedding model (else the fallback answers, counted `distilled_embedding_mismatch`),
+  attaches the registry's `shadow` artifact's verdict, and keeps the last good artifact
+  when a reload fails. `routed/classifier/llm.py` is the teacher: one call over the versioned
+  prompt `classifier/prompts/teacher_v1.txt` with the route catalog rendered in as a closed
+  list; a reply that is not one JSON label naming a catalog class is no label
+  (`llm_classifier_parse_failed`). `routed/classifier/tiered.py` composes them: the student
+  inline (cold start: `embedding`), the conversation's class hint as a prior when unsure,
+  and a bounded background teacher queue for unsure verdicts and an `audit_rate` share
+  (concurrency, queue size, timeout and a per-minute spend cap; a full queue drops) whose
+  label becomes the conversation hint and a `RoutingSample` (embedding and label, never the
+  text). `route_classifier_from_config` builds them through `classifier/learned.py` over
+  `RouteLearningDependencies`; the gateway warms and closes them. Metrics:
+  `routed_classifier_events_total{event}`, `<prefix>_teacher_jobs_total{trigger,outcome}`,
+  `<prefix>_teacher_disagreement_total{task_class}`,
+  `<prefix>_classifier_inline_total{kind}`.
+- **Routing — historical ranker and decision telemetry (54.5).** Ranker `historical`
+  (`routed/ranker/historical.py`) reorders `cost_aware`'s candidates by Thompson draws over
+  per-`(task class, model)` reward priors (`RewardPrior(mean, samples)` in a `RankerPriors`
+  snapshot): one `Beta(1 + mean·n, 1 + (1 − mean)·n)` draw per candidate from a seeded
+  generator. Its order is always a permutation of the fallback's; any candidate without a
+  prior or under `min_samples` (200) returns the fallback's order. `RankResult` carries the
+  `propensity` (the share of `propensity_draws` further draws the chosen first model wins,
+  floored at `1/propensity_draws`; 1.0 for the deterministic rankers and for decisions no
+  ranker made) and the ranker `version` (`historical@<priors version>`). Priors come from
+  an injected `PriorSource` (`core/interfaces/routing.py`; `routed/learning` ships `none`),
+  swapped in whole every `refresh_s` after `warm`; a failed reload keeps the last snapshot
+  (`routed_ranker_events_total{event="historical_prior_refresh_failed"}`); the builder takes
+  it as `HistoricalDependencies`. Every `RouteDecision` now records what the call cost and
+  how it went, filled by the gateway once the call ends: `tokens_in` / `tokens_out`,
+  `actual_cost` (usage priced from the table), `latency_ms`, `ttft_ms` (streams),
+  `outcome` (`ok`, `failed`, `escalated`, `cancelled`; a call every endpoint failed is still
+  recorded), `served_rank`, `selection_propensity`, `ranker_version`, `classifier_version`
+  and the shadow classifier's class and version; the span carries the same attributes and
+  the `analytics` sink's `route_decisions` fact carries them as dims and measures. A
+  `routed.shadow` decision (the Overlord planner included) is submitted once the live
+  decision is made and records `agreed` (it chose the live first model) and `cost_delta`
+  (its first model's estimated cost under the call's size estimate minus the live one's).
+  The `overlord` planner forwards `PlanInput.embedding` as the `PlanRequest`'s
+  `query_embedding` and reads back the remote plan's shadow verdict, propensity and
+  versions.
 
 ## Testing
 

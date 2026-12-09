@@ -1,0 +1,117 @@
+"""Scope nodes and budget windows of the Redis token ledger.
+
+A call's ``UsageScope`` belongs to up to four **nodes** (the org, its team, its workspace
+and its user); every node keeps its own daily counters and its own limits, and a period is
+a sum of those days. This module is the pure part of that layout: which nodes a scope has
+and which days a period covers.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from typing import TYPE_CHECKING, Literal
+
+from techai_webutils.core.interfaces.token_ledger import Period
+
+if TYPE_CHECKING:
+    from techai_webutils.core.interfaces.token_ledger import UsageScope
+
+Level = Literal["org", "team", "workspace", "user"]
+"""The scope levels a limit can sit on, widest first."""
+
+ORG_NODE_ID = "-"
+"""The id segment of the org node (the org itself is already in every key)."""
+
+ROLLING_DAYS = 30
+"""Days summed by a rolling-30-day period."""
+
+MIN_RESET_DAY = 1
+"""The earliest day of the month a monthly period can reset on."""
+
+MAX_RESET_DAY = 28
+"""The latest reset day, so every month has it."""
+
+COUNTER_TTL_DAYS = 32
+"""Days a daily counter outlives its day (the longest window, a month from a 28th, plus
+slack)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ScopeNode:
+    """One node of a call's scope: a level and the id at that level."""
+
+    level: Level
+    """The scope level."""
+    id: str
+    """The team, workspace or user id; ``-`` for the org."""
+
+    def key(self) -> str:
+        """Return the node's key segment, ``<level>:<id>``.
+
+        Returns:
+            The key segment.
+
+        """
+        return f"{self.level}:{self.id}"
+
+
+def scope_nodes(scope: UsageScope) -> list[ScopeNode]:
+    """Return the nodes ``scope`` belongs to, widest first (org, team, workspace, user).
+
+    Args:
+        scope: Who the call is charged to.
+
+    Returns:
+        The org node, then one node per level the scope names.
+
+    """
+    nodes = [ScopeNode("org", ORG_NODE_ID)]
+    if scope.team_id:
+        nodes.append(ScopeNode("team", scope.team_id))
+    if scope.workspace_id:
+        nodes.append(ScopeNode("workspace", scope.workspace_id))
+    if scope.user_id:
+        nodes.append(ScopeNode("user", scope.user_id))
+    return nodes
+
+
+def clamp_reset_day(day: int) -> int:
+    """Return ``day`` limited to the days every month has (1 to 28).
+
+    Args:
+        day: The configured reset day.
+
+    Returns:
+        ``day``, or the nearest bound.
+
+    """
+    return min(max(day, MIN_RESET_DAY), MAX_RESET_DAY)
+
+
+def window_days(period: Period, reset_day: int, now: datetime) -> list[date]:
+    """Return the UTC days ``period`` covers at ``now``, oldest first, ending today.
+
+    Daily is today; rolling is today and the 29 days before it; monthly runs from the
+    latest ``reset_day`` (clamped to 1-28) on or before today through today.
+
+    Args:
+        period: The budget period.
+        reset_day: The day of the month a monthly period starts on.
+        now: The current time.
+
+    Returns:
+        The days, oldest first.
+
+    """
+    today = now.astimezone(UTC).date()
+    if period is Period.DAILY:
+        return [today]
+    if period is Period.ROLLING_30D:
+        return [today - timedelta(days=ROLLING_DAYS - 1 - i) for i in range(ROLLING_DAYS)]
+    reset = clamp_reset_day(reset_day)
+    if today.day >= reset:
+        start = today.replace(day=reset)
+    else:
+        start = (today.replace(day=1) - timedelta(days=1)).replace(day=reset)
+    return [start + timedelta(days=i) for i in range((today - start).days + 1)]

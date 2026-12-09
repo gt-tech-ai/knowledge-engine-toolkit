@@ -23,9 +23,15 @@ from techai_webutils.core.interfaces.llm import (
     LLMResponse,
     StreamUsage,
 )
+from techai_webutils.core.interfaces.model_gateway import (
+    RouteDecision,
+    set_route_decision,
+)
 from techai_webutils.core.interfaces.semantic_cache import set_served_from_cache
 from techai_webutils.core.interfaces.token_ledger import (
     BudgetDecision,
+    CallKind,
+    RouteRecord,
     TokenLedger,
     UsageRecord,
     UsageScope,
@@ -34,12 +40,16 @@ from techai_webutils.foundation.tokens.cost import ModelPrice, PriceTable
 from techai_webutils.foundation.tokens.policy import BudgetPolicy, Enforcement
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Callable
 
 _NOW = datetime(2026, 10, 31, 12, 0, tzinfo=UTC)
+_SECOND_STREAM_MS = 500
 _SCOPE = UsageScope(org_id="org-1", workspace_id="ws-1", user_id="u-1")
 _PRICES = PriceTable(
-    prices={"sonnet": ModelPrice(Decimal("0.003"), Decimal("0.015"), Decimal("0.0001"))},
+    prices={
+        "sonnet": ModelPrice(Decimal("0.003"), Decimal("0.015"), Decimal("0.0001")),
+        "anthropic/haiku": ModelPrice(Decimal("0.001"), Decimal("0.005"), Decimal(0)),
+    },
     version="v1",
 )
 _MESSAGES = [LLMMessage(role="user", content="q")]
@@ -99,6 +109,7 @@ def _proxy(
     *,
     enforcement: Enforcement = Enforcement.HARD,
     scope: UsageScope | None = _SCOPE,
+    timer: Callable[[], float] = lambda: 0.0,
 ) -> LLMProvider:
     """Wrap ``inner`` for the ``generate`` step with a fixed clock.
 
@@ -109,6 +120,7 @@ def _proxy(
         ledger: The token ledger.
         enforcement: What an over-budget call does.
         scope: Who the usage is charged to.
+        timer: The monotonic clock the call's latency is read from.
 
     Returns:
         The provider proxy.
@@ -123,6 +135,7 @@ def _proxy(
             policy=BudgetPolicy(enforcement=enforcement),
             step="generate",
             clock=lambda: _NOW,
+            timer=timer,
         ),
     )
     return cast("LLMProvider", cast("object", proxy))
@@ -177,8 +190,8 @@ async def test_records_usage_after_success_from_llm_response() -> None:
 
     **What it tests:**
       - the response is returned unchanged
-      - exactly one ``UsageRecord`` with the scope, model, step, tokens, cost and pricing
-        version
+      - exactly one ``UsageRecord`` with the scope, model, call kind, step, tokens, cost
+        and pricing version
     """
     inner, ledger = _llm(), _ledger()
 
@@ -188,13 +201,14 @@ async def test_records_usage_after_success_from_llm_response() -> None:
     assert _recorded(ledger) == UsageRecord(
         scope=_SCOPE,
         model="sonnet",
-        operation="generate",
+        operation="llm_complete",
         input_tokens=10,
         output_tokens=20,
         ts=_NOW,
         cost_usd=Decimal("0.000330"),
         pricing_version="v1",
         trace_id="",
+        step="generate",
     )
 
 
@@ -222,7 +236,8 @@ async def test_records_stream_usage_from_terminal_stream_usage() -> None:
 
     **What it tests:**
       - ``stream`` yields text only; ``stream_with_usage`` keeps the ``StreamUsage``
-      - each records one usage with the streamed token counts once exhausted
+      - each records one usage with the streamed token counts once exhausted, as an
+        ``llm_stream`` of step ``generate`` whose latency is the fake clock's delta
     """
     usage = StreamUsage(
         model="sonnet", input_tokens=4, output_tokens=6, finish_reason="stop"
@@ -231,7 +246,8 @@ async def test_records_stream_usage_from_terminal_stream_usage() -> None:
     inner.stream_with_usage = AsyncMock(
         side_effect=lambda *_a, **_k: _items("he", "llo", usage)
     )
-    proxy = _proxy(inner, ledger)
+    ticks = iter([5.0, 5.012, 7.0, 7.5])
+    proxy = _proxy(inner, ledger, timer=lambda: next(ticks))
 
     text = [item async for item in await proxy.stream(_MESSAGES)]
     record = _recorded(ledger)
@@ -241,7 +257,13 @@ async def test_records_stream_usage_from_terminal_stream_usage() -> None:
     assert text == ["he", "llo"]
     assert full == ["he", "llo", usage]
     assert (record.input_tokens, record.output_tokens, record.model) == (4, 6, "sonnet")
+    assert (record.operation, record.step, record.latency_ms) == (
+        "llm_stream",
+        "generate",
+        12,
+    )
     assert _recorded(ledger).cost_usd == Decimal("0.000102")
+    assert _recorded(ledger).latency_ms == _SECOND_STREAM_MS
 
 
 @pytest.mark.asyncio
@@ -289,7 +311,7 @@ async def test_shadow_mode_serves_and_records_but_never_rejects() -> None:
         cast(
             "MagicMock", counters["ai_budget_would_exceed_total"].inc
         ).assert_called_once_with,
-    )(1.0, org="org-1")
+    )(1.0, org="org-1", outcome="served", reason="budget_exhausted")
     cast("MagicMock", cast("MagicMock", counters["ai_tokens_total"].inc).assert_any_call)(
         10, org="org-1", workspace="ws-1", model="sonnet", type="input"
     )
@@ -350,7 +372,7 @@ async def test_cache_hit_records_one_zero_token_usage() -> None:
 
     **What it tests:**
       - when the inner marks the call ``served_from_cache``, one usage is recorded with
-        ``operation="generate.cache_hit"``, zero tokens and zero cost
+        ``cache_hit=True`` on the plain step, zero tokens and zero cost
     """
     inner, ledger = _llm(), _ledger()
     response = cast("object", cast("MagicMock", inner.complete).return_value)
@@ -377,11 +399,15 @@ async def test_cache_hit_records_one_zero_token_usage() -> None:
     record = _recorded(ledger)
     assert (
         record.operation,
+        record.step,
+        record.cache_hit,
         record.input_tokens,
         record.output_tokens,
         record.cost_usd,
     ) == (
-        "generate.cache_hit",
+        "llm_complete",
+        "generate",
+        True,
         0,
         0,
         Decimal(0),
@@ -419,11 +445,13 @@ async def test_embedding_calls_record_embed_tokens_and_unpriced_models_record_ze
     record = _recorded(ledger)
     assert (
         record.model,
+        record.operation,
         record.embed_tokens,
         record.cost_usd,
         record.pricing_version,
     ) == (
         "titan",
+        "embed",
         7,
         Decimal(0),
         "missing",
@@ -505,3 +533,140 @@ async def test_per_budget_enforces_the_budget_level_under_a_shadow_policy() -> N
     cast("MagicMock", cast("AsyncMock", served_inner.complete).assert_awaited_once)()
     cast("MagicMock", cast("AsyncMock", refused_inner.complete).assert_not_awaited)()
     cast("MagicMock", cast("AsyncMock", refused_ledger.record).assert_not_awaited)()
+
+
+@pytest.mark.asyncio
+async def test_hard_refusal_is_counted_and_recorded_before_it_raises() -> None:
+    """Test that a refused call is counted and recorded as a refusal, then raised.
+
+    **Why this test is important:**
+      - A refusal that is neither counted nor recorded is invisible: the FinOps refusal
+        panel reads zero and the durable ledger never learns the call was refused.
+
+    **What it tests:**
+      - ``ai_budget_would_exceed_total`` rises by 1 with ``outcome="refused"`` and the
+        reason, and ``QuotaExceededError`` is raised
+      - ``record_refusal`` is awaited once with the scope, step, reason and binding
+      - a ``record_refusal`` that raises changes neither the count nor the error
+    """
+    inner = _llm()
+    decision = dataclasses.replace(_SPENT, binding="workspace:ws-1:monthly")
+    ledger = _ledger(decision)
+    ledger.record_refusal = AsyncMock(side_effect=RuntimeError("redis down"))
+    counters: dict[str, MagicMock] = {}
+    metrics = MagicMock()
+    metrics.counter = MagicMock(
+        side_effect=lambda name, *_a: counters.setdefault(name, MagicMock())
+    )
+    proxy = TokenAccountingProxy(
+        inner,
+        options=TokenAccountingOptions(
+            ledger=ledger,
+            scope=lambda: _SCOPE,
+            prices=_PRICES,
+            policy=BudgetPolicy(enforcement=Enforcement.HARD),
+            step="generate",
+            metrics=metrics,
+            clock=lambda: _NOW,
+        ),
+    )
+
+    with pytest.raises(QuotaExceededError):
+        _ = await cast("LLMProvider", cast("object", proxy)).complete(_MESSAGES)
+
+    cast(
+        "MagicMock",
+        cast(
+            "MagicMock", counters["ai_budget_would_exceed_total"].inc
+        ).assert_called_once_with,
+    )(1.0, org="org-1", outcome="refused", reason="budget_exhausted")
+    cast("MagicMock", cast("AsyncMock", ledger.record_refusal).assert_awaited_once_with)(
+        _SCOPE, "generate", "budget_exhausted", "workspace:ws-1:monthly"
+    )
+    cast("MagicMock", cast("AsyncMock", inner.complete).assert_not_awaited)()
+
+
+@pytest.mark.asyncio
+async def test_gateway_route_is_recorded_and_the_catalog_id_prices_the_call() -> None:
+    """Test that a gateway-served call records its route and is priced by catalog id.
+
+    **Why this test is important:**
+      - One endpoint model can serve several catalog ids; pricing by the endpoint model
+        would bill a Haiku-routed call at the stand-in's price.
+
+    **What it tests:**
+      - the route decision the gateway left becomes ``UsageRecord.route`` with its
+        decider, reason, confidence, escalation, task class and served model
+      - the cost uses the price of the catalog id (``pricing_model``), not ``model``
+      - a decision left by an earlier call is not attributed to a call no gateway served
+    """
+    inner, ledger = _llm(), _ledger()
+
+    async def routed(*_args: object, **_kwargs: object) -> LLMResponse:
+        """Answer as a gateway: leave a fresh route decision.
+
+        Args:
+            *_args: Unused.
+            **_kwargs: Unused.
+
+        Returns:
+            The completion.
+
+        """
+        await asyncio.sleep(0)
+        set_route_decision(
+            RouteDecision(
+                route="synthesis",
+                confidence=0.8,
+                model_id="anthropic/haiku",
+                reason="classified",
+                decider="overlord",
+                escalated=True,
+            )
+        )
+        return LLMResponse(
+            content="a",
+            model="sonnet",
+            input_tokens=10,
+            output_tokens=20,
+            finish_reason="stop",
+        )
+
+    inner.complete = AsyncMock(side_effect=routed)
+    proxy = _proxy(inner, ledger)
+
+    _ = await proxy.complete(_MESSAGES)
+
+    record = _recorded(ledger)
+    assert record.route == RouteRecord(
+        decider="overlord",
+        reason="classified",
+        confidence=0.8,
+        escalated=True,
+        task_class="synthesis",
+        served_model="anthropic/haiku",
+    )
+    assert (record.model, record.pricing_model) == ("sonnet", "anthropic/haiku")
+    assert record.cost_usd == Decimal("0.000110")
+
+    plain, plain_ledger = _llm(), _ledger()
+    _ = await _proxy(plain, plain_ledger).complete(_MESSAGES)
+    assert _recorded(plain_ledger).route is None
+    assert not _recorded(plain_ledger).pricing_model
+
+
+def test_call_kind_values_are_the_stream_operation_names() -> None:
+    """Test that the call kinds are the operation names the durable ledger accepts.
+
+    **Why this test is important:**
+      - The aiops stream consumer validates ``operation`` against these exact strings.
+
+    **What it tests:**
+      - each ``CallKind`` value
+    """
+    assert [kind.value for kind in CallKind] == [
+        "llm_complete",
+        "llm_stream",
+        "embed",
+        "refusal",
+    ]

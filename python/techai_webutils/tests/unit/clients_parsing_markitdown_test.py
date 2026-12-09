@@ -12,7 +12,7 @@ import pymupdf
 import pytest
 
 from techai_webutils.clients.parsing.isolated.markitdown_parser import MarkItDownParser
-from techai_webutils.core.domain import DocumentFormat
+from techai_webutils.core.domain import DocumentFormat, ParsedDocument
 from techai_webutils.core.errors import AppValueError
 from tests.pua_pdf import pua_pdf
 
@@ -20,6 +20,10 @@ _EXPECTED_TOTAL_PAGES = 2
 _THREE_PAGES = 3
 _TWO_WORDS = 2
 _BOOK_WORDS = 10
+
+_BROKEN_MARKDOWN = "(cid:3)CallmeIshmael some years ago\n\nnevermindhowlong a b c"
+"""MarkItDown-style PDF Markdown with a placeholder and run-together words, holding about
+as many tokens as the page text, so no word-count check catches it."""
 
 _PUA_TEXT = "fa\ue053 \uf761"
 """A ligature and a legacy small cap at Private Use Area code points: "fact a"."""
@@ -96,19 +100,30 @@ class _FixedMarkdownConverter:
         return _Converted(text_content="converted markdown")
 
 
-def _converter_returning(markdown: str) -> Mock:
-    """Build a mock converter whose every conversion yields ``markdown``.
+def _parse(
+    parser: MarkItDownParser, content: bytes, lane: str, tmp_path: Path
+) -> ParsedDocument:
+    """Parse a PDF through one of the parser's lanes.
 
     Args:
-        markdown: The Markdown each conversion returns.
+        parser: The parser.
+        content: The PDF's bytes.
+        lane: ``bytes`` (``parse``), ``path`` (``parse_path``) or ``pages``
+            (``parse_pages`` over every page).
+        tmp_path: A directory for the path lanes' file.
 
     Returns:
-        The mock converter.
+        The parsed document.
 
     """
-    return Mock(
-        spec=["convert_stream"],
-        convert_stream=Mock(return_value=_Converted(text_content=markdown)),
+    if lane == "bytes":
+        return parser.parse(content, filename="book.pdf")
+    pdf = tmp_path / "book.pdf"
+    _ = pdf.write_bytes(content)
+    if lane == "path":
+        return parser.parse_path(str(pdf), filename="book.pdf")
+    return parser.parse_pages(
+        str(pdf), first_page=1, last_page=parser.page_count(str(pdf))
     )
 
 
@@ -117,21 +132,19 @@ class TestMarkItDownParser:
 
     @staticmethod
     @pytest.mark.parametrize("lane", ["bytes", "path"])
-    def test_pdf_markdown_without_word_spacing_falls_back_to_page_text(
-        lane: str, tmp_path: Path
-    ) -> None:
-        """Test that a PDF whose Markdown lost its word spacing indexes the page text.
+    def test_pdf_indexes_its_page_text_not_markitdown(lane: str, tmp_path: Path) -> None:
+        """Test that a PDF's Markdown is its page text, whatever MarkItDown would return.
 
         **Why this test is important:**
-          - MarkItDown extracts a whole PDF with pdfplumber when one page looks like a
-            form, and pdfplumber drops the spaces of tightly typeset text: a typeset book
-            indexed about half its words as run-together tokens that match no query,
-            while still reporting a successful parse.
+          - MarkItDown's PDF Markdown came back with run-together words and ``(cid:N)``
+            placeholders for a typeset dissertation, while its word count stayed close
+            enough to the page text's that a word-count fallback never fired. pymupdf's
+            page text kept every space, so the page text must be the Markdown outright.
 
         **What it tests:**
-          - On both the bytes and the path lane, Markdown with the page text's words run
-            together is replaced by the pymupdf page text, and the word count is the
-            page text's.
+          - On both the bytes and the path lane, a PDF with a text layer is never
+            converted by MarkItDown: its Markdown is the pages' text, one block per
+            page, with no ``(cid:`` and its word count is the page text's.
 
         Args:
             lane: Which entry point parses the PDF.
@@ -139,39 +152,45 @@ class TestMarkItDownParser:
 
         """
         content = _make_pdf("Call me Ishmael some years ago", "never mind how long")
-        parser = MarkItDownParser(
-            converter=_converter_returning(
-                "CallmeIshmaelsomeyearsago\n\nnevermindhowlong"
-            )
-        )
-        if lane == "bytes":
-            result = parser.parse(content, filename="book.pdf")
-        else:
-            pdf = tmp_path / "book.pdf"
-            _ = pdf.write_bytes(content)
-            result = parser.parse_path(str(pdf), filename="book.pdf")
+        convert_stream = Mock(return_value=_Converted(text_content=_BROKEN_MARKDOWN))
+        converter = Mock(spec=["convert_stream"], convert_stream=convert_stream)
+        parser = MarkItDownParser(converter=converter)
+        result = _parse(parser, content, lane, tmp_path)
         assert result.ok
         assert result.markdown_content == (
             "Call me Ishmael some years ago\n\nnever mind how long"
         )
+        assert "(cid:" not in result.markdown_content
         assert result.word_count == _BOOK_WORDS
+        convert_stream.assert_not_called()
 
     @staticmethod
-    def test_pdf_markdown_with_its_words_is_kept() -> None:
-        """Test that PDF Markdown carrying the page text's words is kept as converted.
+    @pytest.mark.parametrize("lane", ["bytes", "path", "pages"])
+    def test_pdf_text_is_nfkc_normalized(lane: str, tmp_path: Path) -> None:
+        """Test that every PDF lane indexes NFKC-normalized text.
 
         **Why this test is important:**
-          - MarkItDown's Markdown keeps structure the page text lacks (tables as
-            Markdown tables); the fallback must replace it only when words were lost.
+          - Typesetters emit compatibility characters (ligatures such as U+FB01,
+            full-width forms, superscripts) that no query types: "ﬁnd" never matches
+            "find". Normalizing once at extraction makes every lane index the same text.
 
         **What it tests:**
-          - Markdown holding the page text's words plus table syntax is returned
-            unchanged.
+          - A page set in full-width Latin letters reads as plain ASCII in the Markdown
+            and the page on the bytes, path and page-range lanes.
+
+        Args:
+            lane: Which entry point parses the PDF.
+            tmp_path: A fresh directory for the path lanes.
+
         """
-        markdown = "| Alpha | page |\n| --- | --- |\n\nBravo page"
-        parser = MarkItDownParser(converter=_converter_returning(markdown))
-        result = parser.parse(_make_pdf("Alpha page", "Bravo page"), filename="t.pdf")
-        assert result.markdown_content == markdown
+        doc = pymupdf.open()
+        _ = doc.new_page().insert_text(
+            (72, 72), "\uff21\uff22\uff23 \uff46\uff49\uff4e\uff44", fontname="china-s"
+        )
+        result = _parse(MarkItDownParser(), doc.tobytes(), lane, tmp_path)
+        assert result.ok
+        assert result.markdown_content == "ABC find"
+        assert result.pages[0].text.strip() == "ABC find"
 
     @staticmethod
     def test_pdf_converts_and_extracts_pages() -> None:
@@ -215,6 +234,68 @@ class TestMarkItDownParser:
         assert result.document_format is DocumentFormat.HTML
         assert "# Title" in result.markdown_content
         assert result.pages == []
+
+    @staticmethod
+    def test_html_keeps_the_text_around_an_embedded_body(tmp_path: Path) -> None:
+        """Test that HTML whose only body wraps an embedded table keeps all its text.
+
+        **Why this test is important:**
+          - Published pages (the Federal Register's, for one) embed each table as its
+            own ``<html><body>`` block inside a page that has no body of its own.
+            MarkItDown converts only the first ``<body>`` it finds, so such a page kept
+            its first table and lost everything else, about 90% of its text.
+
+        **What it tests:**
+          - Through ``parse`` and ``parse_path``, the text before, inside and after two
+            embedded ``<html><body>`` blocks all reaches the Markdown.
+          - A normal page's ``<head>`` title still stays out of the Markdown.
+
+        Args:
+            tmp_path: A fresh directory for the ``parse_path`` copy.
+
+        """
+        page = (
+            b"<h1>Rule</h1><p>Before the tables.</p>"
+            b"<html><body><table><tr><td>First cell</td></tr></table></body></html>"
+            b"<p>Between the tables.</p>"
+            b"<html><body><table><tr><td>Second cell</td></tr></table></body></html>"
+            b"<p>After the tables.</p>"
+        )
+        path = tmp_path / "page.html"
+        _ = path.write_bytes(page)
+        parser = MarkItDownParser()
+        for result in (
+            parser.parse(page, filename="page.html"),
+            parser.parse_path(str(path), filename="page.html"),
+        ):
+            assert result.ok
+            text = result.markdown_content
+            for part in ("# Rule", "Before", "First cell", "Between", "Second cell"):
+                assert part in text
+            assert "After the tables." in text
+        normal = parser.parse(
+            b"<html><head><title>Tab title</title></head><body><p>Body</p></body></html>",
+            filename="n.html",
+        )
+        assert "Body" in normal.markdown_content
+        assert "Tab title" not in normal.markdown_content
+
+    @staticmethod
+    def test_legacy_word_is_unsupported_not_a_failed_spreadsheet() -> None:
+        """Test that a legacy .doc is reported unsupported rather than failed.
+
+        **Why this test is important:**
+          - Legacy Word shares the OLE2 container with the supported legacy Excel. A
+            ``conversion_failed`` error reads as a broken document a retry might fix;
+            ``unsupported_format`` says the format is the reason.
+
+        **What it tests:**
+          - OLE2 bytes named ``.doc`` parse to an empty result with
+            ``unsupported_format``.
+        """
+        result = MarkItDownParser().parse(b"\xd0\xcf\x11\xe0rest", filename="a.doc")
+        assert result.error == "unsupported_format"
+        assert not result.markdown_content
 
     @staticmethod
     def test_csv_converts_to_table() -> None:

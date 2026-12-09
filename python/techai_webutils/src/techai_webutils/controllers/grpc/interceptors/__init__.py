@@ -12,6 +12,7 @@ from techai_webutils.controllers.grpc.interceptors.auth import (
     set_auth_claims,
 )
 from techai_webutils.controllers.grpc.interceptors.edge import (
+    ScopedToken,
     ServiceAuthServerInterceptor,
     ValidatingServerInterceptor,
     service_auth,
@@ -30,6 +31,7 @@ __all__ = [
     "HeaderClaimMapping",
     "LoggingServerInterceptor",
     "MetricsServerInterceptor",
+    "ScopedToken",
     "ServiceAuthServerInterceptor",
     "TracingServerInterceptor",
     "ValidatingServerInterceptor",

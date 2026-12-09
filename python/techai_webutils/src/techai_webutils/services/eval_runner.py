@@ -6,23 +6,65 @@ rate, the mean score, each grader's mean score, and, against a baseline report f
 same dataset version, the cases that regressed. Cases run one at a time in dataset order,
 so a run's cost and the system's load stay predictable; graders for one case run
 concurrently inside the evaluator.
+
+``report_eval_telemetry`` reports a finished run, from this one place (aiops does not
+repeat it): every grade as an ``eval_score`` histogram observation labelled ``model``,
+``prompt_version``, ``grader`` and ``mode``, and, for each grader with a baseline
+distribution, the injected ``DriftDetector``'s statistic as the ``eval_score_drift``
+gauge labelled ``model``, ``prompt_version`` and ``grader``. Labels never carry case text.
+Telemetry is advisory: a metrics or detector failure is logged and the report is returned
+unchanged (the gauge is then not set).
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass, field, replace
 from statistics import fmean
 from typing import TYPE_CHECKING
 
 from techai_webutils.core.errors import InvalidInputError
+from techai_webutils.core.interfaces.drift import ScoreDistribution
 from techai_webutils.core.interfaces.evaluator import EvalReport
+from techai_webutils.foundation.logger import get_logger
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from techai_webutils.core.interfaces.dataset import Dataset, EvalCase
+    from techai_webutils.core.interfaces.drift import DriftDetector, DriftKey
     from techai_webutils.core.interfaces.evaluator import EvalResult, Evaluator
     from techai_webutils.core.interfaces.grader import EvalOutput, Grader
+    from techai_webutils.core.interfaces.metrics import MetricsProvider
+
+logger = get_logger(__name__)
+
+SCORE_METRIC = "eval_score"
+"""The histogram of grader scores, one observation per grade."""
+DRIFT_METRIC = "eval_score_drift"
+"""The gauge holding each baselined grader's latest drift statistic."""
+_SCORE_BUCKETS = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+"""The ``eval_score`` histogram's buckets over ``[0, 1]``."""
+
+
+@dataclass(frozen=True, slots=True)
+class EvalTelemetry:
+    """Where a run reports its scores and drift, and the labels it reports them under."""
+
+    metrics: MetricsProvider
+    """Records the ``eval_score`` histogram and the ``eval_score_drift`` gauge."""
+    key: DriftKey
+    """The run's ``model``, ``prompt_version``, ``dataset`` and ``org_id``; its
+    ``grader`` is replaced by each grade's own."""
+    mode: str = "offline"
+    """The ``mode`` label: ``offline`` for a dataset run, ``online`` for sampled
+    traffic."""
+    detector: DriftDetector | None = None
+    """Checks each baselined grader's scores for drift; ``None`` sets no gauge."""
+    baselines: Mapping[str, ScoreDistribution] = field(
+        default_factory=dict[str, "ScoreDistribution"]
+    )
+    """The baseline distribution per grader name; a grader without one is not checked."""
 
 
 async def run_eval(
@@ -70,6 +112,92 @@ async def run_eval(
         regressions=_regressions(results, baseline),
         results=tuple(results),
     )
+
+
+def report_eval_telemetry(report: EvalReport, telemetry: EvalTelemetry) -> None:
+    """Record every grade of ``report`` and each baselined grader's drift.
+
+    Never raises: a metrics or detector failure is logged and the rest is skipped.
+
+    Args:
+        report: A finished run.
+        telemetry: Where to report and under which labels.
+
+    """
+    try:
+        scores = _observe_scores(report.results, telemetry)
+        _set_drift(scores, telemetry)
+    except Exception:
+        logger.exception("eval telemetry failed")
+
+
+def _labels(telemetry: EvalTelemetry) -> dict[str, str]:
+    """Return the ``model`` and ``prompt_version`` labels every series carries.
+
+    Args:
+        telemetry: The run's telemetry.
+
+    Returns:
+        The two labels.
+
+    """
+    return {"model": telemetry.key.model, "prompt_version": telemetry.key.prompt_version}
+
+
+def _observe_scores(
+    results: Sequence[EvalResult], telemetry: EvalTelemetry
+) -> dict[str, list[float]]:
+    """Observe every grade in the ``eval_score`` histogram.
+
+    Args:
+        results: The run's results.
+        telemetry: Where to report and under which labels.
+
+    Returns:
+        The scores by grader name, in result order.
+
+    """
+    histogram = telemetry.metrics.histogram(
+        SCORE_METRIC,
+        "Grader scores, one observation per grade",
+        ["model", "prompt_version", "grader", "mode"],
+        _SCORE_BUCKETS,
+    )
+    labels = _labels(telemetry)
+    scores: defaultdict[str, list[float]] = defaultdict(list)
+    for result in results:
+        for grade in result.grades:
+            histogram.observe(
+                grade.score, grader=grade.grader, mode=telemetry.mode, **labels
+            )
+            scores[grade.grader].append(grade.score)
+    return scores
+
+
+def _set_drift(scores: Mapping[str, Sequence[float]], telemetry: EvalTelemetry) -> None:
+    """Check each baselined grader for drift and set its ``eval_score_drift`` gauge.
+
+    Args:
+        scores: The run's scores by grader name.
+        telemetry: The detector, the baselines and the labels.
+
+    """
+    if telemetry.detector is None:
+        return
+    gauge = telemetry.metrics.gauge(
+        DRIFT_METRIC,
+        "Drift statistic of a grader's scores against its baseline",
+        ["model", "prompt_version", "grader"],
+    )
+    labels = _labels(telemetry)
+    for grader, baseline in telemetry.baselines.items():
+        current = ScoreDistribution.from_scores(
+            scores.get(grader, ()),
+            replace(telemetry.key, grader=grader),
+            buckets=len(baseline.counts),
+        )
+        drift = telemetry.detector.detect(baseline, current)
+        gauge.set(drift.statistic, grader=grader, **labels)
 
 
 def _mean(values: Sequence[float]) -> float:

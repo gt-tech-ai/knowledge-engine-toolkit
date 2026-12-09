@@ -1,6 +1,7 @@
 """Stage 1 of a routed call: the deterministic filter.
 
-Every endpoint is checked, in order, for capability (window, streaming, tools), data
+Every endpoint is checked, in order, for capability (window, streaming and the hard
+needs: tools, JSON, vision), data
 policy (region, zero retention, off-cloud), the step's deny list and the step's allow
 list; each drop records a reason (``capability``, ``data_policy``, ``denied``,
 ``not_allowed``). An explicit choice — the end user's (``user`` mode, or ``overlord`` with
@@ -17,12 +18,14 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from techai_webutils.core.errors import AppError, ErrorCode
+from techai_webutils.core.types.routing import PlanRequirements
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from techai_webutils.core.interfaces.model_gateway import RouteContext
     from techai_webutils.core.types.routing import (
+        Capabilities,
         CatalogEndpointRef,
         RouteRequirements,
         RoutingPolicy,
@@ -61,8 +64,55 @@ def _fits(ref: CatalogEndpointRef, req: RouteRequirements) -> bool:
     return (
         caps.context_tokens >= req.prompt_tokens + req.max_tokens
         and (caps.streaming or not req.streaming)
-        and (caps.tools or not req.tools)
+        and _meets(
+            caps, PlanRequirements(tools=req.tools, json=req.json, vision=req.vision)
+        )
     )
+
+
+def _meets(caps: Capabilities, needs: PlanRequirements) -> bool:
+    """Return whether ``caps`` cover the hard needs (tools, JSON, vision) in ``needs``.
+
+    Long context is a window check (``_fits``) and reasoning only sets the plan's level,
+    so neither is a hard need here.
+
+    Args:
+        caps: A model's capabilities.
+        needs: What the task needs.
+
+    Returns:
+        Whether every hard need is met.
+
+    """
+    return (
+        (caps.tools or not needs.tools)
+        and (caps.json or not needs.json)
+        and (caps.vision or not needs.vision)
+    )
+
+
+def drop_unmet_needs(
+    candidates: tuple[CatalogEndpointRef, ...], needs: PlanRequirements
+) -> tuple[tuple[CatalogEndpointRef, ...], Mapping[str, str]]:
+    """Drop the candidates that cannot meet a classifier-predicted hard need.
+
+    A prediction is a guess: when it would drop every candidate, nothing is dropped and
+    the request is served as the filter left it.
+
+    Args:
+        candidates: The filtered endpoints.
+        needs: The needs the classifier predicted.
+
+    Returns:
+        The kept endpoints (catalog order) and endpoint key → ``capability`` for each
+        dropped one.
+
+    """
+    kept = tuple(ref for ref in candidates if _meets(ref.capabilities, needs))
+    if not kept:
+        return candidates, MappingProxyType({})
+    dropped = {ref.key: "capability" for ref in candidates if ref not in kept}
+    return kept, MappingProxyType(dropped)
 
 
 def _data_policy_ok(ref: CatalogEndpointRef, policy: RoutingPolicy) -> bool:

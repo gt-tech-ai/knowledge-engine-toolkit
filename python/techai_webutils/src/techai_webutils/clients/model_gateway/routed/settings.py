@@ -14,6 +14,9 @@ reaching the gateway as an untyped ``dict``:
 - ``RoutedStagesSetting`` is every other ``RoutedConfig`` field (the default route, the
   stage blocks, the objective and the failover bounds); ``routed_config`` assembles the
   three into a ``RoutedConfig``.
+- ``EscalationSettings`` and ``PlanCacheSettings`` are its typed ``escalation`` and
+  ``plan_cache`` blocks; the gateway validates the same models again at boot, so a
+  ``RoutedConfig`` built from raw mappings is held to them too.
 
 Every model refuses unknown keys and is frozen. The stage blocks (``planner``,
 ``classifier``, ``ranker``, ``policy_store``, ``sink``, ``shadow``) stay mappings: each
@@ -22,7 +25,7 @@ stage's ``Kind`` factory validates its own block when the gateway boots.
 The module does not defer its annotations: pydantic reads them at class creation.
 """
 
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -58,6 +61,11 @@ class CapabilitiesSetting(BaseModel):
     json_mode: bool = Field(default=False, alias="json")
     """Whether the model has a JSON output mode (``json`` in config; renamed here because
     ``BaseModel.json`` is a method)."""
+    reasoning: bool = False
+    """Whether the model takes a reasoning level (the plan's ``reasoning_level`` reaches
+    only such a model)."""
+    vision: bool = False
+    """Whether the model accepts image input."""
 
 
 class EndpointLlmSetting(BaseModel):
@@ -135,6 +143,14 @@ class CatalogModelSetting(BaseModel):
     """The model's time-to-first-token prior, in milliseconds."""
     endpoints: tuple[CatalogEndpointSetting, ...] = Field(min_length=1)
     """The endpoints that serve the model, in failover order."""
+    distilled: bool = False
+    """Whether the model is a distilled student (ADR-0096 A1); requires ``evaluation``."""
+    evaluation: str = ""
+    """The eval run id that measured a distilled model's ``quality``."""
+    scores: dict[str, Annotated[float, Field(ge=0, le=1)]] = Field(default_factory=dict)
+    """Task class → the model's measured quality on it, each in ``[0, 1]``; the ranker
+    reads it before ``quality``. A model that declares scores must score every route
+    class it serves."""
 
     def served_models(self) -> tuple[str, ...]:
         """Return the provider model id each endpoint sets (``llm.model``).
@@ -206,6 +222,8 @@ class RouteSetting(BaseModel):
     """The classifier confidence below which the step's default route is used."""
     quality_floor: float = Field(default=0.0, ge=0, le=1)
     """The lowest quality prior a candidate may have for this route."""
+    description: str = ""
+    """What the task class covers, in a sentence (the LLM teacher's class list)."""
 
     def route(self, name: str) -> Route:
         """Return the route this entry describes under ``name`` (the key it sits under).
@@ -224,7 +242,43 @@ class RouteSetting(BaseModel):
             exemplars=self.exemplars,
             threshold=self.threshold,
             quality_floor=self.quality_floor,
+            description=self.description,
         )
+
+
+class EscalationSettings(BaseModel):
+    """When a call moves to a stronger model, and whether its draft is checked first.
+
+    The defaults are the rollback switches: disabled, no check, streams passed through.
+    """
+
+    model_config: ClassVar[ConfigDict] = _STRICT
+    """Strict validation, shared by every setting here (``_STRICT``)."""
+
+    enabled: bool = False
+    """Whether a low-confidence or planner-flagged call starts at a stronger model."""
+    confidence_threshold: float = Field(default=0.72, ge=0.0, le=1.0)
+    """A plan below this confidence escalates."""
+    max_escalations: int = Field(default=1, ge=0)
+    """Most steps up one call takes (pre-escalation and a rejected check together)."""
+    check: Literal["none", "overlord"] = "none"
+    """The post-check run on a draft before it is sent; ``none`` sends it unchecked."""
+    check_timeout_ms: int = Field(default=1500, gt=0)
+    """How long a check may take before the draft is sent unchecked."""
+    stream_policy: Literal["passthrough", "buffered"] = "passthrough"
+    """``passthrough`` streams unchecked; ``buffered`` holds a stream to check it."""
+
+
+class PlanCacheSettings(BaseModel):
+    """Where a conversation's sticky plan is kept, and for how long."""
+
+    model_config: ClassVar[ConfigDict] = _STRICT
+    """Strict validation, shared by every setting here (``_STRICT``)."""
+
+    kind: str = "noop"
+    """The backend (``noop`` or ``redis``); ``noop`` keeps no plan."""
+    ttl_s: int = Field(default=900, gt=0)
+    """Seconds a plan stays sticky after it was made."""
 
 
 class RoutedStagesSetting(BaseModel):
@@ -256,6 +310,10 @@ class RoutedStagesSetting(BaseModel):
     shadow: dict[str, object] | None = None
     """A shadow ``classifier`` / ``ranker`` / ``planner`` planned beside the live one;
     ``None`` runs no shadow."""
+    escalation: EscalationSettings = Field(default_factory=EscalationSettings)
+    """When a call moves to a stronger model (off by default)."""
+    plan_cache: PlanCacheSettings = Field(default_factory=PlanCacheSettings)
+    """Where sticky plans are kept (``noop`` by default)."""
 
     def routed_config(
         self,

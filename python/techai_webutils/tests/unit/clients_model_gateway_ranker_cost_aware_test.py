@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -365,3 +366,48 @@ async def test_cost_aware_without_a_table_refuses_an_unpriced_rank(
         )
 
     assert excinfo.value.code == ErrorCode.INVALID_INPUT
+
+
+@pytest.mark.asyncio
+async def test_cost_aware_prefers_distilled_endpoint_meeting_quality_floor(
+    catalog_raw: dict[str, object],
+) -> None:
+    """Test that a distilled endpoint ranks first only while it meets the route's floor.
+
+    **Why this test is important:**
+      - Distillation lowers cost through routing, not code (ADR-0096 A1 #2): an evaluated
+        student that clears the floor must win, and one that does not must never be
+        preferred, even when the tenant lets weak models through.
+
+    **What it tests:**
+      - with ``meta/small`` (0.5) distilled and evaluated, a 0.4 floor ranks it first
+        under the ``quality`` objective, ahead of Sonnet
+      - a 0.6 floor drops it as ``quality_floor``
+      - a 0.6 floor with ``degrade_on_budget`` keeps it, but behind Sonnet (no
+        preference below the floor)
+
+    Args:
+        catalog_raw: A catalog: Sonnet (two regions), Haiku.
+
+    """
+    small = cast("dict[str, object]", catalog_raw["meta/small"])
+    small.update({"distilled": True, "evaluation": "eval-run-42"})
+    catalog = _catalog(catalog_raw)
+    meets = Route("generate", "anthropic/sonnet", quality_floor=0.4)
+    misses = Route("generate", "anthropic/sonnet", quality_floor=0.6)
+
+    preferred, _ = await _rank(catalog, slo="quality", route=meets)
+    strict, rejections = await _rank(catalog, slo="quality", route=misses)
+    lenient, _ = await _rank(
+        catalog,
+        slo="quality",
+        route=misses,
+        policy=RoutingPolicy(degrade_on_budget=True),
+    )
+
+    assert preferred[0] == "meta/small@local"
+    assert preferred[1] == "anthropic/sonnet@use1"
+    assert rejections["meta/small@local"] == "quality_floor"
+    assert "meta/small@local" not in strict
+    assert lenient[0] == "anthropic/sonnet@use1"
+    assert lenient[-1] == "meta/small@local"

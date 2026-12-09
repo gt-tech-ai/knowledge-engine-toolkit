@@ -2,15 +2,31 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from typing import cast
+from unittest.mock import AsyncMock, MagicMock, call, create_autospec
 
 import pytest
 
 from techai_webutils.core.errors.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.dataset import Dataset, EvalCase
+from techai_webutils.core.interfaces.drift import (
+    DriftDetector,
+    DriftKey,
+    DriftResult,
+    ScoreDistribution,
+)
 from techai_webutils.core.interfaces.evaluator import EvalReport, EvalResult
 from techai_webutils.core.interfaces.grader import EvalOutput, Grader, GradeResult
-from techai_webutils.services.eval_runner import run_eval
+from techai_webutils.core.interfaces.metrics import (
+    MetricGauge,
+    MetricHistogram,
+    MetricsProvider,
+)
+from techai_webutils.services.eval_runner import (
+    EvalTelemetry,
+    report_eval_telemetry,
+    run_eval,
+)
 from techai_webutils.services.evaluator import ThresholdEvaluator
 
 _VERSION = "v-hash"
@@ -220,3 +236,152 @@ async def test_an_empty_dataset_reports_zero_rates() -> None:
 
     assert (report.results, report.pass_rate, report.mean_score) == ((), 0.0, 0.0)
     assert dict(report.per_grader) == {}
+
+
+_KEY_A = DriftKey(model="m-1", grader="a", prompt_version="p-2", dataset="golden")
+"""The drift key grader ``a``'s baseline is filed under."""
+_BASELINE_A = ScoreDistribution.from_scores([1.0] * 60, _KEY_A)
+"""A baseline for grader ``a``: every score perfect."""
+
+
+def _metrics(*, fail: bool = False) -> tuple[MagicMock, MagicMock, MagicMock]:
+    """Return a mocked metrics provider and the histogram and gauge it hands out.
+
+    Args:
+        fail: Whether asking for a histogram raises.
+
+    Returns:
+        The provider, its ``eval_score`` histogram and its ``eval_score_drift`` gauge.
+
+    """
+    metrics = cast("MagicMock", create_autospec(MetricsProvider, instance=True))
+    histogram = cast("MagicMock", create_autospec(MetricHistogram, instance=True))
+    gauge = cast("MagicMock", create_autospec(MetricGauge, instance=True))
+    if fail:
+        cast("MagicMock", metrics.histogram).side_effect = RuntimeError("registry closed")
+    else:
+        cast("MagicMock", metrics.histogram).return_value = histogram
+    cast("MagicMock", metrics.gauge).return_value = gauge
+    return metrics, histogram, gauge
+
+
+def _detector(result: DriftResult | AppError) -> MagicMock:
+    """Return a mocked drift detector that returns ``result`` (or raises it).
+
+    Args:
+        result: The verdict, or the coded error ``detect`` raises.
+
+    Returns:
+        The mocked ``DriftDetector``.
+
+    """
+    detector = cast("MagicMock", create_autospec(DriftDetector, instance=True))
+    detect = cast("MagicMock", detector.detect)
+    if isinstance(result, AppError):
+        detect.side_effect = result
+    else:
+        detect.return_value = result
+    return detector
+
+
+async def _run(telemetry: EvalTelemetry | None) -> EvalReport:
+    """Run the two-case, two-grader eval and report it through ``telemetry``.
+
+    Args:
+        telemetry: Where scores and drift are reported; ``None`` reports nothing.
+
+    Returns:
+        The report.
+
+    """
+    report = await run_eval(
+        _dataset("c1", "c2"),
+        AsyncMock(side_effect=_answer),
+        [_grader("a", 1.0, 0.0), _grader("b", 0.8, 0.4)],
+        ThresholdEvaluator(pass_threshold=_THRESHOLD),
+    )
+    if telemetry is not None:
+        report_eval_telemetry(report, telemetry)
+    return report
+
+
+@pytest.mark.asyncio
+async def test_run_eval_emits_eval_score_and_drift_gauge() -> None:
+    """Test that a run records every grade and each baselined grader's drift.
+
+    **Why this test is important:**
+      - The drift dashboards and alerts read only these two series; a missing label or
+        an observation per case instead of per grade breaks every panel.
+
+    **What it tests:**
+      - one ``eval_score`` observation per grade (4), each labelled ``model``,
+        ``prompt_version``, ``grader`` and ``mode`` (never case text)
+      - grader ``a`` (the one with a baseline) is checked once against its baseline with
+        its window ``(1.0, 0.0)`` and the gauge is set to the statistic under
+        ``{model, prompt_version, grader}``; grader ``b`` is not checked
+    """
+    metrics, histogram, gauge = _metrics()
+    detector = _detector(DriftResult(statistic=0.3, drifted=True, method="psi"))
+    telemetry = EvalTelemetry(
+        metrics=cast("MetricsProvider", metrics),
+        key=DriftKey(model="m-1", grader="", prompt_version="p-2", dataset="golden"),
+        detector=cast("DriftDetector", detector),
+        baselines={"a": _BASELINE_A},
+    )
+
+    _ = await _run(telemetry)
+
+    labels = {"model": "m-1", "prompt_version": "p-2", "mode": "offline"}
+    observe = cast("MagicMock", histogram.observe)
+    assert sorted(observe.call_args_list, key=str) == sorted(
+        [
+            call(1.0, grader="a", **labels),
+            call(0.8, grader="b", **labels),
+            call(0.0, grader="a", **labels),
+            call(0.4, grader="b", **labels),
+        ],
+        key=str,
+    )
+    cast("MagicMock", detector.detect).assert_called_once_with(
+        _BASELINE_A, ScoreDistribution.from_scores([1.0, 0.0], _KEY_A)
+    )
+    cast("MagicMock", gauge.set).assert_called_once_with(
+        0.3, model="m-1", prompt_version="p-2", grader="a"
+    )
+
+
+@pytest.mark.asyncio
+async def test_drift_emission_error_does_not_propagate() -> None:
+    """Test that a failing metrics provider or detector never raises from the report.
+
+    **Why this test is important:**
+      - Drift is advisory: an eval run that already spent model calls on every case must
+        return its report even when the telemetry around it breaks.
+
+    **What it tests:**
+      - a metrics provider that raises, and a detector that raises
+        ``AppError(INVALID_INPUT)``, each still return the same report as a run with no
+        telemetry
+      - with the raising detector the drift gauge is never set
+    """
+    plain = await _run(None)
+    broken_metrics, _, _ = _metrics(fail=True)
+    metrics, _, gauge = _metrics()
+    failing = _detector(AppError(ErrorCode.INVALID_INPUT, "bucket mismatch"))
+    key = DriftKey(model="m-1", grader="")
+
+    after_metrics = await _run(
+        EvalTelemetry(metrics=cast("MetricsProvider", broken_metrics), key=key)
+    )
+    after_detector = await _run(
+        EvalTelemetry(
+            metrics=cast("MetricsProvider", metrics),
+            key=key,
+            detector=cast("DriftDetector", failing),
+            baselines={"a": _BASELINE_A},
+        )
+    )
+
+    assert after_metrics == plain
+    assert after_detector == plain
+    cast("MagicMock", gauge.set).assert_not_called()

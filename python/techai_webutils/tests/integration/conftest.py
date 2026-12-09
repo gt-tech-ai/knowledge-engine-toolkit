@@ -62,7 +62,7 @@ _EXPECTED_STATUS = 200
 # redis:7-alpine (and postgres:16-alpine below) are floating major-version tags, so a new
 # upstream 7.x/16.x image can change behaviour between runs.
 _REDIS_IMAGE = "redis:7-alpine"
-_ELASTICMQ_IMAGE = "softwaremill/elasticmq:1.6.6"
+_ELASTICMQ_IMAGE = "softwaremill/elasticmq:1.7.1"
 # MinIO no longer publishes images: Chainguard's free build, pinned by digest (the Go
 # fixture go/tests/fixtures/dbtest/minio pins the same one).
 _MINIO_IMAGE = (

@@ -4,14 +4,21 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
-## [0.0.92] - 2026-12-09
+## [Unreleased]
+
+### Security
+
+- Go: `golang.org/x/net` 0.62.0 → 0.64.0 (CVE-2026-97044, IDNA CPU use in `net/http`;
+  CVE-2026-97047, `httputil.ReverseProxy` trailer CPU use), with `x/sync`, `x/sys`, `x/text`
+  and `x/tools` following.
 
 ### Changed (breaking)
 
 - `core/interfaces.SourceConfig` is `{Kind, Grant, Scope}`; its flat S3, S3 Inventory, GitHub and
   git fields are gone. Selection moved to each kind's own `Scope` (`clients/connector/s3.Scope`,
   `s3inventory.Scope`, `github.Scope`, `git.Scope`; `interfaces.Scope` is the open interface they
-  implement; set it by value, `s3.Scope{…}`, not `&s3.Scope{…}`). Credentials moved to `Grant` (`core/types.Grant`): `AuthMethod`, `IAMRoleARN`,
+  implement; set it by value, `s3.Scope{…}`, not `&s3.Scope{…}`). Credentials moved to
+  `Grant` (`core/types.Grant`): `AuthMethod`, `IAMRoleARN`,
   `ExternalID`, `AccessKeyID` and `SecretAccessKey` to `Grant.AWS` (`RoleARN`; the secret is now a
   `types.Secret`), and `GitHubAppID`, `InstallationID` and `AppPrivateKey` to `Grant.App`
   (`AppID`, `InstallationID`, `PrivateKey` as a `types.Secret`). Migrate: build the kind's
@@ -22,6 +29,39 @@ All notable changes to this project are recorded here. The format follows
   `s3.NewStorage(ctx, grant, region, sts, build)` and
   `s3inventory.NewSource(ctx, grant, scope, sts, build)` take the grant and the typed scope.
 - `interfaces.ConnectorSource` embeds the new `ConnectionTester` role; its method set is unchanged.
+
+### Changed
+
+- **Breaking** — Python Redis token ledger (`techai-webutils` 0.21.0): every scope node and
+  period is enforced, and a per-minute request quota is added. `record` increments one daily
+  counter hash per node of the call's scope (org, team, workspace, user) at
+  `<prefix>:c:{org}:{level}:{id}:{day}`; limits are one hash per node and period at
+  `<prefix>:l:{org}:{level}:{id}:{period}` with `tokens`, `cost_usd`, `enforcement`,
+  `reset_day` (monthly, 1–28) and `rpm`; a period is the sum of its days. `check_budget` reads
+  them all, the most restrictive limit decides and `BudgetDecision.binding` names it.
+  `usage(scope, period)` answers any period for the scope's deepest node.
+  `TokenLedgerConfig.window` is removed and the old `<prefix>:{org}:{workspace}:{window}` and
+  `<prefix>:limits:{org}:{workspace}` keys are no longer read or written, so counters start from
+  zero and a limits writer must write the new keys before a budget binds.
+- Python token ledger (`techai-webutils` 0.21.0): a usage's `operation` is now the call kind (`CallKind`:
+  `llm_complete`, `llm_stream`, `embed`, `refusal`) and the pipeline step moves to a new
+  `UsageRecord.step`; a cache hit is `cache_hit=True` on the plain step, no longer
+  `<step>.cache_hit`. `UsageRecord` gains `step`, `latency_ms`, `route` (`RouteRecord`),
+  `cache_hit`, `pricing_model`, `reason` and `binding`; `BudgetDecision` gains `binding`.
+  `TokenAccountingProxy` times each call (`TokenAccountingOptions.timer`), records the gateway's
+  route, and prices a routed call under the route's catalog id when the price table has one.
+  The Redis usage stream entry gains `step`, `latency_ms`, `cache_hit` and, when set,
+  `pricing_model`, `reason`, `binding` and `route_*`. A consumer that keys on the old
+  step-valued `operation` must read `step`. `ai_budget_would_exceed_total` gains the labels
+  `outcome` (`served` or `refused`) and `reason`.
+
+### Fixed
+
+- Python model gateway: `ModelGatewayDependencies` gains `checker` and `cache`, and
+  `new_model_gateway_from_config` forwards them to the routed gateway (`techai-webutils`
+  0.20.16). Without them an app building its gateways through the factory could not turn on
+  `escalation.check: overlord` or a `redis` `plan_cache`: both refused to boot for want of
+  the collaborator the factory dropped.
 
 ### Added
 
@@ -37,14 +77,240 @@ All notable changes to this project are recorded here. The format follows
   implement `Changes`.
 - Generated mocks for every new interface and for `ConnectionTester`.
 
+- Python gRPC server (`techai-webutils` 0.21.0): a `QuotaExceededError` that ends an RPC
+  carries its machine reason (`budget_exhausted`, `quota_exceeded`, `rate_limited`, …) as a
+  `google.rpc.ErrorInfo` with domain `quota.knowledge-engine` in the status details
+  (`grpc-status-details-bin`), through both `server_interceptors` and `abort_with_error`
+  (`controllers/grpc/errors.status_trailers`). A caller can tell a budget refusal from its
+  own client tier's `RESOURCE_EXHAUSTED` (a bulkhead, a rate limit). Only the reason is sent.
+  `googleapis-common-protos` becomes a direct dependency (already locked).
+- Python token ledger (`techai-webutils` 0.21.0): `TokenLedger.admit(scope)` counts one
+  request against each scope node's `rpm` (a new abstract method: a custom backend must
+  implement it; the stub allows) and `clients/decorators/quota_gate.admit_or_raise` is the
+  once-per-query gate that applies a `BudgetPolicy`, counts the outcome and records the
+  refusal. `TokenLedger.record_refusal(scope, step, reason, binding)` (a new abstract method;
+  the stub discards it) appends a zero-token `operation=refusal` entry to the
+  usage stream and touches no counter. `TokenAccountingProxy` counts every refused call and
+  records it before raising `QuotaExceededError`; a failure to record is logged, counted in
+  `token_ledger_record_failed_total` and never replaces the error.
+
+- Python model gateway: the `historical` ranker and complete route decisions
+  (`techai-webutils` 0.20.16). Ranker kind `historical` reorders `cost_aware`'s candidates
+  by Thompson sampling over per-(task class, model) reward priors from an injected
+  `PriorSource` (`none` ships), falling back to `cost_aware`'s order under `min_samples`;
+  `RankResult` carries a Monte Carlo `propensity` and the ranker `version`. `RouteDecision`
+  gains `tokens_in`, `tokens_out`, `ttft_ms`, `latency_ms`, `outcome`
+  (`ok|failed|escalated|cancelled`), `served_rank`, `selection_propensity`,
+  `ranker_version`, `classifier_version`, the shadow classifier's class and version, and on
+  a shadow decision `agreed` and `cost_delta`; the gateway fills them once the call ends
+  (a failed call is recorded too), and the span and the `route_decisions` fact carry them.
+  `Plan` and `RoutingPlan` carry the propensity and versions; `Classification` gains
+  `version` and `reasoning_level()`. The `overlord` planner forwards the query embedding
+  and reads back the shadow verdict. `ShadowRouter.submit` now takes the live decision.
+- Python model gateway: learned route classifiers (`techai-webutils` 0.20.16). Three new
+  classifier kinds: `distilled` (a trained head over the request's query embedding, loaded
+  by version from a `RouterArtifactSource`, with a shadow artifact's verdict attached),
+  `llm` (a teacher over the versioned prompt `teacher_v1`) and `tiered` (the student
+  inline, the teacher on a bounded background queue for unsure and audited requests, its
+  labels kept as conversation hints and published as `RoutingSample`s through a
+  `RoutingSampleSink`). `classify` takes an optional `embedding`; `Classification` gains
+  complexity, needs, margin, shadow, `teacher_pending` and the classifier name. The filter
+  enforces the `json` and `vision` needs, the local planner applies the predicted needs and
+  sets the reasoning level, and catalog models may carry per-class `scores` the
+  `cost_aware` ranker reads. numpy is now a direct dependency.
+- Python eval: the `EvalGate` promotion seam (`techai-webutils` 0.20.16).
+  `eval_gate_from_config(EvalGateConfig(kind=..., threshold=..., canary_window_s=...),
+  offline=..., online=...)` builds `stub` (the default: passes every candidate, reason "no
+  baseline") or `threshold` (the offline parity run and the online canary pass rate, each at
+  the threshold; the `GateDecision` names every failed check). A prompt pin and a model
+  registry call `check(candidate)` identically; a gate that cannot evaluate raises a coded
+  `UNAVAILABLE` or `TIMEOUT`, so the promotion is refused.
+- Python eval: the `code` grader kind (`techai-webutils` 0.20.16).
+  `grader_from_config(GraderConfig(kind="code", checks=(CheckSpec(...), ...)))` runs
+  deterministic, hermetic checks of an answer, each against its own `pass_score`:
+  `exact_match` (`expected["reference_answer"]`, case and whitespace folded), `regex`,
+  `contains` (the share of substrings found), `json_schema` (the new `grader-code` extra,
+  `jsonschema`, imported only when the check is built), `citation_precision` and
+  `citation_recall` (against `expected["expected_document_ids"]`) and `rubric` (a keyword and
+  length proxy). The grader scores the mean and passes only when every check passes. No
+  checks, an unknown check or a bad parameter is `INVALID_INPUT` when the grader is built.
+- Python eval: the `llm_judge` grader kind (`techai-webutils` 0.20.16).
+  `grader_from_config(config, llm=<judge LLMProvider>, judge_prompt=JudgePrompt(...))` grades
+  an answer with an injected judge model by a rubric prompt (an embedded default until a
+  versioned one is injected), at temperature 0. The reply must be
+  `{"score": <0..1>, "reason": "..."}` (a code fence is fine). A coded judge-call failure or
+  an unparseable reply fails that grade (score 0, the code and the raw reply in the rationale)
+  and never raises into the run. `GraderConfig.judge_llm` names the judge model the eval
+  composition root builds and injects; the grader is never on the request path. No judge
+  model is `INVALID_INPUT`.
+- Python routing: distilled models are catalog entries (`techai-webutils` 0.20.16; ADR-0096
+  A1). A catalog model sets `distilled: true` and `evaluation: <eval run id>` (the run that
+  measured its `quality`); a distilled model with no evaluation is `INVALID_INPUT` at boot.
+  `CatalogEndpointRef` carries both fields, and the `cost_aware` ranker puts a distilled
+  endpoint that meets the route's quality floor ahead of every other kept candidate,
+  whatever the objective; one kept below the floor by `degrade_on_budget` gets no preference.
+- Python drift: the `DriftDetector` tier (`techai-webutils` 0.20.16).
+  `new_drift_detector_from_config(DriftConfig(kind=..., threshold=0.2, min_samples=50,
+  cube="quality_drift"), facts=<FactPublisher>)` builds `stub` (the default; statistic 0,
+  never drifted) or `statistical` (PSI over two `ScoreDistribution`s of bucketed grader
+  scores; `insufficient_samples` when either side has fewer than `min_samples` scores;
+  differently bucketed distributions are `INVALID_INPUT`). The statistical kind publishes
+  one fact per detection (dims `detector`, `dataset`, `grader`, `model`, `prompt_version`;
+  measures `drift_score`, `eval_score`, `drifted`), fail-open.
+  `services.eval_runner.report_eval_telemetry(report, EvalTelemetry(...))` records the
+  `eval_score` histogram and the `eval_score_drift` gauge for a finished run; a metrics or
+  detector error is logged, never raised.
+- Python prompts: the `PromptStore` tier (`techai-webutils` 0.20.16).
+  `new_prompt_store_from_config(PromptStoreConfig(kind="static"), templates={name:
+  [LLMMessage, ...]}, backends={"registry": factory})` builds `static` (the default; serves
+  the consumer's packaged templates unchanged, one content-hash version each; `put` and
+  `pin` are `FORBIDDEN`) or a consumer-supplied kind; `registry` with no backend, or an
+  unknown kind, is `INVALID_INPUT`. `PromptTemplate.of(name, messages)` versions a template
+  by the SHA-256 of its messages (12 hex digits); `render(**vars)` fills `$name` / `${name}`
+  (`$$` is a literal dollar, any other `$` is left as written) and refuses a missing
+  variable with `INVALID_INPUT`.
+- Python LLM: the direct-provider kinds `anthropic`, `openai`, `google` and `openrouter`
+  (`techai-webutils` 0.20.16). Each calls the provider's public API with `LlmConfig.api_key`
+  (required; `INVALID_INPUT` when empty; never in a repr) and reports the requested model id,
+  not the dated snapshot the API echoes, so a price table matches it. `openai`, `google`
+  (Gemini's OpenAI-compatible endpoint) and `openrouter` are the `openai_compatible` provider
+  at the provider's endpoint (`clients.llm.hosted.HOSTED`; `ChatWire` names the chat path and
+  the model to report). `anthropic` speaks the Messages API over httpx; the official SDK was
+  not adopted because its `docstring-parser` dependency overwrites the module pydoclint's
+  `docstring_parser_fork` installs. A mid-stream `error` event is `UNAVAILABLE` when Anthropic
+  names it transient. The stall-guarded server-sent-event reader is now shared
+  (`clients.llm.sse.sse_payloads`). A routed catalog endpoint with a direct-provider kind must
+  declare `leaves_cloud_boundary: true`, or the catalog refuses it (`INVALID_INPUT`).
+- Python eval: the `composite` grader kind (`techai-webutils` 0.20.16).
+  `GraderConfig(kind="composite", children=(...), weights={...}, required=frozenset(...))`
+  grades an answer with every child concurrently. Each child is labelled by its `aspect`
+  (unique among its siblings). The score is the weighted mean (equal weights when `weights`
+  is empty; otherwise `weights` names every child, none negative, with a positive sum), and
+  the answer passes when every `required` child passes (every child when none is marked).
+  The rationale names each failing child; `GradeResult.components` (new, default `()`) keeps
+  every child's verdict. A child that raises becomes a failing component scored 0
+  (`grader error: <code>`) and is logged, so it never aborts its siblings. Composites nest at
+  most `MAX_COMPOSITE_DEPTH` (3) deep; a malformed or deeper composite is `INVALID_INPUT`.
+- Python eval: online sampled grading (`techai-webutils` 0.20.16).
+  `EvalSamplingProxy(workflow, EvalSamplingOptions(grader=…, sink=…, capture=…,
+  sample_rate=…, max_inflight=4, metrics=…, facts=…))` returns each `answer` first, then
+  grades a `sample_rate` fraction in background tasks (at most `max_inflight`; more are
+  dropped and counted). `capture` maps a call to an `OnlineEvalCapture` (case, output,
+  tenant labels). Each grade is recorded as an `OnlineEvalSample` through an
+  `OnlineEvalSink` (`core/interfaces/online_eval`; tenant labels, trace id and grade, never
+  content; an empty `org_id` is `INVALID_INPUT`), moves the `eval_online_pass_rate` EWMA
+  gauge and publishes one `eval_results` fact with `source=online`. A grader, sink or
+  publisher failure is logged and counted, never raised into the call; 0.0 (the default)
+  passes every attribute through unwrapped. A rate outside `[0, 1]` or a cap below 1 is
+  `INVALID_INPUT`. Metrics: `eval_online_samples_total{outcome}`,
+  `eval_online_fact_errors_total`, `eval_online_pass_rate`.
+- Python routing: adaptive execution, escalation and sticky plans (`techai-webutils`
+  0.20.16). A `Plan`'s directives are applied per call: the context strategy trims the
+  history, the reasoning level reaches an endpoint whose new `Capabilities.reasoning` is set
+  (new `LLMConfig.reasoning_level`), and the plan's cost and latency caps only tighten the
+  policy's. `routed.escalation` (`EscalationSettings`; off by default) starts a flagged or
+  unsure plan at the next-stronger endpoint, and with `check: overlord` runs the injected
+  `RouteChecker` on the draft (bounded, fail-open, never logged), re-running a rejected one
+  once one step up. `routed.plan_cache` (`PlanCacheSettings`: `noop` or `redis` over the KE
+  `Cache`) keeps a conversation on its plan, keyed by class, needs and policy version
+  (`RoutingPolicy.version`, new), and invalidated per org by generation. `RouteContext`
+  gains `conversation_id` (sent on the Overlord `PlanRequest`); `RouteDecision` gains
+  `escalation_reason`, `check_verdict` and `sticky`. Breaking: `ChainExecutor.complete` /
+  `stream` call `call(provider, ref)`, and `RoutedGatewayDependencies` /
+  `RoutedGatewayConfigDependencies` moved to `routed.dependencies`.
+- Python gRPC: scoped service tokens (`techai-webutils` 0.20.16).
+  `service_auth(token, scoped=(ScopedToken(token=..., methods=("/pkg.Service/Method",)),))`
+  admits a second calling service only to the RPC methods it names; the same token on any
+  other method aborts `PERMISSION_DENIED` (an unknown token stays `UNAUTHENTICATED`). Each
+  scoped token takes a `current,previous` rotation pair and is compared in constant time; a
+  scoped token with no token or no method is `AppValueError` at build time.
+
+## [0.0.94] - 2026-12-08
+
+Go only; `techai-webutils` is unchanged.
+
+### Added
+
+- `foundation/pins`: `Policy.MinimumReleaseAge` and `Policy.HostRules` (a new `HostRule` type
+  with `matchHost`, `hostType` and `timeout`) render as `minimumReleaseAge` and `hostRules` in
+  `renovate.json`. A release cooldown holds a version back until it has been published that
+  long, and a host rule lengthens the request timeout for a registry whose package documents
+  exceed Renovate's 60 s default. Both keys are omitted when unset, so a policy that sets
+  neither renders byte-for-byte what it did before.
+
+## [0.0.93] - 2026-12-08
+
+Python: `techai-webutils` 0.20.17.
+
+### Fixed
+
+- `clients/parsing`: an OLE2 compound file (the legacy Office container) is `XLS` only when its
+  declared type or file name says spreadsheet (`xls`, `xlsx`, `application/vnd.ms-excel`);
+  otherwise it is `UNKNOWN`, so a legacy `.doc` or `.ppt` parses to `unsupported_format` instead
+  of failing in the spreadsheet converter as `conversion_failed`. An OLE2 file with no telling
+  name, which was taken for a spreadsheet, is now unsupported too.
+- `clients/parsing`: `MarkItDownParser` converts HTML whole. It removes `<head>` blocks and
+  `<html>`/`<body>` tags first, because MarkItDown converts only the first `<body>` it finds: a
+  page that embeds each table as its own `<html><body>` block (Federal Register pages do) kept
+  its first table and lost the rest, about 90% of its text. A normal page converts to the same
+  text. The path lane reads an HTML file into memory, which MarkItDown's HTML converter already
+  did.
+- `clients/retrieval`: the vector engine cites a passage's page from its chunk's `page_start`
+  when it has no `page_number`, as the Bedrock engine already did, so an OpenSearch or Qdrant
+  citation names the page a sink stored. Both engines read it through the new
+  `core.interfaces.retrieval.passage_page`.
+
+## [0.0.92] - 2026-12-07
+
+### Added
+
+- `core.domain`: `page_index(spans, offset)` and `page_range_of(spans, start, end)`, and
+  `core.interfaces.chunker.with_page_ranges(chunks, spans)`. They turn offsets in a parsed
+  document's Markdown into the pages they sit on (the last page starting at or before an offset; a chunk's last page from
+  `end - 1`; `None` with no spans or a negative offset) and stamp those pages onto the chunks a
+  chunker left unranged, without mutating them. The `page_range` chunker now uses `page_index` and
+  `page_range_of` in place of its private lookup, with unchanged output. Python only: Go has no
+  document page spans.
+- `core.interfaces.messaging`: `KeyedPublisher.publish_keyed(..., *, group=None)` and
+  `publish_batch_keyed(..., *, groups=None)` (a list parallel to the items; a wrong length is
+  `INVALID_INPUT`), and `MESSAGE_GROUP_METADATA`. `clients/messaging`: `SQSConfig.fair_queues`,
+  the topics whose queue is an SQS fair queue; a keyed publish to one sends its group, else its
+  key, as `MessageGroupId`, matching Go's outbox sink `FairQueues`. The memory backend records the
+  group and the decorated publisher forwards it. Existing callers are unchanged: both arguments
+  are keyword-only and default to grouping by key, and no group id is sent unless a topic is
+  named in `fair_queues`.
+- `core.domain`: `score_parse(doc, *, has_tables, chunk_pages=None, baseline_chars=None)` and
+  `regressions(score, baseline, tolerance=DEFAULT_TOLERANCE)`, with `ParseQuality` and
+  `MERGED_WORD_LETTERS`. They score a parse on `(cid:N)` placeholders, unreadable characters,
+  run-together words, invented table rows, page coverage and length against a baseline, and name
+  the signals worse than a pinned baseline (zero stays zero; others may worsen by 5%). Python
+  only: the parsers it scores are Python.
+
+### Changed
+
+- Integration fixtures (Go `tests/fixtures/dbtest/elasticmq`, Python `tests/integration`) run
+  `softwaremill/elasticmq:1.7.1`, up from 1.6.6, which rejects a `MessageGroupId` on a standard
+  queue; 1.7.1 accepts it, as SQS fair queues do.
+
+### Fixed
+
+- `clients/parsing/isolated`: `MarkItDownParser` indexes every PDF from its pymupdf page text, one
+  block per page, on the bytes (`parse`), path (`parse_path`) and page-range (`parse_pages`)
+  lanes; markitdown converts a PDF only when pymupdf extracts no pages. markitdown's PDF output ran
+  the words of tightly typeset text together and wrote `(cid:N)` placeholders, and the 0.0.82
+  fallback (page text when the Markdown held under 80% of its words) missed it, because the
+  run-together text kept nearly as many tokens; the fallback (`_prefer_page_text`) is removed. Page
+  text is NFKC-normalized after the Private Use Area glyphs are spelled, so ligatures, full-width
+  forms and superscripts index as the text a query types. Breaking for a consumer that relied on
+  it: the Markdown tables pdfplumber recovered from a PDF no longer appear; parse a PDF whose
+  tables matter with the layout parser.
+
 ### Security
 
-- The Python development lock (`python/techai_webutils/uv.lock`) moves `filelock` (transitive,
-  through `huggingface-hub` and `ray`) from 4.2.4 to 4.4.1 for 30 advisories (5 medium, 25
-  low; GHSA-22wc-j8c9-7gxg among them). The package's own dependency floors are unchanged.
-- The Go module requires `golang.org/x/net` 0.64.0 for CVE-2026-97044 (IDNA processing) and
-  CVE-2026-97047 (ReverseProxy trailers), which moves `golang.org/x/sync` 0.25.0, `x/sys`
-  0.50.0, `x/text` 0.44.0 and `x/tools` 0.52.0 with it; consumers' builds move to them too.
+- `python/techai_webutils/uv.lock`: `filelock` 4.2.4 → 4.3.3, which fixes the 30 advisories
+  osv-scanner reports against 4.2.4 (5 Medium, 25 Low; e.g. GHSA-22wc-j8c9-7gxg).
+
+`techai-webutils` 0.20.15.
 
 ## [0.0.91] - 2026-12-05
 

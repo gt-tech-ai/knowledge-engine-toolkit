@@ -40,11 +40,40 @@ class StubTokenLedger(NoOpAsyncResource, TokenLedger):
         )
 
     @override
+    async def admit(self, scope: UsageScope) -> BudgetDecision:
+        """Allow the query; ``reason="shadow"`` marks that nothing is enforced.
+
+        Args:
+            scope: The org, team, workspace and user making the query.
+
+        Returns:
+            An allowing decision with reason ``shadow``.
+
+        """
+        return BudgetDecision(
+            allowed=True, reason="shadow", remaining_tokens=None, remaining_cost_usd=None
+        )
+
+    @override
     async def record(self, usage: UsageRecord) -> None:
         """Discard ``usage``.
 
         Args:
             usage: One call's tokens and cost.
+
+        """
+
+    @override
+    async def record_refusal(
+        self, scope: UsageScope, step: str, reason: str, binding: str
+    ) -> None:
+        """Discard the refusal.
+
+        Args:
+            scope: Who the refused call was charged to.
+            step: The pipeline step that was refused.
+            reason: The machine reason.
+            binding: The limit that refused.
 
         """
 

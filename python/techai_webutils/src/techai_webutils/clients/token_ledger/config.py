@@ -7,8 +7,6 @@ reads it, so the config lives where neither imports the other.
 from dataclasses import dataclass
 from enum import StrEnum
 
-from techai_webutils.core.interfaces.token_ledger import Period
-
 
 class TokenLedgerKind(StrEnum):
     """The built-in token ledger backends."""
@@ -25,10 +23,9 @@ class TokenLedgerConfig:
 
     kind: str = TokenLedgerKind.STUB
     """A ``TokenLedgerKind`` value or a key of the injected ``backends``."""
-    window: Period = Period.MONTHLY
-    """The budget window the hot-path counters cover."""
     redis_prefix: str = "token_ledger"
-    """Key prefix of the Redis counters (``<prefix>:{org}:{workspace}:{window}``)."""
+    """Key prefix of the Redis keys: counters ``<prefix>:c:…``, limits ``<prefix>:l:…``
+    and request counters ``<prefix>:r:…``."""
     stream: str = "token_ledger:usage"
     """The Redis stream each recorded usage is appended to."""
     stream_maxlen: int = 1_000_000

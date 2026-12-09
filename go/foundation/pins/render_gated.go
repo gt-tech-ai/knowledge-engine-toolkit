@@ -21,6 +21,10 @@ type Policy struct {
 	// Timezone is the IANA timezone the schedule is evaluated in.
 	Timezone string `yaml:"timezone"`
 
+	// MinimumReleaseAge is copied to the config: how long a release must have been
+	// published before it is proposed (e.g. "7 days"; empty to omit).
+	MinimumReleaseAge string `yaml:"minimumReleaseAge"`
+
 	// Extends lists the shared presets the config inherits.
 	Extends []string `yaml:"extends"`
 
@@ -43,6 +47,10 @@ type Policy struct {
 
 	// IgnorePaths are path globs to skip beyond the detected ones.
 	IgnorePaths []Gated[string] `yaml:"ignorePaths"`
+
+	// HostRules are copied to the config: per-registry request settings (empty to
+	// omit).
+	HostRules []HostRule `yaml:"hostRules"`
 
 	// PRHourlyLimit caps PRs opened per hour (0 = unlimited).
 	PRHourlyLimit int `yaml:"prHourlyLimit"`

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -17,7 +18,9 @@ import pytest
 from techai_webutils.clients.messaging import decorate
 from techai_webutils.clients.messaging.memory import InMemoryBroker, InMemoryPublisher
 from techai_webutils.clients.messaging.sqs.sqs_publisher import SQSPublisher
+from techai_webutils.core.errors import AppValueError
 from techai_webutils.core.interfaces.messaging import (
+    MESSAGE_GROUP_METADATA,
     PARTITION_KEY_ATTRIBUTE,
     KeyedPublisher,
     MessagePublisher,
@@ -194,3 +197,154 @@ def test_keyed_publisher_matches_go() -> None:
     go_attr = re.search(r'PartitionKeyAttribute = "(\w+)"', source)
     assert go_attr is not None
     assert go_attr.group(1) == PARTITION_KEY_ATTRIBUTE
+
+
+def _entries(aws_client: AsyncMock) -> list[dict[str, object]]:
+    """Return every entry the client's ``send_message_batch`` calls sent, in order.
+
+    Args:
+        aws_client: The mock SQS client.
+
+    Returns:
+        The batch entries.
+
+    """
+    calls = cast(
+        "list[MagicMock]",
+        cast("AsyncMock", aws_client.send_message_batch).await_args_list,
+    )
+    return [
+        e for c in calls for e in cast("list[dict[str, object]]", c.kwargs["Entries"])
+    ]
+
+
+def _last_send(aws_client: AsyncMock) -> dict[str, object]:
+    """Return the keyword arguments of the client's latest ``send_message`` call.
+
+    Args:
+        aws_client: The mock SQS client.
+
+    Returns:
+        Those keyword arguments.
+
+    """
+    call = cast("MagicMock", cast("AsyncMock", aws_client.send_message).await_args)
+    return cast("dict[str, object]", call.kwargs)
+
+
+@pytest.mark.asyncio
+async def test_sqs_keyed_groups_messages_on_a_fair_queue(
+    sqs_config: SQSConfig, aws_client: AsyncMock
+) -> None:
+    """The SQS publisher sends a message group id only to a fair queue.
+
+    **Why this test is important:**
+      - An SQS fair queue shares consumer capacity between message groups; with no group
+        id one tenant's backlog delays every other tenant's messages. A group id on a
+        queue that is not fair buys nothing, and a FIFO-only field there must not appear.
+
+    **What it tests:**
+      - To a topic in ``fair_queues``, ``publish_keyed`` sends the given ``group`` as
+        ``MessageGroupId``, else the key; the ``partition_key`` attribute is still sent.
+        To any other topic no ``MessageGroupId`` is sent, even with a group.
+
+    Args:
+        sqs_config: An SQS config pointed at the local ElasticMQ defaults.
+        aws_client: The client the patched aiobotocore session opens.
+
+    """
+    config = replace(sqs_config, fair_queues=frozenset({"fair"}))
+    publisher = await AsyncExitStack().enter_async_context(SQSPublisher(config))
+
+    await publisher.publish_keyed("fair", "doc-1", b"x", group="org-1")
+    assert _last_send(aws_client)["MessageGroupId"] == "org-1"
+    attrs = cast(
+        "dict[str, object]",
+        _last_send(aws_client)["MessageAttributes"],
+    )
+    assert dig(attrs, PARTITION_KEY_ATTRIBUTE, "StringValue") == "doc-1"
+
+    await publisher.publish_keyed("fair", "doc-2", b"x")
+    assert _last_send(aws_client)["MessageGroupId"] == "doc-2"
+
+    await publisher.publish_keyed("events", "doc-3", b"x", group="org-1")
+    assert "MessageGroupId" not in _last_send(aws_client)
+
+
+@pytest.mark.asyncio
+async def test_sqs_keyed_batch_groups_each_entry(
+    sqs_config: SQSConfig, aws_client: AsyncMock
+) -> None:
+    """A keyed batch to a fair queue groups each entry by its own group or key.
+
+    **Why this test is important:**
+      - A relay batches messages from many tenants into one call; every entry must carry
+        its own tenant's group, or the fair queue sees one group and shares nothing.
+
+    **What it tests:**
+      - ``publish_batch_keyed`` with ``groups`` sends each entry's group as its
+        ``MessageGroupId``, falling back to the entry's key where its group is ``None``;
+        without ``groups`` each entry is grouped by its key; to a non-fair topic no entry
+        carries one; a ``groups`` list of the wrong length is refused before any send.
+
+    Args:
+        sqs_config: An SQS config pointed at the local ElasticMQ defaults.
+        aws_client: The client the patched aiobotocore session opens.
+
+    """
+    cast("MagicMock", aws_client.send_message_batch).return_value = {
+        "Successful": [],
+        "Failed": [],
+    }
+    config = replace(sqs_config, fair_queues=frozenset({"fair"}))
+    publisher = await AsyncExitStack().enter_async_context(SQSPublisher(config))
+    items = [("k1", b"a"), ("k2", b"b"), ("k3", b"c")]
+
+    await publisher.publish_batch_keyed("fair", items, groups=["org-1", None, "org-2"])
+    await publisher.publish_batch_keyed("fair", items)
+    await publisher.publish_batch_keyed("events", items, groups=["o", "o", "o"])
+
+    assert [e.get("MessageGroupId") for e in _entries(aws_client)] == [
+        "org-1",
+        "k2",
+        "org-2",
+        "k1",
+        "k2",
+        "k3",
+        None,
+        None,
+        None,
+    ]
+    with pytest.raises(AppValueError):
+        await publisher.publish_batch_keyed("fair", items, groups=["org-1"])
+
+
+@pytest.mark.asyncio
+async def test_memory_and_decorated_publishers_carry_the_group() -> None:
+    """The memory backend records each message's group, through decoration too.
+
+    **Why this test is important:**
+      - Tests of a fair-queue producer run on the memory broker behind the composition
+        root's decorators; a wrapper that dropped ``group`` would make those tests pass
+        while production sends every tenant's messages ungrouped.
+
+    **What it tests:**
+      - Through ``decorate``, ``publish_keyed`` and ``publish_batch_keyed`` deliver
+        ``MESSAGE_GROUP_METADATA`` set to the group, or to the key without one.
+    """
+    decorations = Decorations(decoration.default_config(), Collaborators())
+    broker = InMemoryBroker()
+    publisher = decorate(InMemoryPublisher(broker), decorations, "events")
+    assert isinstance(publisher, KeyedPublisher)
+
+    await publisher.publish_keyed("t", "k1", b"a", group="org-1")
+    await publisher.publish_batch_keyed(
+        "t", [("k2", b"b"), ("k3", b"c")], groups=[None, "org-2"]
+    )
+
+    messages = await _drain(broker, "t", 3)
+    assert [m.metadata[MESSAGE_GROUP_METADATA] for m in messages] == [
+        "org-1",
+        "k2",
+        "org-2",
+    ]

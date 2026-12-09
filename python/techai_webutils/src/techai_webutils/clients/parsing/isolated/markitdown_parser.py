@@ -7,11 +7,18 @@ conversion failure is captured as ``error`` on the returned ``ParsedDocument`` s
 poison document fails alone. A document that resolves to PDF (from its declared type or
 extension) but carries no PDF header fails as ``conversion_failed`` before conversion:
 MarkItDown would otherwise read its bytes as plain text and index them as the PDF.
-A PDF whose Markdown carries far fewer words than its pymupdf page text (MarkItDown's
-pdfplumber path drops the inter-word spaces of tightly typeset text) is indexed from the
-page text instead; see ``_prefer_page_text``. A PDF whose text layer carries Private Use
-Area characters (ligatures, small caps and oldstyle figures some typesetters place there)
-has them replaced by the text their embedded glyph names spell; see ``glyphs``.
+A PDF's Markdown is its pymupdf page text, one block per page, on every lane: MarkItDown
+converts a PDF only when pymupdf extracts no pages from it, because MarkItDown's PDF
+output (pdfminer, or pdfplumber when a page looks like a form) runs the words of tightly
+typeset text together and writes ``(cid:N)`` for glyphs it cannot map. The tables
+pdfplumber recovered are lost with it; a PDF whose tables matter goes to the layout
+parser. Page text is NFKC-normalized, so ligatures, full-width forms and superscripts
+index as the text a query types. A PDF whose text layer carries Private Use Area
+characters (ligatures, small caps and oldstyle figures some typesetters place there) has
+them replaced by the text their embedded glyph names spell first; see ``glyphs``.
+HTML loses its ``<html>``/``<body>`` wrapper tags and ``<head>`` blocks before conversion:
+MarkItDown converts only the first ``<body>`` it finds, and a page that embeds each table
+as its own ``<html><body>`` block would otherwise keep that first table and nothing else.
 """
 
 from __future__ import annotations
@@ -19,6 +26,7 @@ from __future__ import annotations
 import importlib
 import io
 import re
+import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, cast
 
@@ -66,10 +74,11 @@ _MAX_SANITIZE_BYTES = 64 << 20  # 64 MiB
 """Cap (64 MiB) on the lenient-decode fallback so the large lane never buffers a multi-GB
 file to recover."""
 
+_HTML_HEAD = re.compile(rb"<head\b[^>]*>.*?</head\s*>", re.IGNORECASE | re.DOTALL)
+"""An HTML ``<head>`` block: metadata whose text (a title) never belongs in the body."""
 
-_MIN_MARKDOWN_WORD_SHARE = 0.8
-"""Below this share of the page text's word count, a PDF's Markdown has lost its word
-boundaries (or its text) and the page text replaces it."""
+_HTML_WRAPPER = re.compile(rb"</?(?:html|body)\b[^>]*>", re.IGNORECASE)
+"""An ``<html>`` or ``<body>`` tag, opening or closing."""
 
 
 class _ConversionResult(Protocol):
@@ -191,62 +200,87 @@ def _open_pdf(*args: object, **kwargs: object) -> AbstractContextManager[object]
     return opener(*args, **kwargs)
 
 
-def _page_texts(doc: object) -> tuple[list[Page], dict[int, str]]:
-    """Extract per-page text from an open pymupdf document, numbering pages from 1.
+def _page_texts(
+    doc: object, first_page: int = 1, last_page: int | None = None
+) -> list[Page]:
+    """Extract pages ``first_page``..``last_page`` of an open pymupdf document.
 
-    Iterates by index: pymupdf's ``Document`` has no typed ``__iter__``, and its
-    ``page_count`` / ``load_page`` are untyped, so the document is read through the
-    ``_PdfDocument`` view. The pages' Private Use Area characters are replaced by the
-    text their glyph names spell (``glyph_table``); the table comes back too, so the
-    caller can translate the document's Markdown the same way.
+    Pages keep their 1-based position in the document. Iterates by index: pymupdf's
+    ``Document`` has no typed ``__iter__``, and its ``page_count`` / ``load_page`` are
+    untyped, so the document is read through the ``_PdfDocument`` view. The pages'
+    Private Use Area characters are replaced by the text their glyph names spell
+    (``glyph_table``), then the text is NFKC-normalized.
 
     Args:
         doc: The open PyMuPDF document.
+        first_page: The first page, from 1.
+        last_page: The last page, inclusive; ``None`` for the document's last.
 
     Returns:
-        The extracted pages, and the glyph table applied to them (empty when the text
-        holds no Private Use Area character).
+        The extracted pages.
 
     """
     pdf = cast("_PdfDocument", doc)
-    texts = [str(pdf.load_page(index).get_text()) for index in range(pdf.page_count)]
+    numbers = range(first_page, (last_page or pdf.page_count) + 1)
+    texts = [str(pdf.load_page(n - 1).get_text()) for n in numbers]
     table = glyph_table(doc, "".join(texts))
-    pages = [
-        Page(page_number=index + 1, text=text.translate(table))
-        for index, text in enumerate(texts)
+    return [
+        Page(page_number=n, text=unicodedata.normalize("NFKC", text.translate(table)))
+        for n, text in zip(numbers, texts, strict=True)
     ]
-    return pages, table
 
 
-def _prefer_page_text(markdown: str, pages: list[Page]) -> str:
-    """Return ``markdown``, or the joined page text when ``markdown`` lost its words.
-
-    MarkItDown converts a PDF with pdfminer, unless one page looks like a form or a table:
-    then it extracts the whole document with pdfplumber, whose default spacing tolerance
-    drops the inter-word spaces of tightly typeset text (LaTeX output, many books), so
-    whole sentences index as one token and match no query. pymupdf's page text keeps the
-    spaces, and the page-range path (``parse_pages``) already indexes it. When the
-    Markdown's word count is under ``_MIN_MARKDOWN_WORD_SHARE`` of the page text's, the
-    page text, one block per page, is the document's Markdown.
+def _page_markdown(pages: Sequence[Page]) -> str:
+    """Join ``pages`` into a document's Markdown, one block per page.
 
     Args:
-        markdown: MarkItDown's Markdown for the PDF.
-        pages: The PDF's pymupdf pages; empty when extraction failed.
+        pages: The pages, in order.
 
     Returns:
-        ``markdown``, or the joined page text when it holds far more words.
+        Each page's stripped text, separated by a blank line.
 
     """
-    page_words = sum(sum(1 for _ in _WORD_RE.finditer(p.text)) for p in pages)
-    markdown_words = sum(1 for _ in _WORD_RE.finditer(markdown))
-    if markdown_words >= _MIN_MARKDOWN_WORD_SHARE * page_words:
-        return markdown
-    logger.warning(
-        "pdf markdown lost words; using page text",
-        markdown_words=markdown_words,
-        page_words=page_words,
-    )
     return "\n\n".join(page.text.strip() for page in pages)
+
+
+def _parsed(markdown: str, fmt: DocumentFormat, pages: list[Page]) -> ParsedDocument:
+    """Build the parse result for ``markdown`` and ``pages``.
+
+    Args:
+        markdown: The document's Markdown.
+        fmt: Its format.
+        pages: Its pages; empty for a format without pages.
+
+    Returns:
+        The parsed document, its word count taken from ``markdown``.
+
+    """
+    return ParsedDocument(
+        markdown_content=markdown,
+        document_format=fmt,
+        total_pages=len(pages),
+        word_count=sum(1 for _ in _WORD_RE.finditer(markdown)),
+        pages=pages,
+    )
+
+
+def _whole_html(content: bytes) -> bytes:
+    """Return HTML with its ``<head>`` blocks and ``<html>``/``<body>`` tags removed.
+
+    MarkItDown converts the first ``<body>`` element it finds and drops the rest. On a
+    normal page that body is the whole content, and removing the wrapper changes nothing,
+    because the head it also skipped is removed here. On a page that embeds another
+    document's ``<html><body>`` (published pages embed tables this way), the first body
+    is an embedded block, and without the wrapper the whole document is converted.
+
+    Args:
+        content: The HTML bytes.
+
+    Returns:
+        The same bytes without the head blocks and wrapper tags.
+
+    """
+    return _HTML_WRAPPER.sub(b"", _HTML_HEAD.sub(b"", content))
 
 
 class MarkItDownParser:
@@ -303,6 +337,9 @@ class MarkItDownParser:
                 markdown_content="", document_format=fmt, error=_UNREADABLE_PDF
             )
 
+        pages = self._pdf_pages(content) if fmt is DocumentFormat.PDF else []
+        if pages:
+            return _parsed(_page_markdown(pages), fmt, pages)
         try:
             markdown = self._to_markdown(content, fmt)
         except Exception as exc:  # isolate one document's failure as error metadata
@@ -312,18 +349,7 @@ class MarkItDownParser:
                 document_format=fmt,
                 error=f"conversion_failed: {exc}",
             )
-
-        pages, table = ([], {})
-        if fmt is DocumentFormat.PDF:
-            pages, table = self._pdf_pages(content)
-        markdown = _prefer_page_text(markdown.translate(table), pages)
-        return ParsedDocument(
-            markdown_content=markdown,
-            document_format=fmt,
-            total_pages=len(pages),
-            word_count=sum(1 for _ in _WORD_RE.finditer(markdown)),
-            pages=pages,
-        )
+        return _parsed(markdown, fmt, pages)
 
     def _to_markdown(self, content: bytes, fmt: DocumentFormat) -> str:
         """Convert bytes to Markdown via MarkItDown, forcing UTF-8.
@@ -331,7 +357,8 @@ class MarkItDownParser:
         Mostly-ASCII text with occasional multibyte characters (smart quotes, accents)
         decodes instead of tripping MarkItDown's 'ascii' charset autodetect (guessed from
         the first 4 KiB), which failed such documents deep in the file. Genuinely-invalid
-        bytes are sanitized (replaced) and retried.
+        bytes are sanitized (replaced) and retried. HTML is converted whole
+        (``_whole_html``).
 
         Args:
             content: The document's bytes.
@@ -341,6 +368,8 @@ class MarkItDownParser:
             The Markdown.
 
         """
+        if fmt is DocumentFormat.HTML:
+            content = _whole_html(content)
         stream_info_cls = cast(
             "type[_LazyStreamInfo]", importlib.import_module("markitdown").StreamInfo
         )
@@ -354,22 +383,22 @@ class MarkItDownParser:
         return str(result.text_content)
 
     @staticmethod
-    def _pdf_pages(content: bytes) -> tuple[list[Page], dict[int, str]]:
+    def _pdf_pages(content: bytes) -> list[Page]:
         """Extract per-page text from a PDF via pymupdf; empty if extraction fails.
 
         Args:
             content: The PDF's bytes.
 
         Returns:
-            The extracted pages and their glyph table; both empty if extraction fails.
+            The extracted pages; empty if extraction fails, so MarkItDown converts it.
 
         """
         try:
             with _open_pdf(stream=content, filetype="pdf") as doc:
                 return _page_texts(doc)
-        except Exception:  # PDF page extraction is best-effort supplementary data
+        except Exception:  # extraction failing falls back to MarkItDown's conversion
             logger.exception("pdf_pages failed")
-            return [], {}
+            return []
 
     @staticmethod
     def page_count(path: str) -> int:
@@ -400,7 +429,8 @@ class MarkItDownParser:
         Pages keep their real position in the document (a range 2-3 yields pages numbered
         2 and 3), ``total_pages`` is the whole document's count, and
         ``markdown_content`` holds only the range's text, one block per page. The range's
-        Private Use Area characters are replaced by their glyph names' text.
+        Private Use Area characters are replaced by their glyph names' text, and the text
+        is NFKC-normalized, as on the other lanes.
 
         Args:
             path: The PDF file.
@@ -426,21 +456,13 @@ class MarkItDownParser:
                     f"{total} pages"
                 )
                 raise AppValueError(msg)
-            texts = [
-                str(pdf.load_page(n - 1).get_text())
-                for n in range(first_page, last_page + 1)
-            ]
-            table = glyph_table(doc, "".join(texts))
-            pages = [
-                Page(page_number=n, text=text.translate(table))
-                for n, text in zip(range(first_page, last_page + 1), texts, strict=True)
-            ]
-        markdown = "\n\n".join(page.text.strip() for page in pages)
+            pages = _page_texts(doc, first_page, last_page)
+        markdown = _page_markdown(pages)
         return ParsedDocument(
             markdown_content=markdown,
             document_format=DocumentFormat.PDF,
             total_pages=total,
-            word_count=len(_WORD_RE.findall(markdown)),
+            word_count=sum(1 for _ in _WORD_RE.finditer(markdown)),
             pages=pages,
         )
 
@@ -519,8 +541,9 @@ class MarkItDownParser:
 
         The large-document lane streams the object to disk and hands the parser a PATH, so
         the whole file never lands in memory: only a small header is read for format
-        detection, the conversion streams from the open file (no in-memory copy), and PDF
-        pages are extracted by opening the path. Never raises for a bad document — a
+        detection, a PDF's pages are extracted by opening the path (and are its Markdown,
+        as in ``parse``), and any other conversion streams from the open file (no
+        in-memory copy). Never raises for a bad document — a
         failure is captured as ``error`` on the result.
 
         Args:
@@ -543,6 +566,9 @@ class MarkItDownParser:
                 markdown_content="", document_format=fmt, error=_UNREADABLE_PDF
             )
 
+        pages = self._pdf_pages_path(path) if fmt is DocumentFormat.PDF else []
+        if pages:
+            return _parsed(_page_markdown(pages), fmt, pages)
         try:
             markdown = self._to_markdown_path(path, fmt)
         except Exception as exc:  # isolate one document's failure as error metadata
@@ -552,18 +578,7 @@ class MarkItDownParser:
                 document_format=fmt,
                 error=f"conversion_failed: {exc}",
             )
-
-        pages, table = ([], {})
-        if fmt is DocumentFormat.PDF:
-            pages, table = self._pdf_pages_path(path)
-        markdown = _prefer_page_text(markdown.translate(table), pages)
-        return ParsedDocument(
-            markdown_content=markdown,
-            document_format=fmt,
-            total_pages=len(pages),
-            word_count=sum(1 for _ in _WORD_RE.finditer(markdown)),
-            pages=pages,
-        )
+        return _parsed(markdown, fmt, pages)
 
     @staticmethod
     def _read_header(path: str) -> bytes:
@@ -586,7 +601,9 @@ class MarkItDownParser:
 
         See _to_markdown. An invalid-byte failure is sanitized + retried only when the
         file fits _MAX_SANITIZE_BYTES, so the memory-bounded large lane never buffers a
-        multi-GB file to recover a rare mis-encoding.
+        multi-GB file to recover a rare mis-encoding. HTML is read into memory and
+        converted whole (``_whole_html``): MarkItDown's HTML converter parses the whole
+        stream into one tree anyway, so this buffers nothing it did not.
 
         Args:
             path: The file.
@@ -599,6 +616,8 @@ class MarkItDownParser:
             UnicodeDecodeError: The converter could not decode the file as UTF-8.
 
         """
+        if fmt is DocumentFormat.HTML:
+            return self._to_markdown(Path(path).read_bytes(), fmt)
         stream_info_cls = cast(
             "type[_LazyStreamInfo]", importlib.import_module("markitdown").StreamInfo
         )
@@ -621,7 +640,7 @@ class MarkItDownParser:
                 )
 
     @staticmethod
-    def _pdf_pages_path(path: str) -> tuple[list[Page], dict[int, str]]:
+    def _pdf_pages_path(path: str) -> list[Page]:
         """Extract per-page text from a PDF opened by path via pymupdf.
 
         ``[]`` on failure.
@@ -630,15 +649,15 @@ class MarkItDownParser:
             path: The PDF file.
 
         Returns:
-            The extracted pages and their glyph table; both empty if extraction fails.
+            The extracted pages; empty if extraction fails, so MarkItDown converts it.
 
         """
         try:
             with _open_pdf(path, filetype="pdf") as doc:
                 return _page_texts(doc)
-        except Exception:  # PDF page extraction is best-effort supplementary data
+        except Exception:  # extraction failing falls back to MarkItDown's conversion
             logger.exception("pdf_pages_path failed")
-            return [], {}
+            return []
 
 
 def _items(node: Mapping[str, object], key: str) -> list[Mapping[str, object]]:
