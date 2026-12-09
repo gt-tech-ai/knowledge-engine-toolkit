@@ -4,6 +4,39 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.92] - 2026-12-09
+
+### Changed (breaking)
+
+- `core/interfaces.SourceConfig` is `{Kind, Grant, Scope}`; its flat S3, S3 Inventory, GitHub and
+  git fields are gone. Selection moved to each kind's own `Scope` (`clients/connector/s3.Scope`,
+  `s3inventory.Scope`, `github.Scope`, `git.Scope`; `interfaces.Scope` is the open interface they
+  implement). Credentials moved to `Grant` (`core/types.Grant`): `AuthMethod`, `IAMRoleARN`,
+  `ExternalID`, `AccessKeyID` and `SecretAccessKey` to `Grant.AWS` (`RoleARN`; the secret is now a
+  `types.Secret`), and `GitHubAppID`, `InstallationID` and `AppPrivateKey` to `Grant.App`
+  (`AppID`, `InstallationID`, `PrivateKey` as a `types.Secret`). Migrate: build the kind's
+  `Scope` from the old selection fields and `Grant.AWS` / `Grant.App` from the old credential
+  fields. The builder refuses a scope of another kind, no scope, or missing grant material with
+  `INVALID_INPUT`.
+- `clients/connector/s3.NewSource(ctx, grant, scope, sts, build)`,
+  `s3.NewStorage(ctx, grant, region, sts, build)` and
+  `s3inventory.NewSource(ctx, grant, scope, sts, build)` take the grant and the typed scope.
+- `interfaces.ConnectorSource` embeds the new `ConnectionTester` role; its method set is unchanged.
+
+### Added
+
+- Integration contracts in `core/interfaces`: `TokenSource`, `ContentSource` (`Changes`, `Fetch`,
+  `Permissions`, `TestConnection`), `Directory`, `Sink`, `Seeder`, `PermissionGraph` and
+  `InstallStore`, with their data in `core/types` (`Grant`, `Token`, `Principal`, `ACL`, `Tuple`,
+  `Membership`, `Item`, `Cursor`, `Change`, `ChangePage`, `DirectoryPage`, `Action`, `Delivery`,
+  `FixtureSet`). A nil ACL means "not known yet" and grants nothing.
+- `clients/integration`: a factory per family (`NewTokenSource`, `NewContentSource`, …) from
+  `Config{Kind}`, defaulting to the fail-closed `stub` kind (`clients/integration/stub`).
+- `clients/connector.AsContentSource`: presents a listing-only `ConnectorSource` as a
+  `ContentSource` (objects as upserts, the listing token as the cursor) until the existing kinds
+  implement `Changes`.
+- Generated mocks for every new interface and for `ConnectionTester`.
+
 ## [0.0.91] - 2026-12-05
 
 ### Added

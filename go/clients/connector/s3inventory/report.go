@@ -15,14 +15,14 @@ import (
 // presence marks the report under that dated folder complete.
 const checksumName = "manifest.checksum"
 
-// folderOf returns the report folder of cfg with its trailing slash, or "" when a
+// folderOf returns the report folder of scope with its trailing slash, or "" when a
 // manifest key pins one report.
-func folderOf(cfg *interfaces.SourceConfig) string {
-	if cfg.InventoryManifestKey != "" || cfg.InventoryPrefix == "" {
+func folderOf(scope *Scope) string {
+	if scope.InventoryManifestKey != "" || scope.InventoryPrefix == "" {
 		return ""
 	}
 
-	return strings.TrimSuffix(cfg.InventoryPrefix, textSlash) + textSlash
+	return strings.TrimSuffix(scope.InventoryPrefix, textSlash) + textSlash
 }
 
 // splitToken splits a folder-mode token "<stamp>/<file>:<row>" into its report and

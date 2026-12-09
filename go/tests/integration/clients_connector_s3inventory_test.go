@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	connectorpkg "github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector/s3inventory"
 	storages3 "github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/storage/s3"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/config/schema/infra"
@@ -221,6 +222,19 @@ func testS3InventoryListsAWrittenReportLikeTheBucketComparesListingsUpload(
 	)
 }
 
+// inventoryScope is the s3_inventory scope over docs/ in bucket, reading the report
+// whose manifest is manifestKey in the reports bucket.
+func inventoryScope(bucket, reports, manifestKey string) s3inventory.Scope {
+	return s3inventory.Scope{
+		Bucket:               bucket,
+		Prefix:               "docs/",
+		Region:               textUsEast1,
+		InventoryBucket:      reports,
+		InventoryManifestKey: manifestKey,
+		InventoryPrefix:      "",
+	}
+}
+
 // testS3InventoryListsAWrittenReportLikeTheBucketComparesListingsKeys continues
 // testS3InventoryListsAWrittenReportLikeTheBucketComparesListingsUpload.
 func testS3InventoryListsAWrittenReportLikeTheBucketComparesListingsKeys(
@@ -272,8 +286,7 @@ func testS3InventoryListsAWrittenReportLikeTheBucketComparesListingsKeys(
 	require.NoError(t, err)
 
 	cfg.Kind = interfaces.ConnectorKindS3Inventory
-	cfg.InventoryBucket = reports
-	cfg.InventoryManifestKey = manifestKey
+	cfg.Scope = inventoryScope(bucket, reports, manifestKey)
 
 	inventory, err := builder.Build(ctx, &cfg)
 	require.NoError(t, err)

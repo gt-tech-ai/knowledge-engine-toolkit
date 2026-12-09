@@ -1,14 +1,15 @@
 package unit_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector/github"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/fixtures"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/mocks"
 )
@@ -40,37 +41,39 @@ func TestConnectorSeams_MocksSatisfyContracts(t *testing.T) {
 }
 
 // TestSourceConfig_RedactsAppPrivateKey tests that formatting or marshaling a
-// SourceConfig never emits the GitHub App's private key.
+// SourceConfig never emits the GitHub App's private key its grant carries.
 //
 // Why this test is important:
-//   - AppPrivateKey is an already-decrypted credential that mints installation tokens
-//     for every repository the App can read. A config printed in an error, a log line,
-//     a %#v debug dump or a JSON document must not leak it.
+//   - The App private key is an already-decrypted credential that mints installation
+//     tokens for every repository the App can read. A config printed in an error, a log
+//     line, a %#v debug dump or a JSON document must not leak it.
 //
 // What it tests:
-//   - %v, %+v, %s and %#v of a SourceConfig (value and pointer) and its JSON encoding
-//     show [REDACTED] instead of the key and still show the non-secret fields; the key
-//     JSON-encodes as "[REDACTED]"; an empty key prints nothing.
+//   - %v, %+v, %s and %#v of a github SourceConfig (value and pointer) and its JSON
+//     encoding show the *** mask instead of the key and still show the scope's
+//     repository; interfaces.Secret, which the github backend still takes the key as,
+//     prints [REDACTED] when set and nothing when empty.
 func TestSourceConfig_RedactsAppPrivateKey(t *testing.T) {
 	t.Parallel()
 
 	cfg := fixtures.Build(func(c *interfaces.SourceConfig) {
 		c.Kind = interfaces.ConnectorKindGitHub
-		c.Repo = textWidgets
-		c.AppPrivateKey = "-----BEGIN RSA PRIVATE KEY-----app-key-value"
+		c.Scope = fixtures.Build(func(s *github.Scope) { s.Repo = textWidgets })
+		c.Grant.App = &types.AppGrant{
+			AppID:          ghAppID,
+			InstallationID: ghInstallationID,
+			PrivateKey: types.NewSecret(
+				"-----BEGIN RSA PRIVATE KEY-----app-key-value",
+			),
+		}
 	})
 
-	for _, verb := range []string{"%v", "%+v", "%s", "%#v"} {
-		for _, out := range []string{fmt.Sprintf(verb, cfg), fmt.Sprintf(verb, &cfg)} {
-			require.NotContains(t, out, "app-key-value", verb)
-			require.Contains(t, out, "[REDACTED]", verb)
-			require.Contains(t, out, textWidgets, verb)
-		}
+	for _, out := range renderings(t, cfg, &cfg) {
+		require.NotContains(t, out, "app-key-value", out)
+		require.Contains(t, out, "***", out)
+		require.Contains(t, out, textWidgets, out)
 	}
 
-	encoded, err := json.Marshal(cfg.AppPrivateKey)
-	require.NoError(t, err)
-	require.JSONEq(t, `"[REDACTED]"`, string(encoded))
-
+	require.Equal(t, "[REDACTED]", fmt.Sprint(interfaces.Secret("key")))
 	require.Empty(t, fmt.Sprint(interfaces.Secret("")))
 }

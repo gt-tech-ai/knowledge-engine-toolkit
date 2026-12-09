@@ -23,6 +23,7 @@ import (
 	connectors3 "github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector/s3"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/stdx"
 )
 
@@ -76,40 +77,41 @@ type cursor struct {
 // Ensure Source satisfies the ConnectorSource contract.
 var _ interfaces.ConnectorSource = (*Source)(nil)
 
-// NewSource builds the s3_inventory source for cfg. It fails loud (CodeInvalidInput),
-// before any call, with neither a manifest key nor a report folder, or on an auth config
-// the s3 kind refuses.
-// cfg must not be nil.
+// NewSource builds the s3_inventory source reading scope with grant's aws_assume_role
+// material. It fails loud (CodeInvalidInput), before any call, with neither a manifest
+// key nor a report folder, or on grant material the s3 kind refuses.
+// grant and scope must not be nil.
 func NewSource(
 	ctx context.Context,
-	cfg *interfaces.SourceConfig,
+	grant *types.Grant,
+	scope *Scope,
 	stsClient stscreds.AssumeRoleAPIClient,
 	build connectors3.ClientBuilder,
 ) (*Source, error) {
-	if cfg.InventoryManifestKey == "" && cfg.InventoryPrefix == "" {
+	if scope.InventoryManifestKey == "" && scope.InventoryPrefix == "" {
 		return nil, apperr.New(
 			apperr.CodeInvalidInput,
 			"connector s3_inventory: no inventory manifest key or report folder",
 		)
 	}
 
-	storage, err := connectors3.NewStorage(ctx, cfg, stsClient, build)
+	storage, err := connectors3.NewStorage(ctx, grant, scope.Region, stsClient, build)
 	if err != nil {
 		return nil, err
 	}
 
-	reportBucket := cfg.InventoryBucket
+	reportBucket := scope.InventoryBucket
 	if reportBucket == "" {
-		reportBucket = cfg.Bucket
+		reportBucket = scope.Bucket
 	}
 
 	return &Source{
 		storage:      storage,
-		bucket:       cfg.Bucket,
-		prefix:       cfg.Prefix,
+		bucket:       scope.Bucket,
+		prefix:       scope.Prefix,
 		reportBucket: reportBucket,
-		manifestKey:  cfg.InventoryManifestKey,
-		folder:       folderOf(cfg),
+		manifestKey:  scope.InventoryManifestKey,
+		folder:       folderOf(scope),
 		report:       nil,
 		cols:         nil,
 		open:         nil,

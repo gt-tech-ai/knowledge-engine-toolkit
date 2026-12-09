@@ -13,6 +13,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector"
+	connectors3 "github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector/s3"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/connector/s3inventory"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
@@ -32,13 +33,45 @@ const inventoryManifestKey = "inv/b/cfg/2026-11-05T00-00Z/manifest.json"
 // inventoryCfg is an s3_inventory SourceConfig over bucket "b", prefix "docs/", with the
 // report in bucket "reports".
 func inventoryCfg() interfaces.SourceConfig {
+	return inventoryCfgWith(func(*s3inventory.Scope) {})
+}
+
+// inventoryCfgWith is inventoryCfg with set applied to its scope.
+func inventoryCfgWith(set func(*s3inventory.Scope)) interfaces.SourceConfig {
 	cfg := s3Cfg(textAccessKey)
+	scope := s3inventory.Scope{
+		Bucket:               textB,
+		Prefix:               textDocs,
+		Region:               textUsEast1,
+		InventoryBucket:      textReports,
+		InventoryManifestKey: inventoryManifestKey,
+		InventoryPrefix:      "",
+	}
+
+	set(&scope)
 
 	cfg.Kind = interfaces.ConnectorKindS3Inventory
-	cfg.InventoryBucket = textReports
-	cfg.InventoryManifestKey = inventoryManifestKey
+	cfg.Scope = scope
 
 	return cfg
+}
+
+// newInventorySource builds the s3_inventory kind's source straight from cfg's Grant
+// and its s3inventory.Scope, bypassing the builder.
+func newInventorySource(
+	ctx context.Context,
+	cfg *interfaces.SourceConfig,
+	build connectors3.ClientBuilder,
+) (*s3inventory.Source, error) {
+	scope, ok := cfg.Scope.(s3inventory.Scope)
+	if !ok {
+		return nil, apperr.New(
+			apperr.CodeInvalidInput,
+			"test config has no inventory scope",
+		)
+	}
+
+	return s3inventory.NewSource(ctx, &cfg.Grant, &scope, nil, build)
 }
 
 // gzipped returns body gzip-compressed, as S3 Inventory writes its CSV data files.
@@ -235,10 +268,9 @@ func TestS3Inventory_ResumesFromACheckpoint(t *testing.T) {
 		storageClient := mocks.NewMockStorageClient(gomock.NewController(t))
 		fixture.serve(storageClient, map[string]int{})
 
-		src, err := s3inventory.NewSource(
+		src, err := newInventorySource(
 			ctx,
 			new(inventoryCfg()),
-			nil,
 			stubBuilder(storageClient, nil),
 		)
 		require.NoError(t, err)
@@ -282,10 +314,9 @@ func TestS3Inventory_RefusesUnusableReportsAndTokens(t *testing.T) {
 		storageClient.EXPECT().Download(gomock.Any(), textReports, inventoryManifestKey).
 			Return(io.NopCloser(bytes.NewReader(manifest)), downloadErr).AnyTimes()
 
-		src, err := s3inventory.NewSource(
+		src, err := newInventorySource(
 			ctx,
 			new(inventoryCfg()),
-			nil,
 			stubBuilder(storageClient, nil),
 		)
 		require.NoError(t, err)
@@ -301,9 +332,9 @@ func TestS3Inventory_RefusesUnusableReportsAndTokens(t *testing.T) {
 		1,
 	)
 
-	noKey := inventoryCfg()
-
-	noKey.InventoryManifestKey = ""
+	noKey := inventoryCfgWith(func(scope *s3inventory.Scope) {
+		scope.InventoryManifestKey = ""
+	})
 
 	testS3InventoryRefusesUnusableReportsAndTokensBadParquetAndTokens(
 		ctx, t, source, otherBucket, &noKey,
@@ -323,7 +354,7 @@ func testS3InventoryRefusesUnusableReportsAndTokensBadParquetAndTokens(
 
 	noKey := *noKeyRef
 
-	_, buildErr := s3inventory.NewSource(ctx, &noKey, nil, stubBuilder(nil, nil))
+	_, buildErr := newInventorySource(ctx, &noKey, stubBuilder(nil, nil))
 	_, _, parquetErr := source(
 		newInventoryFixture(t, "Parquet").manifest,
 		nil,
@@ -456,10 +487,9 @@ func TestS3Inventory_RetriesADeadBodyOnce(t *testing.T) {
 			return io.NopCloser(strings.NewReader(full)), nil
 		}).AnyTimes()
 
-	src, err := s3inventory.NewSource(
+	src, err := newInventorySource(
 		ctx,
 		new(inventoryCfg()),
-		nil,
 		stubBuilder(storageClient, nil),
 	)
 	require.NoError(t, err)
@@ -542,10 +572,9 @@ func testS3InventoryRefusesMalformedDataFilesCase(t *testing.T, testCase struct 
 		}).
 		AnyTimes()
 
-	src, err := s3inventory.NewSource(
+	src, err := newInventorySource(
 		ctx,
 		new(inventoryCfg()),
-		nil,
 		stubBuilder(storageClient, nil),
 	)
 	require.NoError(t, err)
