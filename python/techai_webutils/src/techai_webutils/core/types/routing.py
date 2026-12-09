@@ -150,6 +150,21 @@ class RoutingPolicy:
     """A hard cap on a candidate's latency prior, in milliseconds."""
     degrade_on_budget: bool = False
     """Whether a near-budget tenant may drop below a route's quality floor."""
+    escalate: bool | None = None
+    """Whether a low-confidence call starts at a stronger model and a draft may be
+    checked (the gateway's ``escalation.enabled``); ``None`` keeps the gateway's."""
+    confidence_threshold: float | None = None
+    """The plan confidence, in [0, 1], below which a call escalates; ``None`` keeps the
+    gateway's."""
+    max_escalations: int | None = None
+    """Most steps up one call takes; ``None`` keeps the gateway's."""
+    check: str | None = None
+    """``none`` turns the gateway's draft check off for this tenant; ``overlord`` keeps
+    it, and checks only where the gateway configures a check. ``None`` keeps the
+    gateway's."""
+    stream_policy: str | None = None
+    """``passthrough`` or ``buffered`` (hold a stream to check it); ``None`` keeps the
+    gateway's."""
     version: int = 0
     """The policy's stored version; a change invalidates the plans cached under the
     previous one."""

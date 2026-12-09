@@ -6,11 +6,17 @@ plan once the planner has answered (settings: ``EscalationSettings``):
 - ``escalated`` applies the plan's own caps (``directives.within_plan_caps``), then
   pre-escalation (``escalation.pre_escalate``), counting
   ``routed_escalations_total{stage=pre,reason}``;
-- ``check`` is the bounded, fail-open ``DraftCheck`` when ``enabled`` and a ``check`` is
-  configured, else ``None``; ``rerun`` and ``rerun_decision`` turn a rejection into one
+- ``check_for`` is the bounded, fail-open ``DraftCheck`` when ``enabled`` and a ``check``
+  is configured, else ``None``; ``rerun`` and ``rerun_decision`` turn a rejection into one
   re-run one step up (``stage=post``, reason ``check_rejected``);
 - ``after`` invalidates the org's sticky plans once a call saw a failed or breaker-open
   endpoint (``routed_plan_cache_total{result=invalidated}``).
+
+A tenant's ``RoutingPolicy`` may override the settings per call (``settings_for``):
+``escalate``, ``confidence_threshold``, ``max_escalations``, ``check`` (only ``none``
+changes anything: a check runs only where the gateway configures one) and
+``stream_policy``. ``escalated``, ``check_for``, ``checks_streams_for`` and ``rerun``
+take the merged settings.
 
 ``adaptive_settings`` validates a ``RoutedConfig``'s ``escalation`` and ``plan_cache``
 blocks at boot.
@@ -53,7 +59,11 @@ if TYPE_CHECKING:
     from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
     from techai_webutils.core.interfaces.model_gateway import RouteAttempt, RouteDecision
     from techai_webutils.core.interfaces.routing import RouteChecker, RoutePlanCache
-    from techai_webutils.core.types.routing import CatalogEndpointRef, Plan
+    from techai_webutils.core.types.routing import (
+        CatalogEndpointRef,
+        Plan,
+        RoutingPolicy,
+    )
 
 CHECK_REJECTED = "check_rejected"
 """The escalation reason of a call re-run after its draft was rejected."""
@@ -112,9 +122,9 @@ class AdaptiveExecution:
         """
         self.settings = settings
         self._plan_cache = plan_cache
-        self.check: DraftCheck | None = None
-        if settings.enabled and settings.check != "none":
-            self.check = DraftCheck(
+        self._draft_check: DraftCheck | None = None
+        if settings.check != "none":
+            self._draft_check = DraftCheck(
                 checker or NoopRouteChecker(),
                 timeout_ms=settings.check_timeout_ms,
                 metrics=metrics,
@@ -131,16 +141,63 @@ class AdaptiveExecution:
                 ["stage", "reason"],
             )
 
-    @property
-    def checks_streams(self) -> bool:
-        """Whether a stream is buffered and checked (``stream_policy: buffered``)."""
-        return self.check is not None and self.settings.stream_policy == "buffered"
+    def settings_for(self, policy: RoutingPolicy) -> EscalationSettings:
+        """Return the configured settings with ``policy``'s overrides applied.
+
+        Args:
+            policy: The call's routing policy.
+
+        Returns:
+            The settings one call of ``policy``'s tenant runs under; the configured
+            ones when the policy overrides nothing.
+
+        """
+        overrides = {
+            "enabled": policy.escalate,
+            "confidence_threshold": policy.confidence_threshold,
+            "max_escalations": policy.max_escalations,
+            "check": policy.check,
+            "stream_policy": policy.stream_policy,
+        }
+        update = {k: v for k, v in overrides.items() if v is not None}
+        if not update:
+            return self.settings
+        return self.settings.model_copy(update=update)
+
+    def check_for(self, settings: EscalationSettings) -> DraftCheck | None:
+        """Return the draft check a call under ``settings`` runs, if any.
+
+        Args:
+            settings: The call's settings (``settings_for``).
+
+        Returns:
+            The configured check when ``settings`` enables escalation and keeps a
+            check; ``None`` otherwise, or when the gateway configures no check.
+
+        """
+        if not settings.enabled or settings.check == "none":
+            return None
+        return self._draft_check
+
+    def checks_streams_for(self, settings: EscalationSettings) -> bool:
+        """Return whether a stream under ``settings`` is buffered and checked.
+
+        Args:
+            settings: The call's settings (``settings_for``).
+
+        Returns:
+            Whether a check runs and ``stream_policy`` is ``buffered``.
+
+        """
+        checked = self.check_for(settings) is not None
+        return checked and settings.stream_policy == "buffered"
 
     def escalated(
         self,
         plan: Plan,
         cost_of: Callable[[str], Decimal | None],
         catalog: Sequence[CatalogEndpointRef],
+        settings: EscalationSettings | None = None,
     ) -> Plan:
         """Apply ``plan``'s own caps, then pre-escalation.
 
@@ -148,6 +205,8 @@ class AdaptiveExecution:
             plan: The planner's plan.
             cost_of: An endpoint key's estimated call cost.
             catalog: Every catalog endpoint (to name what a cap removed).
+            settings: The call's settings (``settings_for``); ``None`` uses the
+                configured ones.
 
         Returns:
             The plan over the endpoints within its caps, moved one step up (reason
@@ -158,7 +217,7 @@ class AdaptiveExecution:
         kept, capped = within_plan_caps(plan, cost_of)
         plan = replace(plan, ordered=kept, rejections={**plan.rejections, **capped})
         blocked = tuple(r for r in catalog if plan.rejections.get(r.key) == OVER_CAP)
-        step = pre_escalate(plan, self.settings, blocked=blocked)
+        step = pre_escalate(plan, settings or self.settings, blocked=blocked)
         if step.reason:
             self._count("pre", step.reason)
         if not step.escalated:
@@ -173,6 +232,7 @@ class AdaptiveExecution:
         decision: RouteDecision,
         served: CatalogEndpointRef,
         verdict: Verdict,
+        settings: EscalationSettings | None = None,
     ) -> tuple[CatalogEndpointRef, ...]:
         """Return where a rejected draft is re-run; empty when it is sent as is.
 
@@ -181,6 +241,8 @@ class AdaptiveExecution:
             decision: Its decision so far.
             served: The endpoint whose draft was checked.
             verdict: The check's verdict.
+            settings: The call's settings (``settings_for``); ``None`` uses the
+                configured ones.
 
         Returns:
             The re-run chain (empty unless rejected and the escalation bound allows).
@@ -189,7 +251,7 @@ class AdaptiveExecution:
         if verdict != Verdict.REJECTED:
             return ()
         steps = 1 if decision.escalated else 0
-        return rerun_chain(ordered, served, self.settings, steps_taken=steps)
+        return rerun_chain(ordered, served, settings or self.settings, steps_taken=steps)
 
     def rerun_decision(self, decision: RouteDecision) -> RouteDecision:
         """Mark ``decision`` as re-run after a rejected check, and count it.

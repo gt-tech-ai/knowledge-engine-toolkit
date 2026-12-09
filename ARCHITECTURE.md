@@ -1927,7 +1927,11 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   `ModelGatewayDependencies.checker`, and the `redis` plan cache's `Cache` as `.cache`) under
   `check_timeout_ms` before it is sent: a rejection re-runs once one step up while
   `max_escalations` allows, a timeout or error sends the draft (`skipped`), the draft is never
-  logged, and a stream is checked only under `stream_policy: buffered`. `routed.plan_cache`
+  logged, and a stream is checked only under `stream_policy: buffered`. A tenant's
+  `RoutingPolicy` may override these per call (`AdaptiveExecution.settings_for`):
+  `escalate` (the `enabled` switch), `confidence_threshold`, `max_escalations`,
+  `stream_policy`, and `check: none` to turn the check off (a check still runs only where the
+  gateway configures one); an absent field keeps the gateway's. `routed.plan_cache`
   (`PlanCacheSettings`: `noop` by default, or `redis` over the injected KE `Cache`) wraps the
   live planner in `routed/sticky.StickyRoutePlanner`: a call with a `conversation_id` is keyed
   `PlanCacheKey(org, workspace, conversation, class, requirements hash, policy version)`, a

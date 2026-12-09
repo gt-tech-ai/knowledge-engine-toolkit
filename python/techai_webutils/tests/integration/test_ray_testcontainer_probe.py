@@ -4,7 +4,7 @@ It runs reliably, with no ``ray://`` client hang across the macOS/Docker boundar
 
 Ray deprecated the ``ray://`` client in favor of Ray Jobs; ``ray.init(address="ray://…")``
 from a macOS host hangs indefinitely (see the plan's ## Deviations). This probe validates
-the chosen alternative: submit a job to ``rayproject/ray:2.56.1-py312`` via
+the chosen alternative: submit a job to ``rayproject/ray:2.57.0-py312`` via
 ``JobSubmissionClient`` (HTTP, the dashboard/jobs port 8265), poll to a terminal
 ``JobStatus`` with a BOUNDED loop, and assert ``SUCCEEDED``. No ``ray://`` anywhere — the
 job's ``ray.init()`` runs on the cluster head INSIDE the Linux container (where local
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
     from testcontainers.core.docker_client import DockerClient
 
-_RAY_IMAGE = "rayproject/ray:2.56.1-py312"
+_RAY_IMAGE = "rayproject/ray:2.57.0-py312"
 _DASHBOARD_PORT = 8265
 # NOTE: do NOT pass --node-ip-address=0.0.0.0 — the head then registers its job agent at
 # an unroutable address and the dashboard reports "No available agent to submit job".

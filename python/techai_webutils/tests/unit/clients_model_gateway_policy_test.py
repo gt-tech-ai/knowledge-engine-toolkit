@@ -74,3 +74,41 @@ def test_routing_policy_from_mapping_coerces_lists_and_money() -> None:
     with pytest.raises(AppError) as excinfo:
         _ = routing_policy_from_mapping({"version": "seven"})
     assert excinfo.value.code == ErrorCode.INVALID_INPUT
+
+
+def test_routing_policy_from_mapping_reads_escalation_overrides() -> None:
+    """Test that a policy's escalation overrides parse, and a bad one is refused.
+
+    **Why this test is important:**
+      - The console saves escalation per org; a value out of range must be refused when
+        the policy is read, never reach the gateway as a threshold it cannot meet.
+
+    **What it tests:**
+      - ``escalate``, ``confidence_threshold``, ``max_escalations``, ``check`` and
+        ``stream_policy`` pass through; absent ones stay ``None`` (the deployment's)
+      - a threshold outside [0, 1], a negative ``max_escalations``, an unknown ``check``
+        or ``stream_policy``, or a non-boolean ``escalate`` raises ``INVALID_INPUT``
+    """
+    policy = routing_policy_from_mapping({
+        "escalate": True,
+        "confidence_threshold": 0.5,
+        "max_escalations": 2,
+        "check": "none",
+        "stream_policy": "buffered",
+    })
+
+    assert (policy.escalate, policy.confidence_threshold) == (True, 0.5)
+    assert (policy.max_escalations, policy.check) == (2, "none")
+    assert policy.stream_policy == "buffered"
+    assert RoutingPolicy().escalate is None
+    assert RoutingPolicy().stream_policy is None
+    for bad in (
+        {"confidence_threshold": 1.5},
+        {"max_escalations": -1},
+        {"check": "human"},
+        {"stream_policy": "drip"},
+        {"escalate": "yes"},
+    ):
+        with pytest.raises(AppError) as caught:
+            _ = routing_policy_from_mapping(bad)
+        assert caught.value.code is ErrorCode.INVALID_INPUT, bad
