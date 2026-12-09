@@ -155,7 +155,7 @@ func TestTransformCollection(t *testing.T) {
 			},
 			textPagination: map[string]any{
 				"nextPageToken": "tok123",
-				"totalCount":    float64(45),
+				textTotalCount:  float64(45),
 			},
 		}
 
@@ -171,7 +171,7 @@ func TestTransformCollection(t *testing.T) {
 
 		meta, found := result[textMeta].(map[string]any)
 		require.True(t, found)
-		assert.InDelta(t, float64(45), meta["totalCount"], 0)
+		assert.InDelta(t, float64(45), meta[textTotalCount], 0)
 
 		links, found := result["links"].(map[string]any)
 		require.True(t, found)
@@ -197,7 +197,7 @@ func testTransformCollectionOverCap(t *testing.T, cfg codec.ResourceConfig) {
 		body := map[string]any{
 			textUsers: []any{map[string]any{textID: "1", textEmail: textABCom}},
 			textPagination: map[string]any{
-				"totalCount":      float64(10000),
+				textTotalCount:    float64(10000),
 				"totalIsEstimate": true,
 			},
 		}
@@ -206,7 +206,7 @@ func testTransformCollectionOverCap(t *testing.T, cfg codec.ResourceConfig) {
 
 		meta, ok := result[textMeta].(map[string]any)
 		require.True(t, ok)
-		assert.InDelta(t, float64(10000), meta["totalCount"], 0)
+		assert.InDelta(t, float64(10000), meta[textTotalCount], 0)
 		assert.Equal(
 			t,
 			true,

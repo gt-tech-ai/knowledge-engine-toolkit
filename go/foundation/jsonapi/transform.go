@@ -3,6 +3,7 @@ package jsonapi
 import (
 	"encoding/json"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -78,8 +79,14 @@ func TransformMeta(body map[string]any) map[string]any {
 // TransformCollection converts a Vanguard list response to JSON:API format.
 //
 // Input: {"users": [...], "pagination": {"nextPageToken":"abc", "totalCount":45,
-// "totalIsEstimate":true}} Output: {"data": [...], "meta": {"totalCount":45,
-// "totalIsEstimate":true}, "links":{"self":"...", "next":"..."}}.
+// "totalIsEstimate":true}, "summary": {...}} Output: {"data": [...], "meta":
+// {"totalCount":45, "totalIsEstimate":true, "summary": {...}}, "links":{"self":"...",
+// "next":"..."}}.
+//
+// Every response member other than the collection and the pagination (a summary, a
+// latest event, a count) is copied into "meta" under its proto JSON name, as
+// TransformSingleResource does for a single resource, so a REST caller receives what a
+// gRPC caller does. The pagination counts win a name clash.
 func TransformCollection(
 	body map[string]any,
 	cfg ResourceConfig,
@@ -103,7 +110,30 @@ func TransformCollection(
 		result["links"] = collectionLinks(result, body, cfg.PaginationKey, selfLink)
 	}
 
+	addMembersToMeta(result, body, cfg.CollectionKey, cfg.PaginationKey)
+
 	return result
+}
+
+// addMembersToMeta copies body's members other than skip's into result's meta, keeping
+// any member meta already holds (the pagination counts).
+func addMembersToMeta(result, body map[string]any, skip ...string) {
+	meta := stdx.As[map[string]any](result[textMeta])
+	if meta == nil {
+		meta = make(map[string]any)
+	}
+
+	for member, value := range body {
+		if _, taken := meta[member]; taken || slices.Contains(skip, member) {
+			continue
+		}
+
+		meta[member] = value
+	}
+
+	if len(meta) > 0 {
+		result[textMeta] = meta
+	}
 }
 
 // resourceObjects builds each object item's resource, preserving non-object items.

@@ -1,6 +1,9 @@
 // Package jsonapi is the [JSON:API](https://jsonapi.org/format/) codec: it rewrites a
 // proto-JSON REST response into the {data, meta, links, errors} envelope
-// (TransformSingleResource, TransformCollection, TransformMeta, TransformError).
+// (TransformSingleResource, TransformCollection, TransformMeta, TransformError). A
+// response's members beside its resource or collection (and the pagination) go into
+// meta under their proto JSON names, so a REST caller receives everything a gRPC caller
+// of the same RPC does.
 //
 // The transformation is driven by an operation-keyed route table the consumer
 // supplies (typically generated from its API definitions): each REST RPC classifies
