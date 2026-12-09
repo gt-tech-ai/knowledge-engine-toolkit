@@ -16,6 +16,11 @@ All notable changes to this project are recorded here. The format follows
   `AdaptiveExecution` gains `settings_for`, `check_for` and `checks_streams_for`; its
   `check` attribute and `checks_streams` property are gone (the gateway asks per call).
 
+### Security
+
+- Python: `ray` 2.56.1 → 2.57.0 (GHSA-3pfc-79r8-p8r7), in the `ray` extra, the dev group and
+  the integration tests' `rayproject/ray:2.57.0-py312` testcontainer.
+
 ## [0.0.96] - 2026-12-09
 
 ### Changed

@@ -65,10 +65,10 @@ classifiers = [
 # `executor_from_config` when `ExecutorConfig.kind` is `ray`.
 #
 # ⚠ Ray requires the driver and the cluster to run the SAME version. Pinned EXACTLY to match the
-# Ray testcontainer in the integration tests (rayproject/ray:2.56.1-py312) — `ray://` rejects a
+# Ray testcontainer in the integration tests (rayproject/ray:2.57.0-py312) — `ray://` rejects a
 # version mismatch, so a consumer's Ray cluster image must match this pin too. Bump this pin and the
 # dev-group `ray` pin below together when upgrading Ray.
-ray = ["ray==2.56.1"]
+ray = ["ray==2.57.0"]
 
 # Cross-pod single-writer lock backend (PostgresAdvisoryLock). Optional: only a deployable
 # that needs the cross-pod lock installs `techai-webutils[postgres]`. The default in-memory lock
@@ -169,7 +169,7 @@ dev = [
     # integration tests (@pytest.mark.integration) can run against a Ray testcontainer; production
     # consumers pull it via the `ray` extra, not this group. Pinned EXACTLY to the same version as the
     # `ray` extra so the ray:// driver matches the cluster (see the extra above).
-    "ray==2.56.1",
+    "ray==2.57.0",
     "ruff==0.16.9",
     "basedpyright==1.40.1",
     # asyncpg in dev so basedpyright resolves `import asyncpg` in the postgres lock backend and the
