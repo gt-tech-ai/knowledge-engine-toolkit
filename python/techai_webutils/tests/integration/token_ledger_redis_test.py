@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 import pytest_asyncio
@@ -22,6 +22,7 @@ from techai_webutils.clients.token_ledger import (
 )
 from techai_webutils.core.interfaces.token_ledger import (
     Enforcement,
+    RouteRecord,
     UsageRecord,
     UsageScope,
 )
@@ -73,7 +74,9 @@ def _record(
             org_id="org-1", team_id="t-1", workspace_id="w-1", user_id="u-1"
         ),
         model="nova-lite",
-        operation="generate",
+        operation="llm_stream",
+        step="generate",
+        latency_ms=12,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         cost_usd=Decimal("0.010800"),
@@ -145,7 +148,8 @@ async def test_xadd_entry_reads_back_with_contract_fields(
         loses usage.
 
     **What it tests:**
-      - one ``XADD`` per record, whose fields equal the contract mapping value-for-value
+      - one ``XADD`` per record, whose fields equal the contract mapping value-for-value:
+        the call kind (``operation``), the ``step`` and the ``latency_ms`` among them
 
     Args:
         redis_client: A ``decode_responses`` async client on the session's Redis.
@@ -171,13 +175,16 @@ async def test_xadd_entry_reads_back_with_contract_fields(
         "workspace_id": "w-1",
         "user_id": "u-1",
         "model": "nova-lite",
-        "operation": "generate",
+        "operation": "llm_stream",
         "input_tokens": "100",
         "output_tokens": "20",
         "embed_tokens": "0",
         "cost_usd": "0.010800",
         "pricing_version": "2026-10",
         "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "step": "generate",
+        "latency_ms": "12",
+        "cache_hit": "0",
         "ts": ts.isoformat().replace("+00:00", "Z"),
     }
 
@@ -260,3 +267,86 @@ async def test_check_budget_reads_the_stored_enforcement(
     decision = await ledger.check_budget(scope)
 
     assert (decision.allowed, decision.enforcement) == (False, Enforcement.HARD)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_route_and_refusal_entries_carry_their_fields(
+    redis_client: Redis, request: pytest.FixtureRequest
+) -> None:
+    """Test the optional stream fields: a routed call's route, and a refusal.
+
+    **Why this test is important:**
+      - aiops shows each call's route and the latest enforcement event from these
+        entries; a refusal that wrote a counter would also eat the budget it reports.
+
+    **What it tests:**
+      - a record with a route appends ``route_*`` and ``pricing_model`` fields
+      - ``record_refusal`` appends one zero-token ``operation=refusal`` entry with the
+        step, reason and binding, and leaves no counter hash behind
+
+    Args:
+        redis_client: A ``decode_responses`` async client on the session's Redis.
+        request: The test's pytest request.
+
+    """
+    prefix = f"tl-{request.node.name}"
+    stream = f"{prefix}:usage"
+    ledger = token_ledger_from_config(
+        TokenLedgerConfig(kind=TokenLedgerKind.REDIS, redis_prefix=prefix, stream=stream),
+        redis=redis_client,
+    )
+    ts = datetime.now(UTC).replace(microsecond=0)
+    routed = UsageRecord(
+        scope=UsageScope(org_id="org-1", workspace_id="w-1"),
+        model="qwen",
+        operation="llm_complete",
+        step="generate",
+        input_tokens=1,
+        output_tokens=1,
+        ts=ts,
+        pricing_model="anthropic/haiku",
+        route=RouteRecord(
+            decider="overlord",
+            reason="classified",
+            confidence=0.5,
+            escalated=True,
+            task_class="synthesis",
+            served_model="anthropic/haiku",
+        ),
+    )
+
+    await ledger.record(routed)
+    _ = await redis_client.delete(f"{prefix}:org-1:w-1:{ts:%Y-%m}")
+    await ledger.record_refusal(
+        UsageScope(org_id="org-1", workspace_id="w-1"),
+        "generate",
+        "budget_exhausted",
+        "workspace:w-1:monthly",
+    )
+
+    entries = await redis_client.xrange(stream)
+    assert entries is not None
+    first, refusal = (cast("dict[str, str]", fields) for _, fields in entries)
+    assert {
+        k: v for k, v in first.items() if k.startswith("route_") or k == "pricing_model"
+    } == {
+        "pricing_model": "anthropic/haiku",
+        "route_decider": "overlord",
+        "route_reason": "classified",
+        "route_confidence": "0.5",
+        "route_escalated": "1",
+        "route_task_class": "synthesis",
+        "route_served_model": "anthropic/haiku",
+    }
+    assert (refusal["operation"], refusal["step"], refusal["model"]) == (
+        "refusal",
+        "generate",
+        "none",
+    )
+    assert (refusal["reason"], refusal["binding"]) == (
+        "budget_exhausted",
+        "workspace:w-1:monthly",
+    )
+    assert (refusal["input_tokens"], refusal["cost_usd"]) == ("0", "0")
+    assert await redis_client.keys(f"{prefix}:org-1:*") == []

@@ -6,6 +6,28 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Python token ledger: a usage's `operation` is now the call kind (`CallKind`:
+  `llm_complete`, `llm_stream`, `embed`, `refusal`) and the pipeline step moves to a new
+  `UsageRecord.step`; a cache hit is `cache_hit=True` on the plain step, no longer
+  `<step>.cache_hit`. `UsageRecord` gains `step`, `latency_ms`, `route` (`RouteRecord`),
+  `cache_hit`, `pricing_model`, `reason` and `binding`; `BudgetDecision` gains `binding`.
+  `TokenAccountingProxy` times each call (`TokenAccountingOptions.timer`), records the gateway's
+  route, and prices a routed call under the route's catalog id when the price table has one.
+  The Redis usage stream entry gains `step`, `latency_ms`, `cache_hit` and, when set,
+  `pricing_model`, `reason`, `binding` and `route_*`. A consumer that keys on the old
+  step-valued `operation` must read `step`. `ai_budget_would_exceed_total` gains the labels
+  `outcome` (`served` or `refused`) and `reason`.
+
+### Added
+
+- Python token ledger: `TokenLedger.record_refusal(scope, step, reason, binding)` (a new
+  abstract method; the stub discards it) appends a zero-token `operation=refusal` entry to the
+  usage stream and touches no counter. `TokenAccountingProxy` counts every refused call and
+  records it before raising `QuotaExceededError`; a failure to record is logged, counted in
+  `token_ledger_record_failed_total` and never replaces the error.
+
 ### Fixed
 
 - Python model gateway: `ModelGatewayDependencies` gains `checker` and `cache`, and

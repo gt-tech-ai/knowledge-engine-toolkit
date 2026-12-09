@@ -264,14 +264,23 @@ collaborator or zero timeout skips its layer; recovery needs none.
   outermost AI-band decorator over an `LLMProvider`, `ModelGateway` or `EmbeddingProvider`: it reads
   the request's `UsageScope` from an injected `UsageScopeProvider` (no scope → passthrough), asks
   `TokenLedger.check_budget` before the call and applies `foundation/tokens/policy.decide`
-  (`shadow` serves and counts `ai_budget_would_exceed_total`; `soft` and `hard` reject an
+  (`shadow` serves and counts `ai_budget_would_exceed_total{org,outcome=served,reason}`; `soft`
+  and `hard` count `outcome=refused`, append a zero-token `refusal` entry through
+  `TokenLedger.record_refusal(scope, step, reason, binding)`, then reject an
   exhausted budget with `QuotaExceededError` before the inner call; a ledger error — raised, or a
   `LEDGER_UNAVAILABLE_REASON` decision — serves under `soft` and rejects under `hard`, unless
   `on_ledger_error` overrides; with `BudgetPolicy.per_budget` an exhausted budget is enforced at
   the level its owner stored, `BudgetDecision.enforcement`, which the Redis ledger reads from the
   limits hash's `enforcement` field), and records one priced `UsageRecord`
-  after it (a stream at its terminal `StreamUsage`; a semantic-cache hit, flagged through
-  `core/interfaces/semantic_cache.served_from_cache()`, as one zero-token `<step>.cache_hit`).
+  after it (a stream at its terminal `StreamUsage`). The record's `operation` is the call kind
+  (`CallKind`: `llm_complete`, `llm_stream`, `embed`, `refusal`), never the step: the pipeline
+  step is `step`, the wall time `latency_ms` (the injected monotonic `timer`), and the gateway's
+  decision `route` (`RouteRecord`, taken only when the call itself left a new one). A routed call
+  is priced under the route's catalog id when the price table has one (`pricing_model`), else
+  under the model the provider reports. A semantic-cache hit, flagged through
+  `core/interfaces/semantic_cache.served_from_cache()`, is one zero-token usage with
+  `cache_hit=True` on the plain step. The Redis usage stream carries these as `step`,
+  `latency_ms`, `cache_hit` and, when set, `pricing_model`, `reason`, `binding` and `route_*`.
   Recording never raises. Metrics: `ai_tokens_total{org,workspace,model,type}`,
   `ai_cost_usd_total{org,workspace,model}`.
 - **Python — audit proxy.** `clients/decorators/audit_proxy.AuditProxy` runs the input

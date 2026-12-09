@@ -112,7 +112,8 @@ async def test_record_runs_single_script_with_scope_key() -> None:
         script once
       - the script runs with keys ``[token_ledger:org-1:w-1:2026-10, token_ledger:usage]``
         and args ``[expire-at (2026-11-01 UTC), maxlen, in, out, embed, cost
-        micro-dollars, …contract fields]``
+        micro-dollars, …contract fields (the call kind, step, latency and cache flag
+        among them)]``
     """
     client, script = _client()
     ledger = token_ledger_from_config(
@@ -156,6 +157,12 @@ async def test_record_runs_single_script_with_scope_key() -> None:
             "2026-10",
             "trace_id",
             "4bf92f3577b34da6a3ce929d0e0e4736",
+            "step",
+            "",
+            "latency_ms",
+            "0",
+            "cache_hit",
+            "0",
             "ts",
             "2026-10-09T15:30:00Z",
         ],
@@ -459,3 +466,34 @@ async def test_check_budget_reports_the_budget_enforcement() -> None:
     assert missing.enforcement is None
     assert unknown.enforcement is None
     assert (uncapped.reason, uncapped.enforcement) == ("no_limit", Enforcement.SOFT)
+
+
+@pytest.mark.asyncio
+async def test_record_refusal_failure_never_raises_and_is_counted() -> None:
+    """Test that a refusal the stream cannot take is counted, not raised.
+
+    **Why this test is important:**
+      - A refusal is recorded on the refusal path itself; a Redis outage there must not
+        replace the ``QuotaExceededError`` the caller is about to raise.
+
+    **What it tests:**
+      - ``record_refusal`` swallows an ``xadd`` ``ConnectionError``
+      - ``token_ledger_record_failed_total`` is incremented once
+    """
+    client, _ = _client()
+    client.xadd = AsyncMock(side_effect=RedisConnectionError("down"))
+    failed = MagicMock(spec=MetricCounter)
+    metrics = MagicMock(spec=MetricsProvider)
+    cast("MagicMock", metrics.counter).return_value = failed
+    ledger = RedisTokenLedger(
+        client,
+        TokenLedgerConfig(kind=TokenLedgerKind.REDIS),
+        metrics=metrics,
+        clock=lambda: _NOW,
+    )
+
+    await ledger.record_refusal(
+        _SCOPE, "generate", "budget_exhausted", "org:org-1:monthly"
+    )
+
+    cast("MagicMock", failed.inc).assert_called_once_with()

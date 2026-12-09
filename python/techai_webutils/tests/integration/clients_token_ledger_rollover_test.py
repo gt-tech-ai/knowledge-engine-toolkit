@@ -33,6 +33,8 @@ if TYPE_CHECKING:
 
 _SCOPE = UsageScope(org_id="org-1", workspace_id="w-1")
 _TOMORROW = datetime.now(UTC).date() + timedelta(days=1)
+_LOST_RECORDS = 2
+"""The soft call's usage record and the hard call's refusal record."""
 _LAST_SECOND = datetime(
     _TOMORROW.year, _TOMORROW.month, _TOMORROW.day, 23, 59, 59, tzinfo=UTC
 )
@@ -176,8 +178,8 @@ async def test_redis_outage_soft_serves_hard_rejects_and_counts_lost_records() -
     **What it tests:**
       - with Redis stopped, a ``soft`` proxy serves and a ``hard`` proxy raises
         ``QuotaExceededError`` before the model call
-      - each record attempt under the outage increments
-        ``token_ledger_record_failed_total`` and never raises
+      - each record attempt under the outage — the soft call's usage and the hard call's
+        refusal — increments ``token_ledger_record_failed_total`` and never raises
     """
     failed = MagicMock()
     metrics = MagicMock(spec=MetricsProvider)
@@ -234,4 +236,4 @@ async def test_redis_outage_soft_serves_hard_rejects_and_counts_lost_records() -
 
     assert served.content == "a"
     cast("MagicMock", cast("AsyncMock", inner.complete).assert_awaited_once)()
-    cast("MagicMock", cast("MagicMock", failed.inc).assert_called_once)()
+    assert cast("MagicMock", failed.inc).call_count == _LOST_RECORDS

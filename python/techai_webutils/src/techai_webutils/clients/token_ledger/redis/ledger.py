@@ -14,9 +14,16 @@ scope with no workspace uses ``-``):
   ``soft`` or ``hard``: the budget's own level, reported on the decision; missing or
   unknown is ``None``), written by the durable ledger's owner. A missing cap is no limit.
 - **Usage stream** — ``TokenLedgerConfig.stream``; one entry per record with the fields
-  ``org_id, team_id, workspace_id, user_id, model, operation, input_tokens, output_tokens,
-  embed_tokens, cost_usd`` (decimal string), ``pricing_version, trace_id, ts`` (RFC 3339
-  UTC), trimmed with ``XADD MAXLEN ~``. The durable ledger drains it (at-least-once).
+  ``org_id, team_id, workspace_id, user_id, model, operation`` (the ``CallKind``),
+  ``input_tokens, output_tokens, embed_tokens, cost_usd`` (decimal string),
+  ``pricing_version, trace_id, step`` (the pipeline step), ``latency_ms, cache_hit``
+  (``1`` or ``0``), ``ts`` (RFC 3339 UTC), plus — only when set — ``pricing_model``,
+  ``reason`` and ``binding`` (a refusal's), and the gateway's route as ``route_decider,
+  route_reason, route_confidence, route_escalated`` (``1`` or ``0``), ``route_task_class,
+  route_served_model``. It is trimmed with ``XADD MAXLEN ~``; the durable ledger drains
+  it (at-least-once). A refused call (``record_refusal``) is a zero-token entry with
+  ``operation=refusal``, model ``none``, its ``step``, ``reason`` and ``binding``; it
+  touches no counter.
 
 ``record`` is one Lua script (counters + expiry + stream entry in one atomic round-trip;
 redis-py runs it with ``EVALSHA`` and loads it on a cache miss). Because the script
@@ -38,7 +45,9 @@ from typing import TYPE_CHECKING, cast, final, override
 from techai_webutils.core.errors.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.token_ledger import (
     LEDGER_UNAVAILABLE_REASON,
+    REFUSAL_MODEL,
     BudgetDecision,
+    CallKind,
     Enforcement,
     Period,
     TokenLedger,
@@ -54,6 +63,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from redis.asyncio import Redis
+    from redis.typing import EncodableT, FieldT
 
     from techai_webutils.clients.token_ledger.config import TokenLedgerConfig
     from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
@@ -119,6 +129,68 @@ def _rfc3339(ts: datetime) -> str:
 
     """
     return ts.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _flag(*, value: bool) -> str:
+    """Render a boolean as a stream field (``1`` or ``0``).
+
+    Args:
+        value: The flag.
+
+    Returns:
+        ``1`` when set, else ``0``.
+
+    """
+    return "1" if value else "0"
+
+
+def stream_entry(usage: UsageRecord) -> dict[str, str]:
+    """Return the usage stream entry's fields for ``usage``.
+
+    The always-present fields first, then the optional ones (``pricing_model``,
+    ``reason``, ``binding`` and the route's) only when set, to keep the stream small.
+
+    Args:
+        usage: One call's usage.
+
+    Returns:
+        The entry's field names and string values.
+
+    """
+    scope = usage.scope
+    entry = {
+        "org_id": scope.org_id,
+        "team_id": scope.team_id or "",
+        "workspace_id": scope.workspace_id or "",
+        "user_id": scope.user_id or "",
+        "model": usage.model,
+        "operation": usage.operation,
+        "input_tokens": str(usage.input_tokens),
+        "output_tokens": str(usage.output_tokens),
+        "embed_tokens": str(usage.embed_tokens),
+        "cost_usd": str(usage.cost_usd),
+        "pricing_version": usage.pricing_version,
+        "trace_id": usage.trace_id,
+        "step": usage.step,
+        "latency_ms": str(usage.latency_ms),
+        "cache_hit": _flag(value=usage.cache_hit),
+        "ts": _rfc3339(usage.ts),
+    }
+    optional = {
+        "pricing_model": usage.pricing_model,
+        "reason": usage.reason,
+        "binding": usage.binding,
+    }
+    if usage.route is not None:
+        optional |= {
+            "route_decider": usage.route.decider,
+            "route_reason": usage.route.reason,
+            "route_confidence": str(usage.route.confidence),
+            "route_escalated": _flag(value=usage.route.escalated),
+            "route_task_class": usage.route.task_class,
+            "route_served_model": usage.route.served_model,
+        }
+    return entry | {key: value for key, value in optional.items() if value}
 
 
 @final
@@ -280,21 +352,7 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
         """
         window, expire_at = self._bucket(usage.ts)
         scope = usage.scope
-        entry = {
-            "org_id": scope.org_id,
-            "team_id": scope.team_id or "",
-            "workspace_id": scope.workspace_id or "",
-            "user_id": scope.user_id or "",
-            "model": usage.model,
-            "operation": usage.operation,
-            "input_tokens": str(usage.input_tokens),
-            "output_tokens": str(usage.output_tokens),
-            "embed_tokens": str(usage.embed_tokens),
-            "cost_usd": str(usage.cost_usd),
-            "pricing_version": usage.pricing_version,
-            "trace_id": usage.trace_id,
-            "ts": _rfc3339(usage.ts),
-        }
+        entry = stream_entry(usage)
         args: list[str | int] = [
             expire_at,
             self._config.stream_maxlen,
@@ -316,6 +374,48 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
                 self._failed.inc()
             self._logger.warning(
                 "token usage record failed", org_id=scope.org_id, exc_info=True
+            )
+
+    @override
+    async def record_refusal(
+        self, scope: UsageScope, step: str, reason: str, binding: str
+    ) -> None:
+        """Append a zero-token ``refusal`` entry to the usage stream; never raises.
+
+        It touches no counter: a refused call used nothing.
+
+        Args:
+            scope: Who the refused call was charged to.
+            step: The pipeline step that was refused.
+            reason: The machine reason (``budget_exhausted``, ``quota_exceeded``, …).
+            binding: The limit that refused, ``<level>:<id>:<period>``.
+
+        """
+        entry = stream_entry(
+            UsageRecord(
+                scope=scope,
+                model=REFUSAL_MODEL,
+                operation=CallKind.REFUSAL,
+                input_tokens=0,
+                output_tokens=0,
+                ts=self._clock(),
+                step=step,
+                reason=reason,
+                binding=binding,
+            )
+        )
+        try:
+            _ = await self._redis.xadd(
+                self._config.stream,
+                cast("dict[FieldT, EncodableT]", entry),
+                maxlen=self._config.stream_maxlen,
+                approximate=True,
+            )
+        except Exception:
+            if self._failed is not None:
+                self._failed.inc()
+            self._logger.warning(
+                "token refusal record failed", org_id=scope.org_id, exc_info=True
             )
 
     async def _read(self, keys: list[str], limits_key: str | None) -> list[object]:

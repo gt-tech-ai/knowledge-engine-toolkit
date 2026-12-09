@@ -11,6 +11,11 @@ narrowed to a team, workspace and user); a caller asks ``check_budget`` before a
   once; each ``UsageRecord`` carries the ids (``trace_id`` + ``ts``) a durable consumer
   de-duplicates on.
 
+Every usage names its call **kind** (``operation``: ``CallKind``) and, separately, the
+pipeline **step** that made it; a call the budget refused is recorded too
+(``record_refusal``), as a zero-token ``refusal`` entry carrying its machine reason and
+the binding limit.
+
 Money is ``Decimal`` throughout, never ``float``.
 """
 
@@ -39,6 +44,26 @@ class Period(StrEnum):
     """The current UTC calendar month."""
     ROLLING_30D = "rolling_30d"
     """The trailing 30 days."""
+
+
+class CallKind(StrEnum):
+    """What kind of call a usage is: the value of ``UsageRecord.operation``.
+
+    The pipeline step that made the call is ``UsageRecord.step``, never part of the kind.
+    """
+
+    LLM_COMPLETE = "llm_complete"
+    """A unary model completion."""
+    LLM_STREAM = "llm_stream"
+    """A streamed model completion."""
+    EMBED = "embed"
+    """An embedding call (single or batch)."""
+    REFUSAL = "refusal"
+    """A call the budget or request quota refused: zero tokens, zero cost."""
+
+
+REFUSAL_MODEL = "none"
+"""The ``UsageRecord.model`` of a refusal: no model was chosen before the call refused."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +97,24 @@ request global)."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class RouteRecord:
+    """How the model gateway routed one call, as recorded on its usage."""
+
+    decider: str = ""
+    """Who decided the route: ``user``, ``admin_pin``, ``overlord`` or ``local``."""
+    reason: str = ""
+    """Why this route (``passthrough``, ``pinned``, ``failover``, …)."""
+    confidence: float = 0.0
+    """The classifier's confidence in ``task_class``."""
+    escalated: bool = False
+    """Whether the plan escalated to a stronger model."""
+    task_class: str = ""
+    """The task class the classifier chose (``lookup``, ``synthesis``, …)."""
+    served_model: str = ""
+    """The catalog id (``provider/model``) of the model that served."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class UsageRecord:
     """One model call's token usage and cost, as recorded against a scope."""
 
@@ -80,7 +123,8 @@ class UsageRecord:
     model: str
     """The model that served the call (the price-table key)."""
     operation: str
-    """What the call was for (``generate``, ``rewrite``, ``embed``, …)."""
+    """The call kind: a ``CallKind`` value (a consumer's own kinds, such as an ingestion
+    stage, are plain strings)."""
     input_tokens: int
     """Prompt tokens."""
     output_tokens: int
@@ -95,6 +139,21 @@ class UsageRecord:
     """Version of the price table ``cost_usd`` was computed with."""
     trace_id: str = ""
     """The call's trace id (hex), for correlation and de-duplication."""
+    step: str = ""
+    """The pipeline step that made the call (``generate``, ``rewrite``, ``title``, …)."""
+    latency_ms: int = 0
+    """Wall time of the call in milliseconds (a stream: until its terminal usage)."""
+    route: RouteRecord | None = None
+    """How the gateway routed the call; ``None`` when no gateway served it."""
+    cache_hit: bool = False
+    """Whether the semantic cache answered the call (zero tokens, zero cost)."""
+    pricing_model: str = ""
+    """The price-table key the cost was computed under when it differs from ``model``
+    (the gateway's catalog id for the call); empty when ``model`` was the key."""
+    reason: str = ""
+    """A refusal's machine reason (``budget_exhausted``, ``quota_exceeded``, …)."""
+    binding: str = ""
+    """A refusal's binding limit, ``<level>:<id>:<period>``."""
 
 
 class Enforcement(StrEnum):
@@ -129,6 +188,9 @@ class BudgetDecision:
     enforcement: Enforcement | None = None
     """The budget's own enforcement as its owner stored it, or ``None`` when the backend
     does not know it (a ``per_budget`` policy then uses its own)."""
+    binding: str = ""
+    """The limit that decided, ``<level>:<id>:<period>`` (``workspace:w1:monthly``); empty
+    when the backend does not name it or nothing limited the call."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +239,23 @@ class TokenLedger(ManagedResource, ABC):
 
         Args:
             usage: One call's tokens and cost.
+
+        """
+
+    @abstractmethod
+    async def record_refusal(
+        self, scope: UsageScope, step: str, reason: str, binding: str
+    ) -> None:
+        """Record a call the budget refused, as a zero-token ``refusal`` entry.
+
+        Best-effort, never raises for a ledger outage; it counts no tokens.
+
+        Args:
+            scope: Who the refused call was charged to.
+            step: The pipeline step that was refused.
+            reason: The machine reason (``budget_exhausted``, ``quota_exceeded``, …).
+            binding: The limit that refused, ``<level>:<id>:<period>``; empty when
+                unknown.
 
         """
 

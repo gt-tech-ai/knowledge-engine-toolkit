@@ -821,7 +821,7 @@ async def test_accounting_over_cache_records_a_hit_as_zero_tokens() -> None:
         cached answer's tokens would charge the tenant for a call that never happened.
 
     **What it tests:**
-      - a hit records one usage with ``operation="generate.cache_hit"`` and zero tokens
+      - a hit records one usage with ``cache_hit=True`` on step ``generate``, zero tokens
       - a following miss records the model's real tokens
     """
     ledger = MagicMock(spec=TokenLedger)
@@ -869,19 +869,17 @@ async def test_accounting_over_cache_records_a_hit_as_zero_tokens() -> None:
         for call in cast("list[object]", cast("AsyncMock", ledger.record).await_args_list)
     )
     assert (
-        cast("object", hit.operation),
+        cast("object", hit.step),
+        cast("object", hit.cache_hit),
         cast("object", hit.input_tokens),
         cast("object", hit.output_tokens),
-    ) == (
-        "generate.cache_hit",
-        0,
-        0,
-    )
+    ) == ("generate", True, 0, 0)
     assert (
-        cast("object", miss.operation),
+        cast("object", miss.step),
+        cast("object", miss.cache_hit),
         cast("object", miss.input_tokens),
         cast("object", miss.output_tokens),
-    ) == ("generate", 9, 3)
+    ) == ("generate", False, 9, 3)
 
 
 @pytest.mark.asyncio
