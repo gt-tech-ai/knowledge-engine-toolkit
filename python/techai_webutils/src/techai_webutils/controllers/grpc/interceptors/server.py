@@ -13,7 +13,11 @@ from typing import TYPE_CHECKING, final, override
 
 import grpc
 
-from techai_webutils.controllers.grpc.errors import safe_status, to_grpc_status
+from techai_webutils.controllers.grpc.errors import (
+    safe_status,
+    status_trailers,
+    to_grpc_status,
+)
 from techai_webutils.controllers.grpc.interceptors.behavior import rebuild
 from techai_webutils.controllers.grpc.interceptors.observe import (
     LoggingServerInterceptor,
@@ -72,7 +76,9 @@ def server_interceptors(
     A handler's own gRPC status reaches the caller unchanged; a coded error the handler
     raised becomes the status of its code (``to_grpc_status``), and a rejection the tier
     produced itself (a shed request, a denial, a timeout) the status of its code carrying
-    only that code's client-safe message (``safe_status``, Go ``wire.SanitizeGRPC``).
+    only that code's client-safe message (``safe_status``, Go ``wire.SanitizeGRPC``). A
+    quota refusal also carries its reason as a ``google.rpc.ErrorInfo`` in the status
+    details (``status_trailers``).
 
     Args:
         name: The server's name in the decoration config.
@@ -172,8 +178,12 @@ class _TierServerInterceptor(grpc.aio.ServerInterceptor):
                 except AppError as exc:
                     if own:
                         raise own[0] from None
-                    status = to_grpc_status(exc, logger) if raised else safe_status(exc)
-                    await context.abort(*status)
+                    code, message = (
+                        to_grpc_status(exc, logger) if raised else safe_status(exc)
+                    )
+                    await context.abort(
+                        code, message, status_trailers(exc, code, message)
+                    )
 
             return run
 

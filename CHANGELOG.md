@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Go: `golang.org/x/net` 0.62.0 → 0.64.0 (CVE-2026-97044, IDNA CPU use in `net/http`;
+  CVE-2026-97047, `httputil.ReverseProxy` trailer CPU use), with `x/sync`, `x/sys`, `x/text`
+  and `x/tools` following.
+
 ### Changed
 
 - **Breaking** — Python Redis token ledger (`techai-webutils` 0.21.0): every scope node and
@@ -41,6 +47,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Python gRPC server (`techai-webutils` 0.21.0): a `QuotaExceededError` that ends an RPC
+  carries its machine reason (`budget_exhausted`, `quota_exceeded`, `rate_limited`, …) as a
+  `google.rpc.ErrorInfo` with domain `quota.knowledge-engine` in the status details
+  (`grpc-status-details-bin`), through both `server_interceptors` and `abort_with_error`
+  (`controllers/grpc/errors.status_trailers`). A caller can tell a budget refusal from its
+  own client tier's `RESOURCE_EXHAUSTED` (a bulkhead, a rate limit). Only the reason is sent.
+  `googleapis-common-protos` becomes a direct dependency (already locked).
 - Python token ledger (`techai-webutils` 0.21.0): `TokenLedger.admit(scope)` counts one
   request against each scope node's `rpm` (a new abstract method: a custom backend must
   implement it; the stub allows) and `clients/decorators/quota_gate.admit_or_raise` is the

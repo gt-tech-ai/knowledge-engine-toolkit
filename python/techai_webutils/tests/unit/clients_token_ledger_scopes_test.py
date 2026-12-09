@@ -61,6 +61,11 @@ def test_window_days_shapes_hold_for_every_date_and_reset_day(
       - daily is exactly today; rolling is 30 consecutive days ending today
       - monthly is consecutive days ending today, at most 31, starting on the latest
         reset day (clamped to 1-28) on or before today
+
+    Args:
+        now: The current time, any UTC instant.
+        reset_day: The configured reset day, in and out of the 1-28 range.
+
     """
     today = now.date()
 
