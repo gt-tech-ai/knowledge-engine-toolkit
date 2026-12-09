@@ -44,6 +44,9 @@ const (
 	// textPagination is the literal "pagination".
 	textPagination = "pagination"
 
+	// textTotalCount is the JSON:API meta member carrying a collection's total.
+	textTotalCount = "totalCount"
+
 	// textRunsStatus is the literal "runs.status".
 	textRunsStatus = "runs.status"
 

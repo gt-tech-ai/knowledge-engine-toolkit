@@ -172,6 +172,52 @@ func TestTransformResource_Fallbacks(t *testing.T) {
 	assert.Equal(t, "1", data[textID])
 }
 
+// TestTransformCollection_CopiesResponseMembersIntoMeta tests that a list response's
+// members beside the collection and the pagination reach a REST caller in meta.
+//
+// Why this test is important:
+//   - a list RPC can answer more than its page (a summary of the whole selection, the
+//     latest event, a count); dropping those members gave a REST caller less than a
+//     gRPC caller of the same RPC, with no error to say so.
+//
+// What it tests:
+//   - a scalar, a message and a repeated member are copied into meta under their proto
+//     JSON names, beside the pagination counts, and none reaches data;
+//   - a pagination count keeps its value when a member shares its name;
+//   - a response with no extra members keeps meta to the pagination counts, and one
+//     with neither has no meta.
+func TestTransformCollection_CopiesResponseMembersIntoMeta(t *testing.T) {
+	t.Parallel()
+
+	cfg := codec.ResourceConfig{
+		Type: textUsers, SingleKey: textUser, CollectionKey: textUsers,
+		PaginationKey: textPagination,
+	}
+	users := []any{map[string]any{textID: "1"}, map[string]any{textID: "2"}}
+	total := float64(len(users))
+	page := map[string]any{textTotalCount: total, "nextPageToken": ""}
+	summary := map[string]any{"totalCostUsd": "1.50", "queries": "3"}
+
+	doc := codec.TransformCollection(map[string]any{
+		textUsers: users, textPagination: page, "rejectedLastHour": "4",
+		"summary": summary, "warnings": []any{"stale"}, textTotalCount: 9.0,
+	}, cfg, "/api/users")
+
+	assert.Equal(t, map[string]any{
+		textTotalCount: total, "rejectedLastHour": "4", "summary": summary,
+		"warnings": []any{"stale"},
+	}, doc[textMeta])
+	assert.Len(t, asType[[]any](t, doc[textData]), len(users))
+
+	plain := codec.TransformCollection(
+		map[string]any{textUsers: users, textPagination: page}, cfg, "/api/users",
+	)
+	assert.Equal(t, map[string]any{textTotalCount: total}, plain[textMeta])
+
+	bare := codec.TransformCollection(map[string]any{textUsers: users}, cfg, "")
+	assert.NotContains(t, bare, textMeta)
+}
+
 const (
 	// statusBodyFallbacksTable is the status field in
 	// testTransformErrorBodyFallbacksTable.

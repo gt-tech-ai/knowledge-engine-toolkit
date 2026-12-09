@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.96] - 2026-12-09
+
+### Changed
+
+- Go: `foundation/jsonapi.TransformCollection` copies every response member other than the
+  collection and the pagination (a summary, a latest event, a count) into the document's `meta`,
+  under its proto JSON name, as `TransformSingleResource` already did for a single resource.
+  Before, only the pagination counts reached `meta` and a REST caller lost the rest. A
+  pagination count keeps its value when a member shares its name.
+
 ## [0.0.95] - 2026-12-09
 
 ### Security
