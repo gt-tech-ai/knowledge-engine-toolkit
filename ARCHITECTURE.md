@@ -264,16 +264,43 @@ collaborator or zero timeout skips its layer; recovery needs none.
   outermost AI-band decorator over an `LLMProvider`, `ModelGateway` or `EmbeddingProvider`: it reads
   the request's `UsageScope` from an injected `UsageScopeProvider` (no scope → passthrough), asks
   `TokenLedger.check_budget` before the call and applies `foundation/tokens/policy.decide`
-  (`shadow` serves and counts `ai_budget_would_exceed_total`; `soft` and `hard` reject an
+  (`shadow` serves and counts `ai_budget_would_exceed_total{org,outcome=served,reason}`; `soft`
+  and `hard` count `outcome=refused`, append a zero-token `refusal` entry through
+  `TokenLedger.record_refusal(scope, step, reason, binding)`, then reject an
   exhausted budget with `QuotaExceededError` before the inner call; a ledger error — raised, or a
   `LEDGER_UNAVAILABLE_REASON` decision — serves under `soft` and rejects under `hard`, unless
   `on_ledger_error` overrides; with `BudgetPolicy.per_budget` an exhausted budget is enforced at
   the level its owner stored, `BudgetDecision.enforcement`, which the Redis ledger reads from the
   limits hash's `enforcement` field), and records one priced `UsageRecord`
-  after it (a stream at its terminal `StreamUsage`; a semantic-cache hit, flagged through
-  `core/interfaces/semantic_cache.served_from_cache()`, as one zero-token `<step>.cache_hit`).
+  after it (a stream at its terminal `StreamUsage`). The record's `operation` is the call kind
+  (`CallKind`: `llm_complete`, `llm_stream`, `embed`, `refusal`), never the step: the pipeline
+  step is `step`, the wall time `latency_ms` (the injected monotonic `timer`), and the gateway's
+  decision `route` (`RouteRecord`, taken only when the call itself left a new one). A routed call
+  is priced under the route's catalog id when the price table has one (`pricing_model`), else
+  under the model the provider reports. A semantic-cache hit, flagged through
+  `core/interfaces/semantic_cache.served_from_cache()`, is one zero-token usage with
+  `cache_hit=True` on the plain step. The Redis usage stream carries these as `step`,
+  `latency_ms`, `cache_hit` and, when set, `pricing_model`, `reason`, `binding` and `route_*`.
   Recording never raises. Metrics: `ai_tokens_total{org,workspace,model,type}`,
   `ai_cost_usd_total{org,workspace,model}`.
+- **Python — Redis token ledger.** `clients/token_ledger/redis.RedisTokenLedger` is the hot path
+  behind `TokenLedger`. A call's `UsageScope` belongs to up to four **scope nodes** (org, team,
+  workspace, user); `record` increments one daily counter hash per node
+  (`<prefix>:c:{org}:{level}:{id}:{day}`, 32 days of expiry) and appends the usage entry in one
+  Lua script. A period is a sum of days: `daily` today, `rolling_30d` the last 30, `monthly` the
+  days since the limit's `reset_day` (1–28). Limits are one hash per node and period
+  (`<prefix>:l:{org}:{level}:{id}:{period}`: `tokens`, `cost_usd`, `enforcement`, `reset_day`,
+  `rpm`), written by the budget owner. `check_budget` reads every node's limits in one pipeline,
+  then only the counters the present limits need; **the most restrictive limit decides** and the
+  decision's `binding` names it (`<level>:<id>:<period>`; the exhausted limit with the strictest
+  enforcement wins). `admit(scope)` counts one request per node with an `rpm` in one script
+  (`<prefix>:r:{org}:{level}:{id}:{minute}`, 120 s expiry) and answers `quota_exceeded` with binding
+  `<level>:<id>:rpm`; `clients/decorators/quota_gate.admit_or_raise` is the once-per-query gate a
+  server calls before any model call (it applies the `BudgetPolicy`, counts the outcome and records
+  the refusal). `record_refusal` appends a zero-token `refusal` entry without touching a counter.
+  Everything fails open on a Redis error. `usage(scope, period)` totals the scope's deepest node.
+  The key layout replaced the earlier per-window counters (`TokenLedgerConfig.window` is gone):
+  counters start from zero at the first deploy, and the durable ledger's owner rebuilds them.
 - **Python — audit proxy.** `clients/decorators/audit_proxy.AuditProxy` runs the input
   `SafetyCheck` on the last user message (`block` → audited `blocked`, then `FORBIDDEN` before the
   model; `redact` → the model gets the redacted text), the call, the output check (`redact` →
@@ -361,7 +388,7 @@ Outermost → innermost:
 | Pipeline, Workflow | `go/{pipelines/pipeline,workflows/workflow}` (`Tier`) | Recovery → Logging → Tracing → Metrics → Timeout |
 | Execution job | `go/execution/job` (`Tier`) | Recovery → Logging → Tracing → Metrics → Timeout |
 | Python tiers | `clients/client.py`, `controllers/handler.py`, `repos/repository.py`, `services/service.py`, `pipelines/pipeline.py`, `workflows/workflow.py`, `execution/job/base.py` (each `tier()`) | the Go order of the same tier, switched and tuned by the same `decoration` section |
-| Python gRPC server | `controllers/grpc/interceptors.server_interceptors` (`controllers.interceptors.lay_out`, the `transport.Interceptors` twin) | the Controller tier, op `pkg.Service/Method`, as `grpc.aio` interceptors: gRPC-native Tracing (continues the caller's trace, sets `traceresponse`), Metrics (`grpc_server_*`) and Logging stand in for the tier's; `Edge.authn` (`service_auth`, whose `ScopedToken`s admit a second caller only to the methods each names, and `AuthServerInterceptor`) runs just before Auth and `Edge.inner` (`ValidatingServerInterceptor`) last. Every RPC shape runs as one coroutine (a stream written with `context.write`), so the tier wraps a whole stream, which gets no timeout. A handler's own status passes unchanged; a coded error becomes the status of its code |
+| Python gRPC server | `controllers/grpc/interceptors.server_interceptors` (`controllers.interceptors.lay_out`, the `transport.Interceptors` twin) | the Controller tier, op `pkg.Service/Method`, as `grpc.aio` interceptors: gRPC-native Tracing (continues the caller's trace, sets `traceresponse`), Metrics (`grpc_server_*`) and Logging stand in for the tier's; `Edge.authn` (`service_auth`, whose `ScopedToken`s admit a second caller only to the methods each names, and `AuthServerInterceptor`) runs just before Auth and `Edge.inner` (`ValidatingServerInterceptor`) last. Every RPC shape runs as one coroutine (a stream written with `context.write`), so the tier wraps a whole stream, which gets no timeout. A handler's own status passes unchanged; a coded error becomes the status of its code, and a `QuotaExceededError` also carries its machine reason as a `google.rpc.ErrorInfo{reason, domain="quota.knowledge-engine"}` in the status details (`controllers/grpc/errors.status_trailers`; a Go caller reads it with `status.FromError(err).Details()`) |
 | Python service health | `controllers/health.start_health_server` | the HTTP surface beside a gRPC port: `/healthz` liveness, `/readyz` gated on a drain flag and a dependency probe (503 with the failed names), `/metrics`; requests run under the aiohttp observability middleware |
 | Python gRPC client | `clients/rpc/grpc/interceptors.client_interceptors` (installed by `new_rpc_channel_from_config`) | the Client tier under `RpcConfig.name`, op `pkg.Service/Method`; per attempt the trace context and `RpcConfig.service_token` ride the outgoing metadata. A server status is coded by `grpc_error_to_app_error` for the tier and returned verbatim; a tier-made failure becomes an `AioRpcError` of its code. A server stream only carries the metadata (`grpc.aio` opens it lazily) |
 | Python messaging | `clients/messaging` (`decorate`; `new_messaging_from_config`, `new_messaging_subscriber_from_config`) | as Go: each publish runs through the Client tier under `MessagingConfig.name` as op `<topic>`, each handler call through the handler tier as `<name>.handler` (`ClientBase.handler`; never retried, broken or bulkheaded), in PRODUCER and CONSUMER spans (`ClientBase.producer` / `ClientBase.handler`). The publisher's trace context (`foundation/tracer.inject` / `continued`) rides SQS message attributes and memory-broker metadata, so the handler continues the publisher's trace. A memory publisher and subscriber connect through the `broker` both factories take |

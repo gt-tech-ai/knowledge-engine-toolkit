@@ -3528,7 +3528,7 @@ name = "protobuf-py"
 version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "protobuf-py-ext", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32') or (platform_machine == 'ARM64' and platform_python_implementation == 'CPython' and sys_platform == 'win32')" },
+    { name = "protobuf-py-ext", marker = "platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and platform_python_implementation == 'CPython' and sys_platform == 'linux' or (platform_machine == 'AMD64' or platform_machine == 'ARM64') and platform_python_implementation == 'CPython' and sys_platform == 'win32'" },
     { name = "typing-extensions" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/af/7d/1f26b99a7e1854986664715b540387b9d77eb94fcd15ca1df904b794e39e/protobuf_py-0.4.0.tar.gz", hash = "sha256:9a3e424e89c75121c8c66e37349dd568893c26b4917e53ca558c68c2ee641474", size = 160766, upload-time = "2026-09-02T04:47:35.946Z" }
@@ -4831,13 +4831,14 @@ wheels = [
 
 [[package]]
 name = "techai-webutils"
-version = "0.20.17"
+version = "0.21.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiobotocore" },
     { name = "aiohttp" },
     { name = "aiosmtplib" },
     { name = "botocore" },
+    { name = "googleapis-common-protos" },
     { name = "grpcio" },
     { name = "grpcio-health-checking" },
     { name = "grpcio-reflection" },
@@ -4955,6 +4956,7 @@ requires-dist = [
     { name = "docling-core", marker = "extra == 'layout'", specifier = ">=2.106.0" },
     { name = "fasttext-predict", marker = "extra == 'fasttext'", specifier = ">=0.9.2.4" },
     { name = "fonttools", marker = "extra == 'parsing'", specifier = ">=4.60.2" },
+    { name = "googleapis-common-protos", specifier = ">=1.75.2" },
     { name = "grpcio", specifier = ">=1.80.0" },
     { name = "grpcio-health-checking", specifier = ">=1.80.0" },
     { name = "grpcio-reflection", specifier = ">=1.80.0" },

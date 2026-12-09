@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+from typing import cast
 from unittest.mock import MagicMock
 
 import grpc
+from google.rpc.error_details_pb2 import ErrorInfo
+from google.rpc.status_pb2 import Status
 
-from techai_webutils.controllers.grpc.errors import to_grpc_status
+from techai_webutils.controllers.grpc.errors import (
+    QUOTA_ERROR_DOMAIN,
+    STATUS_DETAILS_KEY,
+    abort_with_error,
+    to_grpc_status,
+)
 from techai_webutils.core.errors.errors import (
     AppError,
     AppTimeoutError,
@@ -16,6 +24,7 @@ from techai_webutils.core.errors.errors import (
     InternalError,
     InvalidInputError,
     NotFoundError,
+    QuotaExceededError,
     UnauthorizedError,
     UnavailableError,
 )
@@ -358,3 +367,54 @@ class TestToGrpcStatus:
                 f"{code}: core gRPC {core_int} != clients gRPC "
                 f"{int(clients_status.value[0])}"
             )
+
+
+class TestAbortWithError:
+    """``abort_with_error`` on a synchronous servicer context."""
+
+    @staticmethod
+    def test_a_quota_refusal_sets_its_reason_before_aborting() -> None:
+        """A quota refusal's reason is set as trailing metadata, then the call aborts.
+
+        **Why this test is important:**
+          - The synchronous ``abort`` takes no trailing metadata, so the reason must be
+            set on the context first or the caller never sees it.
+
+        **What it tests:**
+          - A ``QuotaExceededError`` sets one ``grpc-status-details-bin`` trailer whose
+            ``ErrorInfo`` carries the reason and ``QUOTA_ERROR_DOMAIN``, then aborts
+            RESOURCE_EXHAUSTED with the code's client-safe message, the same code and
+            message the trailer's ``Status`` holds; a ``NotFoundError`` sets no trailer.
+        """
+        context = MagicMock(spec=grpc.ServicerContext)
+        refusal = QuotaExceededError("spent", org_id="org-1", reason="budget_exhausted")
+
+        abort_with_error(context, refusal)
+
+        trailers = cast(
+            "tuple[tuple[str, bytes], ...]",
+            cast(
+                "list[object]",
+                cast(
+                    "MagicMock",
+                    cast("MagicMock", context.set_trailing_metadata).call_args,
+                ).args,
+            )[0],
+        )
+        assert [key for key, _ in trailers] == [STATUS_DETAILS_KEY]
+        status = Status.FromString(trailers[0][1])
+        info = ErrorInfo()
+        assert status.details[0].Unpack(info)
+        assert (info.reason, info.domain) == ("budget_exhausted", QUOTA_ERROR_DOMAIN)
+        code, message = to_grpc_status(refusal)
+        assert code == grpc.StatusCode.RESOURCE_EXHAUSTED
+        assert (status.code, status.message) == (code.value[0], message)
+        cast("MagicMock", cast("MagicMock", context.abort).assert_called_once_with)(
+            code, message
+        )
+
+        plain = MagicMock(spec=grpc.ServicerContext)
+        abort_with_error(plain, NotFoundError("thing", id="t-1"))
+        cast(
+            "MagicMock", cast("MagicMock", plain.set_trailing_metadata).assert_not_called
+        )()

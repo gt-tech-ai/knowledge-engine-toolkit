@@ -15,11 +15,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import grpc
 import pytest
+from google.rpc.error_details_pb2 import ErrorInfo
+from google.rpc.status_pb2 import Status
 from grpc_health.v1 import health_pb2, health_pb2_grpc
 
 from techai_webutils.controllers.grpc import GracefulServer, ServerConfig, create_server
+from techai_webutils.controllers.grpc.errors import QUOTA_ERROR_DOMAIN, STATUS_DETAILS_KEY
 from techai_webutils.controllers.grpc.interceptors import Edge, server_interceptors
-from techai_webutils.core.errors import NotFoundError
+from techai_webutils.core.errors import NotFoundError, QuotaExceededError
 from techai_webutils.core.interfaces.rate_limiter import RateLimiter
 from techai_webutils.foundation.decorate import Deps, Observability
 
@@ -96,6 +99,24 @@ async def _coded(
     raise NotFoundError(entity, id="t-1")
 
 
+async def _quota(
+    _request: bytes, _context: grpc.aio.ServicerContext[bytes, bytes]
+) -> NoReturn:
+    """Raise a quota refusal with a machine reason.
+
+    Args:
+        _request: Unused.
+        _context: Unused.
+
+    Raises:
+        QuotaExceededError: Always, with reason ``quota_exceeded``.
+
+    """
+    await asyncio.sleep(0)
+    msg = "query quota spent"
+    raise QuotaExceededError(msg, org_id="org-1", reason="quota_exceeded")
+
+
 async def _crash(
     _request: bytes, _context: grpc.aio.ServicerContext[bytes, bytes]
 ) -> NoReturn:
@@ -138,6 +159,7 @@ _HANDLERS = {
     "Abort": grpc.unary_unary_rpc_method_handler(_abort),
     "Coded": grpc.unary_unary_rpc_method_handler(_coded),
     "Crash": grpc.unary_unary_rpc_method_handler(_crash),
+    "Quota": grpc.unary_unary_rpc_method_handler(_quota),
     "Stream": grpc.unary_stream_rpc_method_handler(_stream),
 }
 """The generic test service's methods (identity serializers: requests and responses are
@@ -178,6 +200,37 @@ async def _call(
                 return grpc.StatusCode.OK, "", [await channel.unary_unary(path)(request)]
             except grpc.aio.AioRpcError as err:
                 return err.code(), err.details() or "", []
+    finally:
+        await server.stop(None)
+
+
+async def _trailers(
+    interceptors: Sequence[grpc.aio.ServerInterceptor], method: str
+) -> tuple[grpc.StatusCode, str, dict[str, str | bytes]]:
+    """Call ``method`` once and return its status, details and trailing metadata.
+
+    Args:
+        interceptors: The server's interceptors.
+        method: The unary method to call.
+
+    Returns:
+        The status, details and trailing metadata by key.
+
+    """
+    server = grpc.aio.server(interceptors=list(interceptors))
+    server.add_generic_rpc_handlers((
+        grpc.method_handlers_generic_handler("test.Svc", _HANDLERS),
+    ))
+    port = server.add_insecure_port("127.0.0.1:0")
+    await server.start()
+    try:
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{port}") as channel:
+            try:
+                await channel.unary_unary(f"/test.Svc/{method}")(b"hi")
+            except grpc.aio.AioRpcError as err:
+                trailers = dict(err.trailing_metadata() or ())
+                return err.code(), err.details() or "", trailers
+            return grpc.StatusCode.OK, "", {}
     finally:
         await server.stop(None)
 
@@ -310,6 +363,35 @@ class TestEndToEnd:
             grpc.StatusCode.INTERNAL,
             "internal error",
         )
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_a_quota_refusal_carries_its_reason() -> None:
+        """A quota refusal's machine reason reaches the caller as an ``ErrorInfo``.
+
+        Why this test is important:
+          - The caller's own client tier also yields ``RESOURCE_EXHAUSTED`` (a bulkhead,
+            a rate limit), so the code alone can't tell a budget refusal from an overload;
+            the reason in the standard status details can, in any gRPC language.
+
+        What it tests:
+          - ``Quota`` → RESOURCE_EXHAUSTED; its ``grpc-status-details-bin`` trailer is a
+            ``google.rpc.Status`` with the same code and message holding one
+            ``ErrorInfo{reason="quota_exceeded", domain=QUOTA_ERROR_DOMAIN}``.
+          - A coded error that is not a quota refusal (``Coded``) carries no details.
+        """
+        chain = server_interceptors("api", Deps())
+
+        code, details, trailers = await _trailers(chain, "Quota")
+
+        assert code == grpc.StatusCode.RESOURCE_EXHAUSTED
+        status = Status.FromString(cast("bytes", trailers[STATUS_DETAILS_KEY]))
+        assert (status.code, status.message) == (code.value[0], details)
+        info = ErrorInfo()
+        assert len(status.details) == 1
+        assert status.details[0].Unpack(info)
+        assert (info.reason, info.domain) == ("quota_exceeded", QUOTA_ERROR_DOMAIN)
+        assert STATUS_DETAILS_KEY not in (await _trailers(chain, "Coded"))[2]
 
     @staticmethod
     @pytest.mark.asyncio

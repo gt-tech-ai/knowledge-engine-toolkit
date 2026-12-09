@@ -97,8 +97,7 @@ def test_factory_returns_stub_by_default() -> None:
     **What it tests:**
       - ``token_ledger_from_config(TokenLedgerConfig())`` is a ``StubTokenLedger`` and a
         ``TokenLedger``
-      - the default window is monthly and the stream contract name is
-        ``token_ledger:usage``
+      - the stream contract name is ``token_ledger:usage``
     """
     config = TokenLedgerConfig()
 
@@ -107,7 +106,6 @@ def test_factory_returns_stub_by_default() -> None:
     assert isinstance(ledger, StubTokenLedger)
     assert isinstance(ledger, TokenLedger)
     assert config.kind == TokenLedgerKind.STUB
-    assert config.window is Period.MONTHLY
     assert config.stream == "token_ledger:usage"
 
 

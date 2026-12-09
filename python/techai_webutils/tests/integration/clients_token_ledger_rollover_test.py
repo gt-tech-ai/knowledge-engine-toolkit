@@ -24,7 +24,7 @@ from techai_webutils.clients.token_ledger.redis import RedisTokenLedger
 from techai_webutils.core.errors import QuotaExceededError
 from techai_webutils.core.interfaces.llm import LLMMessage, LLMProvider, LLMResponse
 from techai_webutils.core.interfaces.metrics import MetricsProvider
-from techai_webutils.core.interfaces.token_ledger import Period, UsageRecord, UsageScope
+from techai_webutils.core.interfaces.token_ledger import UsageRecord, UsageScope
 from techai_webutils.foundation.tokens.cost import ModelPrice, PriceTable
 from techai_webutils.foundation.tokens.policy import BudgetPolicy, Enforcement
 
@@ -33,6 +33,8 @@ if TYPE_CHECKING:
 
 _SCOPE = UsageScope(org_id="org-1", workspace_id="w-1")
 _TOMORROW = datetime.now(UTC).date() + timedelta(days=1)
+_LOST_RECORDS = 2
+"""The soft call's usage record and the hard call's refusal record."""
 _LAST_SECOND = datetime(
     _TOMORROW.year, _TOMORROW.month, _TOMORROW.day, 23, 59, 59, tzinfo=UTC
 )
@@ -83,7 +85,7 @@ def _ledger(
     clock: Callable[[], datetime],
     metrics: MetricsProvider | None = None,
 ) -> RedisTokenLedger:
-    """Return a daily-window ledger under ``prefix`` reading the window at ``clock``.
+    """Return a ledger under ``prefix`` reading the windows at ``clock``.
 
     Args:
         client: The Redis client.
@@ -92,14 +94,13 @@ def _ledger(
         metrics: Receives the ledger's series.
 
     Returns:
-        A daily-window ledger under ``prefix`` reading the window at ``clock``.
+        The ledger.
 
     """
     return RedisTokenLedger(
         client,
         TokenLedgerConfig(
             kind=TokenLedgerKind.REDIS,
-            window=Period.DAILY,
             redis_prefix=prefix,
             stream=f"{prefix}:s",
         ),
@@ -150,7 +151,9 @@ async def test_exhausted_budget_is_served_again_after_rollover(
 
     """
     prefix = f"tl-{request.node.name}"
-    _ = await redis_client.hset(f"{prefix}:limits:org-1:w-1", mapping={"tokens": "100"})
+    _ = await redis_client.hset(
+        f"{prefix}:l:org-1:workspace:w-1:daily", mapping={"tokens": "100"}
+    )
     now = {"t": _LAST_SECOND}
     ledger = _ledger(redis_client, prefix, lambda: now["t"])
 
@@ -176,8 +179,8 @@ async def test_redis_outage_soft_serves_hard_rejects_and_counts_lost_records() -
     **What it tests:**
       - with Redis stopped, a ``soft`` proxy serves and a ``hard`` proxy raises
         ``QuotaExceededError`` before the model call
-      - each record attempt under the outage increments
-        ``token_ledger_record_failed_total`` and never raises
+      - each record attempt under the outage — the soft call's usage and the hard call's
+        refusal — increments ``token_ledger_record_failed_total`` and never raises
     """
     failed = MagicMock()
     metrics = MagicMock(spec=MetricsProvider)
@@ -234,4 +237,4 @@ async def test_redis_outage_soft_serves_hard_rejects_and_counts_lost_records() -
 
     assert served.content == "a"
     cast("MagicMock", cast("AsyncMock", inner.complete).assert_awaited_once)()
-    cast("MagicMock", cast("MagicMock", failed.inc).assert_called_once)()
+    assert cast("MagicMock", failed.inc).call_count == _LOST_RECORDS

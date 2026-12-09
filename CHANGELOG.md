@@ -6,6 +6,37 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Go: `golang.org/x/net` 0.62.0 → 0.64.0 (CVE-2026-97044, IDNA CPU use in `net/http`;
+  CVE-2026-97047, `httputil.ReverseProxy` trailer CPU use), with `x/sync`, `x/sys`, `x/text`
+  and `x/tools` following.
+
+### Changed
+
+- **Breaking** — Python Redis token ledger (`techai-webutils` 0.21.0): every scope node and
+  period is enforced, and a per-minute request quota is added. `record` increments one daily
+  counter hash per node of the call's scope (org, team, workspace, user) at
+  `<prefix>:c:{org}:{level}:{id}:{day}`; limits are one hash per node and period at
+  `<prefix>:l:{org}:{level}:{id}:{period}` with `tokens`, `cost_usd`, `enforcement`,
+  `reset_day` (monthly, 1–28) and `rpm`; a period is the sum of its days. `check_budget` reads
+  them all, the most restrictive limit decides and `BudgetDecision.binding` names it.
+  `usage(scope, period)` answers any period for the scope's deepest node.
+  `TokenLedgerConfig.window` is removed and the old `<prefix>:{org}:{workspace}:{window}` and
+  `<prefix>:limits:{org}:{workspace}` keys are no longer read or written, so counters start from
+  zero and a limits writer must write the new keys before a budget binds.
+- Python token ledger (`techai-webutils` 0.21.0): a usage's `operation` is now the call kind (`CallKind`:
+  `llm_complete`, `llm_stream`, `embed`, `refusal`) and the pipeline step moves to a new
+  `UsageRecord.step`; a cache hit is `cache_hit=True` on the plain step, no longer
+  `<step>.cache_hit`. `UsageRecord` gains `step`, `latency_ms`, `route` (`RouteRecord`),
+  `cache_hit`, `pricing_model`, `reason` and `binding`; `BudgetDecision` gains `binding`.
+  `TokenAccountingProxy` times each call (`TokenAccountingOptions.timer`), records the gateway's
+  route, and prices a routed call under the route's catalog id when the price table has one.
+  The Redis usage stream entry gains `step`, `latency_ms`, `cache_hit` and, when set,
+  `pricing_model`, `reason`, `binding` and `route_*`. A consumer that keys on the old
+  step-valued `operation` must read `step`. `ai_budget_would_exceed_total` gains the labels
+  `outcome` (`served` or `refused`) and `reason`.
+
 ### Fixed
 
 - Python model gateway: `ModelGatewayDependencies` gains `checker` and `cache`, and
@@ -15,6 +46,23 @@ All notable changes to this project are recorded here. The format follows
   the collaborator the factory dropped.
 
 ### Added
+
+- Python gRPC server (`techai-webutils` 0.21.0): a `QuotaExceededError` that ends an RPC
+  carries its machine reason (`budget_exhausted`, `quota_exceeded`, `rate_limited`, …) as a
+  `google.rpc.ErrorInfo` with domain `quota.knowledge-engine` in the status details
+  (`grpc-status-details-bin`), through both `server_interceptors` and `abort_with_error`
+  (`controllers/grpc/errors.status_trailers`). A caller can tell a budget refusal from its
+  own client tier's `RESOURCE_EXHAUSTED` (a bulkhead, a rate limit). Only the reason is sent.
+  `googleapis-common-protos` becomes a direct dependency (already locked).
+- Python token ledger (`techai-webutils` 0.21.0): `TokenLedger.admit(scope)` counts one
+  request against each scope node's `rpm` (a new abstract method: a custom backend must
+  implement it; the stub allows) and `clients/decorators/quota_gate.admit_or_raise` is the
+  once-per-query gate that applies a `BudgetPolicy`, counts the outcome and records the
+  refusal. `TokenLedger.record_refusal(scope, step, reason, binding)` (a new abstract method;
+  the stub discards it) appends a zero-token `operation=refusal` entry to the
+  usage stream and touches no counter. `TokenAccountingProxy` counts every refused call and
+  records it before raising `QuotaExceededError`; a failure to record is logged, counted in
+  `token_ledger_record_failed_total` and never replaces the error.
 
 - Python model gateway: the `historical` ranker and complete route decisions
   (`techai-webutils` 0.20.16). Ranker kind `historical` reorders `cost_aware`'s candidates
