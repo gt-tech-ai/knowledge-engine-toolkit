@@ -14,6 +14,10 @@ const (
 	keyData        = "data"
 	keyExample     = "example"
 	keyMeta        = "meta"
+	// textTotalCount is the pagination count a collection envelope's meta carries.
+	textTotalCount = "totalCount"
+	// suffixMeta names a response's meta component: <Response>Meta.
+	suffixMeta = "Meta"
 	// keyErrorInfo is the error meta member carrying a google.rpc.ErrorInfo; it equals
 	// foundation/jsonapi.MetaErrorInfo, which this package cannot import (same layer).
 	keyErrorInfo  = "errorInfo"

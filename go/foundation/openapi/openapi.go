@@ -51,8 +51,9 @@ type resourceConfig struct {
 	// "users"); empty for single-only resources.
 	collectionKey string
 
-	// paginationKey is the response property holding pagination metadata; carried
-	// for fidelity but inert (the collection envelope's shape is fixed).
+	// paginationKey is the response property holding pagination metadata; a
+	// collection envelope's meta carries its totalCount and leaves the member itself
+	// out, as the runtime middleware does.
 	paginationKey string
 }
 

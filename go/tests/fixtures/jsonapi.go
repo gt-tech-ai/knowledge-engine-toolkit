@@ -171,27 +171,20 @@ func (s *JSONAPISetter) FileOptsWithService() *descriptorpb.FileOptions {
 func (s *JSONAPISetter) MsgOptsWithResource(
 	resType, single, collection string,
 ) *descriptorpb.MessageOptions {
-	message := dynamicpb.NewMessage(s.resMsg)
-	message.Set(s.resMsg.Fields().ByName("type"), protoreflect.ValueOfString(resType))
+	return s.msgOptsWithKeys(map[string]string{
+		"type": resType, "single_key": single, "collection_key": collection,
+	})
+}
 
-	if single != "" {
-		message.Set(
-			s.resMsg.Fields().ByName("single_key"),
-			protoreflect.ValueOfString(single),
-		)
-	}
-
-	if collection != "" {
-		message.Set(
-			s.resMsg.Fields().ByName("collection_key"),
-			protoreflect.ValueOfString(collection),
-		)
-	}
-
-	opts := new(descriptorpb.MessageOptions)
-	proto.SetExtension(opts, s.resExt, message)
-
-	return opts
+// MsgOptsWithPagedResource returns MessageOptions carrying (jsonapi.v1.resource) for a
+// collection-only resource whose list response holds its pagination under
+// pagination.
+func (s *JSONAPISetter) MsgOptsWithPagedResource(
+	resType, collection, pagination string,
+) *descriptorpb.MessageOptions {
+	return s.msgOptsWithKeys(map[string]string{
+		"type": resType, "collection_key": collection, "pagination_key": pagination,
+	})
 }
 
 // ActionMethodOpts returns MethodOpts plus the (jsonapi.v1.operation){action:true}
@@ -219,6 +212,28 @@ func (*JSONAPISetter) MethodOpts(
 
 	opts := new(descriptorpb.MethodOptions)
 	proto.SetExtension(opts, annotations.E_Http, rule)
+
+	return opts
+}
+
+// msgOptsWithKeys returns MessageOptions carrying (jsonapi.v1.resource) with each
+// non-empty key of keys (a field name of the resource message) set.
+func (s *JSONAPISetter) msgOptsWithKeys(
+	keys map[string]string,
+) *descriptorpb.MessageOptions {
+	message := dynamicpb.NewMessage(s.resMsg)
+
+	for field, value := range keys {
+		if value != "" {
+			message.Set(
+				s.resMsg.Fields().ByName(protoreflect.Name(field)),
+				protoreflect.ValueOfString(value),
+			)
+		}
+	}
+
+	opts := new(descriptorpb.MessageOptions)
+	proto.SetExtension(opts, s.resExt, message)
 
 	return opts
 }
@@ -276,6 +291,24 @@ func ResourceMessage(
 		resType,
 		single,
 		collection,
+	)
+
+	return &descriptorProto
+}
+
+// PagedResourceMessage is a list response message carrying a (jsonapi.v1.resource)
+// option for a collection-only resource with a pagination key. s must not be nil.
+func PagedResourceMessage(
+	jsonapiSetter *JSONAPISetter,
+	name, resType, collection, pagination string,
+) *descriptorpb.DescriptorProto {
+	var descriptorProto descriptorpb.DescriptorProto
+
+	descriptorProto.Name = new(name)
+	descriptorProto.Options = jsonapiSetter.MsgOptsWithPagedResource(
+		resType,
+		collection,
+		pagination,
 	)
 
 	return &descriptorProto
