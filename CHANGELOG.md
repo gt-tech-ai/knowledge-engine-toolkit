@@ -15,6 +15,13 @@ All notable changes to this project are recorded here. The format follows
   which blamed the org's budget for a workspace's. A decision with no binding still names the
   organization. `core/interfaces/token_ledger.describe_binding` builds the phrase.
 
+### Added
+
+- Python: `clients/grader/abstention.AbstentionGrader` grades a case expecting abstention
+  (`expected.abstain: "true"`) as one: nothing cited passes at 1.0, any citation fails at
+  0.0, and every other case goes to the wrapped grader. A composite that requires a
+  citation marker capped a correct abstention at 0.5.
+
 ## [0.0.98] - 2026-12-10
 
 ### Fixed

@@ -1817,7 +1817,9 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   injected judge `LLMProvider` scoring by a `JudgePrompt` rubric, built at an eval
   composition root and never on the request path; `composite`, the weighted mean of child
   graders labelled by aspect, passing when its required children pass, each child's verdict
-  kept in `GradeResult.components`), `services/evaluator.py`
+  kept in `GradeResult.components`; and `abstention.AbstentionGrader`, a decorator a
+  composition root wraps the configured grader in: a case whose `expected.abstain` is `true`
+  passes at 1.0 when the answer cites nothing and fails at 0.0 when it cites), `services/evaluator.py`
   (`ThresholdEvaluator`) and `services/eval_runner.py` (`run_eval`, a dataset to an `EvalReport`
   with per-case results and baseline regressions; `report_eval_telemetry`, the one place a
   report becomes the `eval_score` histogram `{model, prompt_version, grader, mode}` and,
