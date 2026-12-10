@@ -321,9 +321,10 @@ func claimResourceKey(owner map[string]string, svcName, key, resourceType string
 
 // ResourceKeys is the exported, output-affecting identity of a decoded JSON:API
 // resource — the response-property names the converter reads when wrapping a
-// response. paginationKey is omitted because it is inert (the collection
-// envelope's shape is fixed). It is the black-box surface over the unexported
-// resourceConfig for ReadServiceConfigs and ValidateResourceKeys.
+// response. paginationKey is omitted: it only keeps the pagination member out of a
+// collection envelope's meta and is not part of a resource's identity (two resources
+// may share it). It is the black-box surface over the unexported resourceConfig for
+// ReadServiceConfigs and ValidateResourceKeys.
 type ResourceKeys struct {
 	// Type is the JSON:API data.type value (e.g. "users").
 	Type string

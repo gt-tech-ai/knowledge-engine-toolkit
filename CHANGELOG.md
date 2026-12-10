@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.98] - 2026-12-10
+
+### Fixed
+
+- Go: `foundation/openapi` documents a list response's collection `meta` as the runtime
+  builds it since 0.0.96: the pagination's `totalCount` plus every response member other than
+  the collection and the pagination (registered as the `<Response>Meta` component when there
+  are any). Before, the spec gave `meta` only `totalCount`, so a generated client had no type
+  for the other members. The resource's `pagination_key` keeps the pagination member out.
+
 ## [0.0.97] - 2026-12-09
 
 ### Added

@@ -77,7 +77,7 @@ func wrapResponseSchema(
 // wrapMetaResponse creates a JSON:API meta-only envelope schema for
 // non-resource responses (action endpoints that return status info).
 func wrapMetaResponse(responseName string, schemas map[string]any) map[string]any {
-	metaSchemaName := responseName + "Meta"
+	metaSchemaName := responseName + suffixMeta
 
 	// Build the meta schema from the original response's properties, and point the
 	// envelope's `meta` at it by $ref. When the response has NO properties — an
@@ -214,7 +214,7 @@ func addSingleResponseMeta(
 		return
 	}
 
-	metaSchemaName := responseName + "Meta"
+	metaSchemaName := responseName + suffixMeta
 
 	schemas[metaSchemaName] = map[string]any{
 		keyType:       typeObject,
@@ -228,7 +228,10 @@ func addSingleResponseMeta(
 	}
 }
 
-// wrapCollectionResponse creates a JSON:API collection envelope schema.
+// wrapCollectionResponse creates a JSON:API collection envelope schema. Its meta
+// carries the pagination's totalCount and every other property of the response
+// schema but the collection and the pagination, matching TransformCollection in the
+// runtime middleware.
 func wrapCollectionResponse(
 	responseName string,
 	currentResourceConfig resourceConfig,
@@ -261,15 +264,7 @@ func wrapCollectionResponse(
 					},
 				},
 			},
-			keyMeta: map[string]any{
-				keyType: typeObject,
-				keyProperties: map[string]any{
-					"totalCount": map[string]any{
-						keyType:  "integer",
-						"format": "int32",
-					},
-				},
-			},
+			keyMeta: collectionMeta(responseName, currentResourceConfig, schemas),
 			"links": map[string]any{
 				keyType: typeObject,
 				keyProperties: map[string]any{
@@ -279,6 +274,43 @@ func wrapCollectionResponse(
 			},
 		},
 	}
+}
+
+// collectionMeta returns a collection envelope's meta schema: the pagination's
+// totalCount plus every property of the responseName schema other than the collection
+// and the pagination, as TransformCollection copies them (a totalCount property keeps the
+// pagination's, which wins a name clash at runtime). With members beyond totalCount it
+// is registered as the <responseName>Meta component and referenced; otherwise it stays
+// inline.
+func collectionMeta(
+	responseName string,
+	resource resourceConfig,
+	schemas map[string]any,
+) map[string]any {
+	responseProps := stdx.GetMap(stdx.GetMap(schemas, responseName), keyProperties)
+	metaProps := map[string]any{
+		textTotalCount: map[string]any{keyType: "integer", "format": "int32"},
+	}
+
+	for member, schema := range responseProps {
+		if _, taken := metaProps[member]; taken ||
+			member == resource.collectionKey || member == resource.paginationKey {
+			continue
+		}
+
+		metaProps[member] = schema
+	}
+
+	meta := map[string]any{keyType: typeObject, keyProperties: metaProps}
+	if len(metaProps) == 1 {
+		return meta
+	}
+
+	metaSchemaName := responseName + suffixMeta
+
+	schemas[metaSchemaName] = meta
+
+	return map[string]any{keyRef: textComponentsSchemas + metaSchemaName}
 }
 
 // collectionAttributesRef registers the attributes schema of a collection's items and
