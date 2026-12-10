@@ -267,7 +267,9 @@ collaborator or zero timeout skips its layer; recovery needs none.
   (`shadow` serves and counts `ai_budget_would_exceed_total{org,outcome=served,reason}`; `soft`
   and `hard` count `outcome=refused`, append a zero-token `refusal` entry through
   `TokenLedger.record_refusal(scope, step, reason, binding)`, then reject an
-  exhausted budget with `QuotaExceededError` before the inner call; a ledger error — raised, or a
+  exhausted budget with `QuotaExceededError` before the inner call (its message names the
+  binding limit through `token_ledger.describe_binding`, `workspace w1 (monthly)`, else the
+  org); a ledger error — raised, or a
   `LEDGER_UNAVAILABLE_REASON` decision — serves under `soft` and rejects under `hard`, unless
   `on_ledger_error` overrides; with `BudgetPolicy.per_budget` an exhausted budget is enforced at
   the level its owner stored, `BudgetDecision.enforcement`, which the Redis ledger reads from the

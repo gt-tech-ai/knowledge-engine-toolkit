@@ -166,7 +166,8 @@ async def test_rejects_before_calling_inner_when_over_budget_and_enforced() -> N
       - A rejection after the call would still spend the tokens the budget exists to cap.
 
     **What it tests:**
-      - ``QuotaExceededError`` (``RESOURCE_EXHAUSTED``) naming the org and the reason
+      - ``QuotaExceededError`` (``RESOURCE_EXHAUSTED``) naming the org and the reason;
+        with no binding limit named, the message names the organization
       - the inner provider is never called and nothing is recorded
     """
     inner, ledger = _llm(), _ledger(_SPENT)
@@ -176,6 +177,7 @@ async def test_rejects_before_calling_inner_when_over_budget_and_enforced() -> N
 
     assert caught.value.code is ErrorCode.RESOURCE_EXHAUSTED
     assert caught.value.details == {"org_id": "org-1", "reason": "budget_exhausted"}
+    assert caught.value.message == "AI budget exhausted for organization org-1"
     cast("MagicMock", cast("AsyncMock", inner.complete).assert_not_awaited)()
     cast("MagicMock", cast("AsyncMock", ledger.record).assert_not_awaited)()
 
@@ -548,6 +550,8 @@ async def test_hard_refusal_is_counted_and_recorded_before_it_raises() -> None:
         reason, and ``QuotaExceededError`` is raised
       - ``record_refusal`` is awaited once with the scope, step, reason and binding
       - a ``record_refusal`` that raises changes neither the count nor the error
+      - the error names the exhausted scope and period, not the org: a workspace cap
+        that read "budget exhausted for organization" sent admins to the wrong budget
     """
     inner = _llm()
     decision = dataclasses.replace(_SPENT, binding="workspace:ws-1:monthly")
@@ -571,8 +575,10 @@ async def test_hard_refusal_is_counted_and_recorded_before_it_raises() -> None:
         ),
     )
 
-    with pytest.raises(QuotaExceededError):
+    with pytest.raises(QuotaExceededError) as caught:
         _ = await cast("LLMProvider", cast("object", proxy)).complete(_MESSAGES)
+
+    assert caught.value.message == "AI budget exhausted for workspace ws-1 (monthly)"
 
     cast(
         "MagicMock",

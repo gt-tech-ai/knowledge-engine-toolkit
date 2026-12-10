@@ -4,6 +4,17 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.99] - 2026-12-10
+
+### Fixed
+
+- Python (`techai-webutils` 0.22.1): a `QuotaExceededError` from `TokenAccountingProxy` or the
+  request quota gate names the limit that refused, from `BudgetDecision.binding`
+  (`AI budget exhausted for workspace w1 (monthly)`,
+  `AI request quota exceeded for workspace w1 (per minute)`), not always the organization,
+  which blamed the org's budget for a workspace's. A decision with no binding still names the
+  organization. `core/interfaces/token_ledger.describe_binding` builds the phrase.
+
 ## [0.0.98] - 2026-12-10
 
 ### Fixed

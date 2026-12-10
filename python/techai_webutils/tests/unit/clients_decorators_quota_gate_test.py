@@ -72,7 +72,8 @@ async def test_hard_over_quota_counts_records_and_raises() -> None:
         model call.
 
     **What it tests:**
-      - ``QuotaExceededError`` naming the org and ``quota_exceeded``
+      - ``QuotaExceededError`` naming the org and ``quota_exceeded``, its message naming
+        the quota's scope and window
       - ``ai_budget_would_exceed_total`` rises by 1 with ``outcome="refused"``
       - ``record_refusal`` is awaited once with the step ``query`` and the binding
       - a ``record_refusal`` that raises does not replace the error
@@ -87,6 +88,9 @@ async def test_hard_over_quota_counts_records_and_raises() -> None:
         )
 
     assert caught.value.details == {"org_id": "org-1", "reason": "quota_exceeded"}
+    assert (
+        caught.value.message == "AI request quota exceeded for workspace w-1 (per minute)"
+    )
     cast("MagicMock", counter.inc).assert_called_once_with(
         org="org-1", outcome="refused", reason="quota_exceeded"
     )

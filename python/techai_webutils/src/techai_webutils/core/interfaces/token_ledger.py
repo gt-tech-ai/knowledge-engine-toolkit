@@ -193,6 +193,40 @@ class BudgetDecision:
     when the backend does not name it or nothing limited the call."""
 
 
+_BINDING_PARTS = 3
+"""A binding names three parts: ``<level>:<id>:<period>``."""
+
+_LEVEL_NAMES = {"org": "organization"}
+"""A binding level's name in a refusal message, where it differs from the level."""
+
+_PERIOD_NAMES = {"rolling_30d": "rolling 30 days", "rpm": "per minute"}
+"""A binding period's name in a refusal message, where it differs from the period."""
+
+
+def describe_binding(binding: str, org_id: str) -> str:
+    """Name the limit a refusal hit, for its error message.
+
+    Args:
+        binding: The binding limit, ``<level>:<id>:<period>`` (``workspace:w1:monthly``);
+            empty when the backend did not name it.
+        org_id: The caller's organization, named when ``binding`` is empty or malformed,
+            and for an org-level binding (whose id the binding may leave as ``-``).
+
+    Returns:
+        The exhausted scope and its window (``workspace w1 (monthly)``), or
+        ``organization <org_id>`` when no binding limit is named.
+
+    """
+    parts = binding.split(":")
+    if len(parts) != _BINDING_PARTS or not all(parts):
+        return f"organization {org_id}"
+    level, scope_id, period = parts
+    if level == "org":
+        scope_id = org_id
+    name = _LEVEL_NAMES.get(level, level)
+    return f"{name} {scope_id} ({_PERIOD_NAMES.get(period, period)})"
+
+
 @dataclass(frozen=True, slots=True)
 class UsageSummary:
     """Aggregated usage of a scope over a period."""
