@@ -58,6 +58,7 @@ from techai_webutils.core.interfaces.token_ledger import (
     CallKind,
     RouteRecord,
     UsageRecord,
+    describe_binding,
 )
 from techai_webutils.foundation.logger.logger import get_logger
 from techai_webutils.foundation.tokens.cost import estimate_cost
@@ -377,10 +378,9 @@ class TokenAccountingProxy:
             outcome="refused",
             reason=verdict.reason,
         )
-        await self._record_refusal(
-            scope, verdict.reason, decision.binding if decision is not None else ""
-        )
-        msg = f"AI budget exhausted for organization {scope.org_id}"
+        binding = decision.binding if decision is not None else ""
+        await self._record_refusal(scope, verdict.reason, binding)
+        msg = f"AI budget exhausted for {describe_binding(binding, scope.org_id)}"
         raise QuotaExceededError(msg, org_id=scope.org_id, reason=verdict.reason)
 
     async def _record_refusal(self, scope: UsageScope, reason: str, binding: str) -> None:

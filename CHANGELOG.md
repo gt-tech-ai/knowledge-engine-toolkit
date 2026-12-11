@@ -4,6 +4,31 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.99] - 2026-12-10
+
+### Security
+
+- Go toolchain `go1.27.4` → `go1.27.5`: fixes the standard-library advisories `govulncheck`
+  reports as reachable, among them GO-2026-7037 (excess allocations parsing media types in
+  `net/http` and `mime/multipart`) and GO-2026-7038 (excess memory from unused JSON decode
+  errors in `encoding/json`).
+
+### Fixed
+
+- Python (`techai-webutils` 0.22.1): a `QuotaExceededError` from `TokenAccountingProxy` or the
+  request quota gate names the limit that refused, from `BudgetDecision.binding`
+  (`AI budget exhausted for workspace w1 (monthly)`,
+  `AI request quota exceeded for workspace w1 (per minute)`), not always the organization,
+  which blamed the org's budget for a workspace's. A decision with no binding still names the
+  organization. `core/interfaces/token_ledger.describe_binding` builds the phrase.
+
+### Added
+
+- Python: `clients/grader/abstention.AbstentionGrader` grades a case expecting abstention
+  (`expected.abstain: "true"`) as one: nothing cited passes at 1.0, any citation fails at
+  0.0, and every other case goes to the wrapped grader. A composite that requires a
+  citation marker capped a correct abstention at 0.5.
+
 ## [0.0.98] - 2026-12-10
 
 ### Fixed
