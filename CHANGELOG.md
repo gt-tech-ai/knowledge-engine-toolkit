@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [0.0.99] - 2026-12-10
 
+### Security
+
+- Go toolchain `go1.27.4` → `go1.27.5`: fixes the standard-library advisories `govulncheck`
+  reports as reachable, among them GO-2026-7037 (excess allocations parsing media types in
+  `net/http` and `mime/multipart`) and GO-2026-7038 (excess memory from unused JSON decode
+  errors in `encoding/json`).
+
 ### Fixed
 
 - Python (`techai-webutils` 0.22.1): a `QuotaExceededError` from `TokenAccountingProxy` or the
