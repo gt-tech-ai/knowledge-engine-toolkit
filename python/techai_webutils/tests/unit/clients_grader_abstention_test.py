@@ -23,6 +23,9 @@ _INNER_VERDICT = GradeResult(
 def _case(expected: dict[str, str]) -> EvalCase:
     """Return a case with ``expected`` as its reference values.
 
+    Args:
+        expected: The case's reference values.
+
     Returns:
         The eval case.
 
@@ -32,6 +35,9 @@ def _case(expected: dict[str, str]) -> EvalCase:
 
 def _output(*citations: str) -> EvalOutput:
     """Return an answer citing ``citations``.
+
+    Args:
+        *citations: The ids the answer cites.
 
     Returns:
         The system output.
