@@ -284,6 +284,12 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `cache_hit=True` on the plain step. The Redis usage stream carries these as `step`,
   `latency_ms`, `cache_hit` and, when set, `pricing_model`, `price_basis` (`list`, `contract` or
   `shadow`: the basis of the price that costed the call), `reason`, `binding` and `route_*`.
+  A refusal names the budget that refused: `QuotaExceededError.details` carries `binding`
+  (`<level>:<id>:<period>`) and, for a daily or monthly budget, `resets_at` (RFC 3339 UTC: the
+  next midnight, or the next reset day at 00:00; a rolling-30-day budget has none, as spend
+  frees day by day). The Redis ledger computes the reset where the limit and its `reset_day`
+  are known (`BudgetDecision.resets_at`); `controllers/grpc/errors.status_trailers` puts both
+  in `ErrorInfo.metadata` (never the org id), and a request-rate refusal carries neither.
   Recording never raises. Metrics: `ai_tokens_total{org,workspace,model,type}`,
   `ai_cost_usd_total{org,workspace,model}`.
 - **Python — Redis token ledger.** `clients/token_ledger/redis.RedisTokenLedger` is the hot path

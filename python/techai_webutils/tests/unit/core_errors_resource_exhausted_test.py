@@ -82,3 +82,32 @@ async def test_retry_layer_does_not_retry_quota_exceeded() -> None:
 
     assert caught.value is raised
     assert op.await_count == 1
+
+
+def test_quota_exceeded_error_carries_binding_and_reset_only_when_given() -> None:
+    """Test that a refusal can name the budget that refused and when it frees up.
+
+    **Why this test is important:**
+      - A caller shown "budget exhausted" needs to know which budget and when to retry;
+        a request-rate refusal has neither, and must keep its two-key details.
+
+    **What it tests:**
+      - ``binding`` and ``resets_at`` land in ``details`` when given
+      - they are absent when empty, so the request-rate refusal's details are unchanged
+    """
+    named = QuotaExceededError(
+        "spent",
+        org_id="org-1",
+        reason="budget_exhausted",
+        binding="team:t1:monthly",
+        resets_at="2027-01-01T00:00:00Z",
+    )
+    plain = QuotaExceededError("slow down", org_id="org-1", reason="quota_exceeded")
+
+    assert named.details == {
+        "org_id": "org-1",
+        "reason": "budget_exhausted",
+        "binding": "team:t1:monthly",
+        "resets_at": "2027-01-01T00:00:00Z",
+    }
+    assert plain.details == {"org_id": "org-1", "reason": "quota_exceeded"}

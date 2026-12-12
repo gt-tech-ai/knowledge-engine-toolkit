@@ -29,6 +29,11 @@ All notable changes to this project are recorded here. The format follows
   scoring. `JudgePrompt.needs_reference` marks a rubric that needs the reference.
   `EvalReport.graded` counts the graded cases; `eval_ungraded_total` counts ungraded grades.
 
+- Python: a budget refusal names its budget. `QuotaExceededError` takes `binding` and
+  `resets_at`; `BudgetDecision.resets_at` and `scopes.next_reset` compute the reset (the next
+  UTC midnight, or the next reset day; none for a rolling-30-day budget); the gRPC
+  `status_trailers` add both to `ErrorInfo.metadata` and never the org id.
+
 ### Changed
 
 - Python: `EvalReport.pass_rate` and `EvalReport.mean_score` are `float | None`, `None`

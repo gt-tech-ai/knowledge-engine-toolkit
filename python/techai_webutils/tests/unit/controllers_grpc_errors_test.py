@@ -13,6 +13,7 @@ from techai_webutils.controllers.grpc.errors import (
     QUOTA_ERROR_DOMAIN,
     STATUS_DETAILS_KEY,
     abort_with_error,
+    status_trailers,
     to_grpc_status,
 )
 from techai_webutils.core.errors.errors import (
@@ -418,3 +419,50 @@ class TestAbortWithError:
         cast(
             "MagicMock", cast("MagicMock", plain.set_trailing_metadata).assert_not_called
         )()
+
+
+def test_status_trailers_carry_the_binding_and_reset_but_no_org_id() -> None:
+    """Test that a budget refusal's ``ErrorInfo`` names the binding and the reset.
+
+    **Why this test is important:**
+      - The console tells a user which budget is spent and when it frees up from this
+        trailer; the org id must stay out of it (a caller already knows its tenant, and
+        a refusal must not leak ids across the edge).
+
+    **What it tests:**
+      - the decoded ``ErrorInfo`` keeps reason and domain and adds ``metadata`` with
+        ``binding`` and ``resets_at`` only, never the org id
+      - a refusal without a binding (the request-rate gate) has no metadata, as before
+    """
+    named = QuotaExceededError(
+        "spent",
+        org_id="org-1",
+        reason="budget_exhausted",
+        binding="team:t1:monthly",
+        resets_at="2027-01-01T00:00:00Z",
+    )
+    plain = QuotaExceededError("slow", org_id="org-1", reason="quota_exceeded")
+
+    def decode(error: QuotaExceededError) -> ErrorInfo:
+        """Return the ``ErrorInfo`` ``status_trailers`` sets for ``error``.
+
+        Args:
+            error: The refusal.
+
+        Returns:
+            The decoded error info.
+
+        """
+        ((_, blob),) = status_trailers(error, grpc.StatusCode.RESOURCE_EXHAUSTED, "spent")
+        status = Status.FromString(blob)
+        info = ErrorInfo()
+        assert status.details[0].Unpack(info)
+        return info
+
+    info = decode(named)
+    assert (info.reason, info.domain) == ("budget_exhausted", QUOTA_ERROR_DOMAIN)
+    assert dict(info.metadata) == {
+        "binding": "team:t1:monthly",
+        "resets_at": "2027-01-01T00:00:00Z",
+    }
+    assert dict(decode(plain).metadata) == {}

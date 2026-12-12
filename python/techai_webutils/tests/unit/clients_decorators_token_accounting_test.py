@@ -686,3 +686,50 @@ def test_call_kind_values_are_the_stream_operation_names() -> None:
         "embed",
         "refusal",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_carries_the_binding_and_the_reset_it_was_given() -> None:
+    """Test that the error names the budget that refused and, when it has one, its reset.
+
+    **Why this test is important:**
+      - The binding and reset are decided in the ledger; dropping them at the raise
+        leaves every caller with a refusal that names neither.
+
+    **What it tests:**
+      - a refusal by a monthly workspace budget carries ``binding`` and ``resets_at``
+        (RFC 3339 UTC, ``Z``) in the error's details; the message and reason are unchanged
+      - a refusal by a rolling-30-day team budget carries its binding and no reset
+    """
+    monthly = dataclasses.replace(
+        _SPENT,
+        binding="workspace:ws-1:monthly",
+        resets_at=datetime(2026, 11, 1, tzinfo=UTC),
+    )
+    rolling = dataclasses.replace(_SPENT, binding="team:t1:rolling_30d")
+
+    async def refused(decision: BudgetDecision) -> QuotaExceededError:
+        """Make a call the ledger refuses with ``decision`` and return the error.
+
+        Args:
+            decision: The ledger's refusal.
+
+        Returns:
+            The raised error.
+
+        """
+        proxy = _proxy(_llm(), _ledger(decision))
+        with pytest.raises(QuotaExceededError) as caught:
+            _ = await proxy.complete(_MESSAGES)
+        return caught.value
+
+    first, second = await refused(monthly), await refused(rolling)
+
+    assert first.details == {
+        "org_id": "org-1",
+        "reason": "budget_exhausted",
+        "binding": "workspace:ws-1:monthly",
+        "resets_at": "2026-11-01T00:00:00Z",
+    }
+    assert second.details["binding"] == "team:t1:rolling_30d"
+    assert "resets_at" not in second.details

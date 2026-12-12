@@ -235,22 +235,38 @@ class QuotaExceededError(AppError):
     caller backs off until the quota window resets.
     """
 
-    def __init__(self, message: str, *, org_id: str, reason: str) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        org_id: str,
+        reason: str,
+        binding: str = "",
+        resets_at: str = "",
+    ) -> None:
         """Initialize with a message, the organization and a machine reason.
 
-        The organization is the one whose quota is spent.
+        The organization is the one whose quota is spent. ``binding`` and ``resets_at``
+        are stored in ``details`` only when given, so a refusal that has neither (the
+        request-rate gate) keeps exactly its two keys.
 
         Args:
             message: What the caller tried to spend.
             org_id: The organization whose quota is exhausted.
             reason: Which limit was hit (for example a budget window).
+            binding: The budget that refused, ``<level>:<id>:<period>``; empty when the
+                refusal names none.
+            resets_at: When the budget frees up (RFC 3339, UTC); empty when it has no
+                reset (a rolling window frees spend day by day).
 
         """
-        super().__init__(
-            ErrorCode.RESOURCE_EXHAUSTED,
-            message,
-            details={"org_id": org_id, "reason": reason},
-        )
+        details = {"org_id": org_id, "reason": reason}
+        details |= {
+            key: value
+            for key, value in (("binding", binding), ("resets_at", resets_at))
+            if value
+        }
+        super().__init__(ErrorCode.RESOURCE_EXHAUSTED, message, details=details)
 
 
 class FailedPreconditionError(AppError):

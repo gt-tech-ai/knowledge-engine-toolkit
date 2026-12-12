@@ -11,7 +11,11 @@ from decimal import Decimal
 from operator import itemgetter
 from typing import TYPE_CHECKING
 
-from techai_webutils.clients.token_ledger.redis.scopes import clamp_reset_day, window_days
+from techai_webutils.clients.token_ledger.redis.scopes import (
+    clamp_reset_day,
+    next_reset,
+    window_days,
+)
 from techai_webutils.core.interfaces.token_ledger import BudgetDecision, Enforcement
 from techai_webutils.foundation.tokens.cost import MICRO_DOLLAR
 
@@ -72,6 +76,8 @@ class Standing:
     """Tokens left (``None`` without a token cap)."""
     remaining_cost: Decimal | None
     """Dollars left (``None`` without a cost cap)."""
+    resets_at: datetime | None = None
+    """When the limit's window next resets (``None`` for a rolling window)."""
 
     @property
     def exhausted(self) -> bool:
@@ -124,6 +130,7 @@ def decide(standings: list[Standing]) -> BudgetDecision:
             remaining_cost_usd=worst.remaining_cost,
             enforcement=worst.limit.enforcement,
             binding=worst.limit.binding,
+            resets_at=worst.resets_at,
         )
     token_left = [
         (s.remaining_tokens, s) for s in standings if s.remaining_tokens is not None
@@ -212,7 +219,7 @@ def standing(
         now: The current time.
 
     Returns:
-        The limit and its remaining tokens and cost.
+        The limit, its remaining tokens and cost, and when its window next resets.
 
     """
     days = window_days(limit.period, limit.reset_day, now)
@@ -228,4 +235,9 @@ def standing(
         remaining_cost = max(
             limit.cost_usd - Decimal(spent[3]) / MICROS, Decimal(0)
         ).quantize(MICRO_DOLLAR)
-    return Standing(limit, remaining_tokens, remaining_cost)
+    return Standing(
+        limit,
+        remaining_tokens,
+        remaining_cost,
+        resets_at=next_reset(limit.period, limit.reset_day, now),
+    )

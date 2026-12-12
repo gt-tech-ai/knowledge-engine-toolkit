@@ -91,6 +91,21 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def _rfc3339(value: datetime | None) -> str:
+    """Return ``value`` as an RFC 3339 UTC timestamp with ``Z``; empty for ``None``.
+
+    Args:
+        value: The instant, or ``None``.
+
+    Returns:
+        The timestamp, or an empty string when there is none.
+
+    """
+    if value is None:
+        return ""
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
 def _trace_id() -> str:
     """Return the current span's trace id (hex), or ``""`` outside a recorded span.
 
@@ -380,9 +395,16 @@ class TokenAccountingProxy:
             reason=verdict.reason,
         )
         binding = decision.binding if decision is not None else ""
+        resets_at = decision.resets_at if decision is not None else None
         await self._record_refusal(scope, verdict.reason, binding)
         msg = f"AI budget exhausted for {describe_binding(binding, scope.org_id)}"
-        raise QuotaExceededError(msg, org_id=scope.org_id, reason=verdict.reason)
+        raise QuotaExceededError(
+            msg,
+            org_id=scope.org_id,
+            reason=verdict.reason,
+            binding=binding,
+            resets_at=_rfc3339(resets_at),
+        )
 
     async def _record_refusal(self, scope: UsageScope, reason: str, binding: str) -> None:
         """Record the refused call on the ledger; log a failure, never raise it.

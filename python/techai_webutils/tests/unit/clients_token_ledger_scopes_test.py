@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -13,6 +14,7 @@ from techai_webutils.clients.token_ledger.redis.scopes import (
     ROLLING_DAYS,
     ScopeNode,
     clamp_reset_day,
+    next_reset,
     scope_nodes,
     window_days,
 )
@@ -97,3 +99,69 @@ def test_monthly_window_before_the_reset_day_starts_last_month() -> None:
 
     assert (december[0], len(december)) == (date(2026, 11, 10), 26)
     assert january[0] == date(2025, 12, 28)
+
+
+@pytest.mark.parametrize(
+    ("period", "reset_day", "now", "expected"),
+    [
+        (Period.DAILY, 1, datetime(2026, 12, 20, 15, tzinfo=UTC), "2026-12-21T00:00"),
+        (Period.MONTHLY, 15, datetime(2026, 12, 20, 15, tzinfo=UTC), "2027-01-15T00:00"),
+        (Period.MONTHLY, 15, datetime(2026, 12, 10, 15, tzinfo=UTC), "2026-12-15T00:00"),
+        (Period.MONTHLY, 15, datetime(2026, 12, 15, 0, tzinfo=UTC), "2027-01-15T00:00"),
+        (Period.MONTHLY, 31, datetime(2027, 2, 10, 9, tzinfo=UTC), "2027-02-28T00:00"),
+        (Period.ROLLING_30D, 1, datetime(2026, 12, 20, 15, tzinfo=UTC), None),
+    ],
+)
+def test_next_reset_is_the_next_window_start_and_none_for_a_rolling_window(
+    period: Period, reset_day: int, now: datetime, expected: str | None
+) -> None:
+    """Test when each period's spend next frees up.
+
+    **Why this test is important:**
+      - A refusal tells the user when to come back; a reset in the past, or one a month
+        late, sends them away for nothing.
+
+    **What it tests:**
+      - daily resets at the next UTC midnight; monthly at the next reset day (clamped to
+        28) at 00:00 UTC, a month on when today is the reset day; a rolling window frees
+        spend day by day, so it has no reset
+
+    Args:
+        period: The budget period.
+        reset_day: The configured reset day.
+        now: The current time.
+        expected: The expected reset (``YYYY-MM-DDTHH:MM`` UTC) or ``None``.
+
+    """
+    got = next_reset(period, reset_day, now)
+
+    assert (got.strftime("%Y-%m-%dT%H:%M") if got else None) == expected
+    assert got is None or got.tzinfo is UTC
+
+
+@given(_NOW, st.sampled_from([Period.DAILY, Period.MONTHLY]), _RESET_DAY)
+def test_next_reset_is_after_now_and_ends_the_current_window(
+    now: datetime, period: Period, reset_day: int
+) -> None:
+    """Test that the reset is in the future and the window it ends holds ``now``.
+
+    **Why this test is important:**
+      - The window and its reset are computed by two functions; they must agree, or a
+        refusal names a reset the counters will not honour.
+
+    **What it tests:**
+      - the reset is later than ``now``, a new window starts exactly at it, and the
+        window one second earlier does not yet hold its day
+
+    Args:
+        now: The current time.
+        period: The budget period.
+        reset_day: The configured reset day (clamped).
+
+    """
+    got = next_reset(period, reset_day, now)
+
+    assert got is not None
+    assert got > now
+    assert window_days(period, reset_day, got) == [got.date()]
+    assert got.date() not in window_days(period, reset_day, got - timedelta(seconds=1))

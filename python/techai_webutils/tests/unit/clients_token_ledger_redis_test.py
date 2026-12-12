@@ -417,3 +417,35 @@ async def test_admit_fails_open_on_redis_error() -> None:
         remaining_tokens=None,
         remaining_cost_usd=None,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_carries_the_reset_of_the_budget_that_refused() -> None:
+    """Test that an exhausted limit's decision says when that budget frees up.
+
+    **Why this test is important:**
+      - The refusal shown to a user must name when to come back; only the ledger knows
+        the limit's period and reset day.
+
+    **What it tests:**
+      - an exhausted monthly workspace limit refuses with binding
+        ``workspace:w-1:monthly`` and ``resets_at`` the first of the next month, UTC
+      - a decision that allows the call carries no reset
+    """
+    client, _ = _client()
+    ledger = RedisTokenLedger(
+        client, TokenLedgerConfig(kind=TokenLedgerKind.REDIS), clock=lambda: _NOW
+    )
+    cast("MagicMock", client.pipeline).return_value = _limits_then_counters({
+        _WORKSPACE_MONTHLY: {b"tokens": b"0", b"enforcement": b"hard"}
+    })
+    refused = await ledger.check_budget(_SCOPE)
+    cast("MagicMock", client.pipeline).return_value = _limits_then_counters({
+        _WORKSPACE_MONTHLY: {b"tokens": b"1000"}
+    })
+    allowed = await ledger.check_budget(_SCOPE)
+
+    assert (refused.allowed, refused.binding) == (False, "workspace:w-1:monthly")
+    assert refused.resets_at == datetime(2026, 11, 1, tzinfo=UTC)
+    assert allowed.allowed
+    assert allowed.resets_at is None

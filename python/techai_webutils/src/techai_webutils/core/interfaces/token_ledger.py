@@ -195,6 +195,10 @@ class BudgetDecision:
     binding: str = ""
     """The limit that decided, ``<level>:<id>:<period>`` (``workspace:w1:monthly``); empty
     when the backend does not name it or nothing limited the call."""
+    resets_at: datetime | None = None
+    """When the refusing budget frees up (UTC): the next day or the next reset day.
+    ``None`` for a decision that allows the call, and for a rolling window (spend frees
+    up day by day)."""
 
 
 _BINDING_PARTS = 3
