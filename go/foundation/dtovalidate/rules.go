@@ -31,7 +31,7 @@ const (
 	NoUpperBound int64 = math.MaxInt64 // IntRange sentinel for an absent upper bound
 )
 
-// UUID checks that v is a valid RFC-4122 UUID (reuses google/uuid).
+// UUID checks that v is a valid RFC 4122 UUID (reuses google/uuid).
 func UUID(field, v string) error {
 	_, err := uuid.Parse(v)
 	if err != nil {

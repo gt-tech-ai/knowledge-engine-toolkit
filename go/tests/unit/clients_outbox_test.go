@@ -562,7 +562,8 @@ func testSQSSinkRoutesByKeyAndIsolatesFailingQueueChecksRouting(
 //
 // What it tests:
 //   - template "audit/{tenant}/{yyyy}/{mm}/{dd}/{id}.json" keys a record created
-//     2026-10-09 23:30 at UTC-1 as audit/org-1/2026/10/10/<id>.json (UTC date)
+//     2026-10-09 23:30 one hour behind UTC as audit/org-1/2026/10/10/<id>.json
+//     (the UTC date)
 //   - each PutObject targets bucket "archive" with the payload as body and
 //     ChecksumAlgorithm SHA256 with ChecksumSHA256 = base64(sha256(payload)),
 //     and no Content-MD5 (Object Lock accepts either; MD5 is not used)

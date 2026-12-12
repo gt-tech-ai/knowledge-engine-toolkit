@@ -440,7 +440,7 @@ def _stdlib_handler(
 
     Under v1 a record is its bare message, the original output. Under v2 it runs
     through the same processors as a structlog event, so a library's line carries
-    the v2 field set too (ADR-0141).
+    the v2 field set too.
 
     Args:
         stream: Where the lines go.

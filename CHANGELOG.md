@@ -63,6 +63,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Repository: a unit guard (`TestTools_SourceCitesNoRecordIDs`) keeps decision-record ids
+  out of Go and Python source, and ticket and story ids out of their comments; the comments
+  that cited records now state the rule.
+
 - Go: client faults log lean. An error whose code logs at info or warn writes no stack (zap and
   slog), and the Connect access log logs each request at its code's level: `INVALID_ARGUMENT`,
   `CANCELED`, `UNIMPLEMENTED` at info, `UNAUTHENTICATED` / `PERMISSION_DENIED` at warn,

@@ -67,7 +67,7 @@ def extract_metadata(parsed: ParsedDocument, *, extracted_at: str) -> DocumentMe
 
     Args:
         parsed: The parsed document.
-        extracted_at: The extraction's ISO-8601 timestamp.
+        extracted_at: The extraction's ISO 8601 timestamp.
 
     Returns:
         A ``DocumentMetadata`` from a parsed document and an extraction timestamp.
@@ -96,7 +96,7 @@ class LangdetectMetadataExtractor(MetadataExtractor):
 
         Args:
             parsed: The parsed document.
-            extracted_at: The extraction time, as an ISO-8601 string stamped on the
+            extracted_at: The extraction time, as an ISO 8601 string stamped on the
                 result.
 
         Returns:

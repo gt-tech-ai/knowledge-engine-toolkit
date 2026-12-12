@@ -1948,7 +1948,7 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   plans) and `core/interfaces/routing.py` (`RouteClassifier`, `CandidateRanker`, `RoutePlanner`,
   `RoutingPolicyStore`, `RouteDecisionSink`). `clients/model_gateway/routed` holds the
   boot-validated catalog (each endpoint's `LlmConfig`, `fallback_model` stripped; a model
-  marked `distilled` must name the `evaluation` run that measured its quality, ADR-0096 A1), the
+  marked `distilled` must name the `evaluation` run that measured its quality), the
   deterministic filter, the `config` policy store, `RefreshingPolicyStore` (a synchronous
   store over a snapshot an injected async loader refreshes on an interval; workspace, then
   tenant, then a fallback store; a failed refresh keeps the last snapshot and counts
@@ -2034,7 +2034,7 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   once; a failed or breaker-open endpoint invalidates its org. Errors are misses. Metrics:
   `routed_escalations_total{stage,reason}`, `routed_check_total{verdict}`,
   `routed_plan_cache_total{result}`.
-- **Routing — learned classifiers (ADR-0096 A2).** `Classification` carries complexity,
+- **Routing — learned classifiers.** `Classification` carries complexity,
   the five predicted needs (`PlanRequirements`), the top-1 vs top-2 `margin`, a `shadow`
   verdict, `teacher_pending` and the answering `classifier`; `RouteRequirements` gains the
   `json`, `vision`, `long_context` and `reasoning` needs (`requirements_hash` adds one only

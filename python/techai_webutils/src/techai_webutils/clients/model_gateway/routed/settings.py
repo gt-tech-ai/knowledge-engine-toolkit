@@ -151,7 +151,7 @@ class CatalogModelSetting(BaseModel):
     endpoints: tuple[CatalogEndpointSetting, ...] = Field(min_length=1)
     """The endpoints that serve the model, in failover order."""
     distilled: bool = False
-    """Whether the model is a distilled student (ADR-0096 A1); requires ``evaluation``."""
+    """Whether the model is a distilled student; requires ``evaluation``."""
     evaluation: str = ""
     """The eval run id that measured a distilled model's ``quality``."""
     scores: dict[str, Annotated[float, Field(ge=0, le=1)]] = Field(default_factory=dict)

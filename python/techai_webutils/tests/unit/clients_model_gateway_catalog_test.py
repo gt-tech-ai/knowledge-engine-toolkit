@@ -219,7 +219,7 @@ def test_catalog_refuses_distilled_endpoint_without_evaluation(
 
     **Why this test is important:**
       - A distilled model's quality prior is what lets the ``cost_aware`` ranker prefer
-        it (ADR-0096 A1); a prior no evaluation measured would route real traffic to an
+        it; a prior no evaluation measured would route real traffic to an
         untested student model.
 
     **What it tests:**

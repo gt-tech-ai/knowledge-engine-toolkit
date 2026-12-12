@@ -375,7 +375,7 @@ async def test_cost_aware_prefers_distilled_endpoint_meeting_quality_floor(
     """Test that a distilled endpoint ranks first only while it meets the route's floor.
 
     **Why this test is important:**
-      - Distillation lowers cost through routing, not code (ADR-0096 A1 #2): an evaluated
+      - Distillation lowers cost through routing, not code: an evaluated
         student that clears the floor must win, and one that does not must never be
         preferred, even when the tenant lets weak models through.
 

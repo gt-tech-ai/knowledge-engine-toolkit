@@ -13,7 +13,7 @@ import (
 // Emergency is one image-scan finding the gate blocks a deploy on: a vulnerability that
 // is known to be exploited (it is on CISA's KEV catalogue) and that an upgrade fixes.
 type Emergency struct {
-	// ID is the advisory id (e.g. CVE-2026-0001).
+	// ID is the advisory id (a CVE or GHSA identifier).
 	ID string
 
 	// Severity is grype's severity for the advisory (e.g. "High").
