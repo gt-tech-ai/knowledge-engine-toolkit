@@ -175,6 +175,12 @@ LEDGER_UNAVAILABLE_REASON = "ledger_unavailable_fail_open"
 """The ``BudgetDecision.reason`` of a backend that failed open: the ledger couldn't
 answer, so the budget is unknown (an enforcement policy may still fail closed on it)."""
 
+LIMITS_STALE_REASON = "limits_stale"
+"""The ``BudgetDecision.reason`` of a check whose budget is marked as capped but whose
+limits hash is gone (its refresher stopped): the cap is known to exist, its size is not.
+The decision's ``enforcement`` is the marked level and ``binding`` the marked limit; only
+a ``hard`` one refuses the call."""
+
 
 @dataclass(frozen=True, slots=True)
 class BudgetDecision:

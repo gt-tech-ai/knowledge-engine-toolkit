@@ -307,7 +307,15 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `<level>:<id>:rpm`; `clients/decorators/quota_gate.admit_or_raise` is the once-per-query gate a
   server calls before any model call (it applies the `BudgetPolicy`, counts the outcome and records
   the refusal). `record_refusal` appends a zero-token `refusal` entry without touching a counter.
-  Everything fails open on a Redis error. `usage(scope, period)` totals the scope's deepest node.
+  **Stale limits fail closed.** Beside the limits the owner writes a marker hash per org,
+  `<prefix>:m:{org}`, with one field per capped limit (`<level>:<id>:<period>`, the org node's id
+  `-`) whose value is its enforcement; it outlives the limits hash. `check_budget` reads it in the
+  same pipeline: a marked limit with no limits hash is **stale** and answers `limits_stale` (the
+  marked level and binding, no reset). `BudgetPolicy` refuses a stale `hard` limit whatever
+  `on_ledger_error` says (the cap exists, only its size is unknown) and serves a stale `soft` or
+  `shadow` one; both count `ai_budget_limits_stale_total{org,outcome}`. An exhausted limit at the
+  same or a stricter level still wins as `budget_exhausted`.
+  Everything else fails open on a Redis error. `usage(scope, period)` totals the scope's deepest node.
   The key layout replaced the earlier per-window counters (`TokenLedgerConfig.window` is gone):
   counters start from zero at the first deploy, and the durable ledger's owner rebuilds them.
 - **Python — audit proxy.** `clients/decorators/audit_proxy.AuditProxy` runs the input

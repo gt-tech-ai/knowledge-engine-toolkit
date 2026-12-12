@@ -29,6 +29,7 @@ from techai_webutils.core.interfaces.model_gateway import (
 )
 from techai_webutils.core.interfaces.semantic_cache import set_served_from_cache
 from techai_webutils.core.interfaces.token_ledger import (
+    LIMITS_STALE_REASON,
     BudgetDecision,
     CallKind,
     RouteRecord,
@@ -733,3 +734,69 @@ async def test_a_refusal_carries_the_binding_and_the_reset_it_was_given() -> Non
     }
     assert second.details["binding"] == "team:t1:rolling_30d"
     assert "resets_at" not in second.details
+
+
+@pytest.mark.asyncio
+async def test_a_stale_hard_budget_is_refused_and_counted_apart_from_exhaustion() -> None:
+    """Test that a stale hard budget refuses with its own error, count and reason.
+
+    **Why this test is important:**
+      - "Limits not refreshed" and "budget spent" send an operator to different places
+        (the limits refresher versus the budget's owner); folding one into the other
+        hides a stopped refresher behind the spend dashboards.
+
+    **What it tests:**
+      - the call is refused before the inner call with reason ``limits_stale``, the
+        marked binding, and no ``resets_at`` (nothing resets a stale limit)
+      - the message says the limits were not refreshed for that scope
+      - ``ai_budget_limits_stale_total`` rises with ``outcome="refused"`` and
+        ``ai_budget_would_exceed_total`` does not; a soft stale budget is served and
+        counted ``served``
+    """
+    inner = _llm()
+    stale = BudgetDecision(
+        allowed=False,
+        reason=LIMITS_STALE_REASON,
+        remaining_tokens=None,
+        remaining_cost_usd=None,
+        enforcement=Enforcement.HARD,
+        binding="workspace:ws-1:monthly",
+    )
+    counters: dict[str, MagicMock] = {}
+    metrics = MagicMock()
+    metrics.counter = MagicMock(
+        side_effect=lambda name, *_a: counters.setdefault(name, MagicMock())
+    )
+
+    def proxy_for(decision: BudgetDecision, level: Enforcement) -> LLMProvider:
+        options = TokenAccountingOptions(
+            ledger=_ledger(decision),
+            scope=lambda: _SCOPE,
+            prices=_PRICES,
+            policy=BudgetPolicy(enforcement=level, per_budget=True),
+            step="generate",
+            metrics=metrics,
+            clock=lambda: _NOW,
+        )
+        return cast(
+            "LLMProvider", cast("object", TokenAccountingProxy(inner, options=options))
+        )
+
+    with pytest.raises(QuotaExceededError) as caught:
+        _ = await proxy_for(stale, Enforcement.SHADOW).complete(_MESSAGES)
+    soft = dataclasses.replace(stale, enforcement=Enforcement.SOFT)
+    _ = await proxy_for(soft, Enforcement.HARD).complete(_MESSAGES)
+
+    assert (
+        caught.value.message
+        == "AI budget limits not refreshed for workspace ws-1 (monthly)"
+    )
+    assert caught.value.details["reason"] == LIMITS_STALE_REASON
+    assert caught.value.details["binding"] == "workspace:ws-1:monthly"
+    assert "resets_at" not in caught.value.details
+    inc = cast("MagicMock", counters["ai_budget_limits_stale_total"].inc)
+    assert [c.kwargs["outcome"] for c in inc.call_args_list] == ["refused", "served"]
+    assert (
+        "ai_budget_would_exceed_total" not in counters
+        or not cast("MagicMock", counters["ai_budget_would_exceed_total"].inc).called
+    )

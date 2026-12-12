@@ -10,6 +10,11 @@ What the token-accounting decorator does with a ``BudgetDecision``.
 | ``soft``    | serve         | reject               | serve (fail open)                |
 | ``hard``    | serve         | reject               | reject (fail closed)             |
 
+A **stale** decision (``LIMITS_STALE_REASON``: the budget is marked as capped but its
+limits expired) is a fourth column: ``hard`` rejects and ``soft`` or ``shadow`` serves,
+counted but not "would exceed", whatever ``on_ledger_error`` says: the cap is known to
+exist, so a ledger-error allowance does not apply.
+
 A ledger error is a raised ``check_budget`` *or* a decision whose reason is
 ``LEDGER_UNAVAILABLE_REASON`` (a backend that failed open itself). ``on_ledger_error``
 overrides the soft/hard default; ``shadow`` never rejects. With ``per_budget`` set, an
@@ -27,6 +32,7 @@ from typing import TYPE_CHECKING
 
 from techai_webutils.core.interfaces.token_ledger import (
     LEDGER_UNAVAILABLE_REASON,
+    LIMITS_STALE_REASON,
     Enforcement,
 )
 
@@ -88,8 +94,8 @@ class Verdict:
     """Whether the budget is exhausted (counted under ``shadow``; the rejection
     otherwise)."""
     reason: str
-    """Why: the decision's reason, ``ledger_error_fail_open`` or
-    ``ledger_error_fail_closed``."""
+    """Why: the decision's reason (``limits_stale`` for a stale one),
+    ``ledger_error_fail_open`` or ``ledger_error_fail_closed``."""
 
 
 def decide(
@@ -123,6 +129,12 @@ def decide(
     level = policy.enforcement
     if policy.per_budget and decision.enforcement is not None:
         level = decision.enforcement
+    if decision.reason == LIMITS_STALE_REASON:
+        return Verdict(
+            serve=level is not Enforcement.HARD,
+            would_exceed=False,
+            reason=decision.reason,
+        )
     return Verdict(
         serve=level is Enforcement.SHADOW, would_exceed=True, reason=decision.reason
     )

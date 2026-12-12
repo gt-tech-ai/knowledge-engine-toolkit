@@ -29,7 +29,10 @@ zero-token ``refusal`` entry carrying the step, the machine reason and the bindi
 Recording never raises into the caller. Metrics:
 ``ai_tokens_total{org,workspace,model,type}``, ``ai_cost_usd_total{org,workspace,model}``,
 ``ai_budget_would_exceed_total{org,outcome,reason}`` (``served`` in shadow mode,
-``refused`` before ``QuotaExceededError``).
+``refused`` before ``QuotaExceededError``) and
+``ai_budget_limits_stale_total{org,outcome}`` (a budget marked as capped whose limits
+expired: ``served`` under ``soft`` / ``shadow``, ``refused`` under ``hard``, whatever
+the ledger-error policy says).
 Every other attribute passes through untouched.
 """
 
@@ -55,6 +58,7 @@ from techai_webutils.core.interfaces.semantic_cache import (
 )
 from techai_webutils.core.interfaces.token_ledger import (
     LEDGER_UNAVAILABLE_REASON,
+    LIMITS_STALE_REASON,
     CallKind,
     RouteRecord,
     UsageRecord,
@@ -306,6 +310,11 @@ class TokenAccountingProxy:
                 ),
                 ("ai_budget_check_failed_total", "Budget checks that failed open.", []),
                 (
+                    "ai_budget_limits_stale_total",
+                    "Calls whose marked budget had no limits: served or refused.",
+                    ["org", "outcome"],
+                ),
+                (
                     "ai_usage_unpriced_total",
                     "Usages recorded for an unpriced model.",
                     ["model"],
@@ -379,6 +388,13 @@ class TokenAccountingProxy:
         ):
             self._count("ai_budget_check_failed_total")
         verdict = decide(self._policy, decision, error)
+        stale = verdict.reason == LIMITS_STALE_REASON
+        if stale:
+            self._count(
+                "ai_budget_limits_stale_total",
+                org=scope.org_id,
+                outcome="served" if verdict.serve else "refused",
+            )
         if verdict.serve:
             if verdict.would_exceed:
                 self._count(
@@ -388,16 +404,22 @@ class TokenAccountingProxy:
                     reason=verdict.reason,
                 )
             return scope
-        self._count(
-            "ai_budget_would_exceed_total",
-            org=scope.org_id,
-            outcome="refused",
-            reason=verdict.reason,
-        )
+        if not stale:
+            self._count(
+                "ai_budget_would_exceed_total",
+                org=scope.org_id,
+                outcome="refused",
+                reason=verdict.reason,
+            )
         binding = decision.binding if decision is not None else ""
         resets_at = decision.resets_at if decision is not None else None
         await self._record_refusal(scope, verdict.reason, binding)
-        msg = f"AI budget exhausted for {describe_binding(binding, scope.org_id)}"
+        where = describe_binding(binding, scope.org_id)
+        msg = (
+            f"AI budget limits not refreshed for {where}"
+            if stale
+            else f"AI budget exhausted for {where}"
+        )
         raise QuotaExceededError(
             msg,
             org_id=scope.org_id,

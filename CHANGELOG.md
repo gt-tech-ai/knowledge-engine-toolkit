@@ -34,6 +34,12 @@ All notable changes to this project are recorded here. The format follows
   UTC midnight, or the next reset day; none for a rolling-30-day budget); the gRPC
   `status_trailers` add both to `ErrorInfo.metadata` and never the org id.
 
+- Python: the stale-limits marker. The Redis hash `<prefix>:m:<org>` (for example
+  `token_ledger:m:org1`) names each capped limit as a field `<level>:<id>:<period>` (for
+  example `team:t1:monthly`; `-` for the org node) with its enforcement as the value. A
+  marked limit whose limits hash is gone is stale: the decision's reason is `limits_stale`
+  (`LIMITS_STALE_REASON`), and `ai_budget_limits_stale_total{org,outcome}` counts it.
+
 ### Changed
 
 - Python: `EvalReport.pass_rate` and `EvalReport.mean_score` are `float | None`, `None`
@@ -42,6 +48,11 @@ All notable changes to this project are recorded here. The format follows
   with "offline parity: no graded cases". Graders return `graded=False` where they used to
   raise or score on a missing reference, so readers that average scores must skip ungraded
   results. Rates, means, per-grader means and regressions are over graded cases only.
+
+- Python: a hard budget fails closed when its marked limits expire. A stale `hard` limit
+  refuses the call with `QuotaExceededError` (reason `limits_stale`, the binding, no
+  `resets_at`) whatever `on_ledger_error` is; a stale `soft` or `shadow` limit is served and
+  counted. An org with no marker is unchanged.
 
 ### Deprecated
 

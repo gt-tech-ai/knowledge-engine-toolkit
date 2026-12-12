@@ -15,6 +15,13 @@ workspace and user (``team:<id>``, ``workspace:<id>``, ``user:<id>``):
   ``enforcement`` (``shadow``, ``soft`` or ``hard``: the limit's own level, reported on
   the decision; missing or unknown is ``None``), ``reset_day`` (monthly) and ``rpm``
   (requests per minute), written by the durable ledger's owner. A missing cap is no limit.
+- **Stale-limits marker** — one hash per org, ``<prefix>:m:<org>``, with a field per
+  capped limit, ``<level>:<id>:<period>`` (``team:t1:monthly``; the org node's id is
+  ``-``), whose value is that limit's enforcement (``shadow``, ``soft`` or ``hard``),
+  written by the limits' owner beside the limits hash and left in place when the limits
+  expire. A marked limit whose limits hash is absent is **stale**: a ``hard`` one refuses
+  the call (``limits_stale``) whatever the ledger-error policy says, a ``soft`` or
+  ``shadow`` one is served and counted. An org with no marker behaves as before.
 - **Request counters** — ``<prefix>:r:{org}:{level}:{id}:{minute}``, one ``INCR`` per
   ``admit`` at each node that has an ``rpm``, expiring after 120 s.
 - **Usage stream** — ``TokenLedgerConfig.stream``; one entry per record with the fields
@@ -34,7 +41,8 @@ workspace and user (``team:<id>``, ``workspace:<id>``, ``user:<id>``):
 only the daily counters the present limits need, and **the most restrictive limit
 decides**: any exhausted limit refuses (the decision carries the strictest enforcement
 among the exhausted ones, and ``binding`` names the limit as ``<level>:<id>:<period>``);
-otherwise the decision reports the tightest remaining allowance. ``admit`` counts one
+otherwise a stale marked limit refuses or is reported (see above), else the decision
+reports the tightest remaining allowance. ``admit`` counts one
 request per scope node with an ``rpm`` in one script and refuses the call over the
 quota (``quota_exceeded``, binding ``<level>:<id>:rpm``).
 
@@ -50,6 +58,7 @@ consumer-supplied kind.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import TYPE_CHECKING, cast, final, override
@@ -78,6 +87,7 @@ from techai_webutils.clients.token_ledger.redis.scopes import (
 from techai_webutils.core.errors.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.token_ledger import (
     LEDGER_UNAVAILABLE_REASON,
+    LIMITS_STALE_REASON,
     REFUSAL_MODEL,
     BudgetDecision,
     CallKind,
@@ -158,6 +168,33 @@ three limits hashes (daily, monthly, rolling) then its minute's request counter;
 is ``rpm, count, enforcement`` per node (``rpm`` 0 when the node has no quota)."""
 
 
+@dataclass(frozen=True, slots=True)
+class _Stale:
+    """A limit the marker names whose limits hash is gone."""
+
+    binding: str
+    """The marked limit, ``<level>:<id>:<period>``."""
+    enforcement: Enforcement | None
+    """The level the marker stores for it, or ``None`` when it is unreadable."""
+
+    def decision(self) -> BudgetDecision:
+        """Return the decision a stale limit gives: refused, its level on it.
+
+        Returns:
+            A ``limits_stale`` decision naming this limit; the caller's policy decides
+            whether it refuses.
+
+        """
+        return BudgetDecision(
+            allowed=False,
+            reason=LIMITS_STALE_REASON,
+            remaining_tokens=None,
+            remaining_cost_usd=None,
+            enforcement=self.enforcement,
+            binding=self.binding,
+        )
+
+
 @final
 class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
     """``TokenLedger`` on Redis counters and a usage stream (``kind="redis"``).
@@ -227,6 +264,18 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
 
         """
         return f"{self._config.redis_prefix}:l:{org}:{node.key()}:{period.value}"
+
+    def _marker_key(self, org: str) -> str:
+        """Return the key of ``org``'s stale-limits marker hash.
+
+        Args:
+            org: The organization.
+
+        Returns:
+            The marker hash key.
+
+        """
+        return f"{self._config.redis_prefix}:m:{org}"
 
     def _rate_key(self, org: str, node: ScopeNode, now: datetime) -> str:
         """Return the request counter key of ``node`` for ``now``'s minute.
@@ -325,31 +374,41 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
 
     async def _read_limits(
         self, org: str, nodes: list[ScopeNode]
-    ) -> list[tuple[ScopeNode, Period, dict[str, str]]]:
-        """Read every node's limits hash for every period in one pipeline.
+    ) -> tuple[list[tuple[ScopeNode, Period, dict[str, str]]], list[_Stale]]:
+        """Read every node's limits hash and stale-limits marker in one pipeline.
 
         Args:
             org: The organization.
             nodes: The scope's nodes.
 
         Returns:
-            Each (node, period) that has a limits hash, with its fields.
+            Each (node, period) that has a limits hash, with its fields, and each one
+            the marker names whose limits hash is absent.
 
         """
         pairs = [(node, period) for node in nodes for period in _PERIODS]
         async with self._redis.pipeline(transaction=False) as pipe:
             for node, period in pairs:
                 _ = pipe.hgetall(self._limits_key(org, node, period))
-            replies = cast("list[object]", await pipe.execute())
+            _ = pipe.hmget(
+                self._marker_key(org),
+                *[f"{node.key()}:{period.value}" for node, period in pairs],
+            )
+            *replies, marks = cast("list[object]", await pipe.execute())
         found: list[tuple[ScopeNode, Period, dict[str, str]]] = []
-        for (node, period), reply in zip(pairs, replies, strict=True):
+        stale: list[_Stale] = []
+        marked = cast("list[bytes | str | None]", marks)
+        for (node, period), reply, mark in zip(pairs, replies, marked, strict=True):
             fields = {
                 cast("str", text(k)): cast("str", text(v))
                 for k, v in cast("Mapping[bytes | str, bytes | str]", reply).items()
             }
             if fields:
                 found.append((node, period, fields))
-        return found
+            elif mark is not None:
+                level = parse_enforcement(text(mark))
+                stale.append(_Stale(f"{node.key()}:{period.value}", level))
+        return found, stale
 
     async def _read_days(
         self, org: str, needed: dict[ScopeNode, set[date]]
@@ -433,9 +492,12 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
         """
         now = self._clock()
         org = scope.org_id
-        read = await self._read_limits(org, scope_nodes(scope))
+        read, stale = await self._read_limits(org, scope_nodes(scope))
         limits = parse_limits(read)
+        worst = max(stale, key=lambda s: ENFORCEMENT_RANK[s.enforcement], default=None)
         if not limits:
+            if worst is not None:
+                return worst.decision()
             return BudgetDecision(
                 allowed=True,
                 reason="no_limit",
@@ -448,7 +510,14 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
             days = window_days(limit.period, limit.reset_day, now)
             needed.setdefault(limit.node, set()).update(days)
         counters = await self._read_days(org, needed)
-        return decide([standing(limit, counters, now) for limit in limits])
+        decision = decide([standing(limit, counters, now) for limit in limits])
+        if worst is None or (
+            not decision.allowed
+            and ENFORCEMENT_RANK[decision.enforcement]
+            >= ENFORCEMENT_RANK[worst.enforcement]
+        ):
+            return decision
+        return worst.decision()
 
     @override
     async def admit(self, scope: UsageScope) -> BudgetDecision:
