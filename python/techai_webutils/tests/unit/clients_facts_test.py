@@ -279,6 +279,66 @@ async def test_messaging_publisher_batches_by_ten() -> None:
     ]
 
 
+@pytest.mark.asyncio
+async def test_messaging_publisher_counts_and_logs_facts_lost_at_shutdown() -> None:
+    """Test that a drain that times out counts and logs every fact it loses.
+
+    The batch in flight counts too, not only what is still buffered.
+
+    **Why this test is important:**
+      - A short-lived process (a Job, a CLI) exits right after its last ``publish``; when
+        the drain times out its facts vanish, and a counter a finished process never
+        exposes is the only trace. Without a log line the loss is invisible, and the batch
+        the sender was mid-way through sending escaped even the counter.
+
+    **What it tests:**
+      - with ``publish_batch`` hung, 12 published facts leave 10 in flight and 2 buffered;
+        ``aclose`` after the 0.05 s drain counts ``inc(12, reason="shutdown")`` once
+      - the publisher's logger gets one warning naming the queue and the 12 lost facts
+    """
+    metrics, dropped = _dropped_counter()
+    transport = MagicMock(spec=MessagePublisher)
+    in_flight = asyncio.Event()
+
+    async def _hang(_queue: str, _batch: list[bytes]) -> None:
+        """Signal the send began, then never finish it.
+
+        Args:
+            _queue: The queue name, unused.
+            _batch: The batch, unused.
+
+        """
+        in_flight.set()
+        _ = await asyncio.Event().wait()
+
+    transport.publish_batch = AsyncMock(side_effect=_hang)
+    logger = MagicMock()
+    with patch(
+        "techai_webutils.clients.facts.messaging.publisher.get_logger",
+        return_value=logger,
+    ):
+        publisher = MessagingFactPublisher(
+            transport,
+            "facts",
+            options=MessagingFactPublisherOptions(
+                max_buffer=20, flush_interval_s=0.0, drain_timeout_s=0.05, metrics=metrics
+            ),
+        )
+    async with publisher:
+        publisher.publish([_fact(i) for i in range(1, 13)])
+        _ = await in_flight.wait()
+
+    assert cast("object", cast("MagicMock", dropped.inc).call_args_list) == [
+        ((12,), {"reason": "shutdown"})
+    ]
+    warning = cast("MagicMock", logger.warning)
+    warning.assert_called_once()
+    assert cast("dict[str, object]", warning.call_args.kwargs) == {
+        "queue": "facts",
+        "dropped": 12,
+    }
+
+
 def test_fact_json_escapes_like_go() -> None:
     r"""Test that ``to_json`` escapes what Go's ``encoding/json`` escapes.
 
