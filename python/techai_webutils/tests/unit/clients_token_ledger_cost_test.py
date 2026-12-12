@@ -145,18 +145,22 @@ def test_price_basis_of_reports_the_basis_of_a_priced_model_and_none_otherwise()
 
     Why this test is important:
         The ledger records what kind of number each cost is; a shadow price must not
-        be mistaken for a billed one, and a default price is a list price.
+        be mistaken for a billed one, a negotiated price must not read as a list
+        price, and a default price is a list price.
 
     What it tests:
-        ``price_basis_of`` returns the declared basis, ``LIST`` when none is declared,
+        ``price_basis_of`` returns the declared basis (``SHADOW``, ``CONTRACT``),
+        ``LIST`` when none is declared,
         and ``None`` for an unpriced model.
     """
     shadow = ModelPrice(Decimal(1), Decimal(1), Decimal(0), basis=PriceBasis.SHADOW)
+    deal = ModelPrice(Decimal(1), Decimal(1), Decimal(0), basis=PriceBasis.CONTRACT)
     table = PriceTable(
-        prices={"nova-lite": _TABLE.prices["nova-lite"], "local": shadow},
+        prices={"nova-lite": _TABLE.prices["nova-lite"], "local": shadow, "deal": deal},
         version="v",
     )
 
     assert price_basis_of("local", table) is PriceBasis.SHADOW
+    assert price_basis_of("deal", table) is PriceBasis.CONTRACT
     assert price_basis_of("nova-lite", table) is PriceBasis.LIST
     assert price_basis_of("missing", table) is None

@@ -325,16 +325,22 @@ async def test_composite_combines_only_the_graded_children() -> None:
     What it tests:
         A stub (1.0, weight 1) with an ``exact_match`` child (ungraded: weight 3) scores
         1.0 and passes, the rationale names the ungraded aspect, and the component keeps
-        ``graded=False``; when every child is ungraded the composite is not graded.
+        ``graded=False``; when every child is ungraded the composite is not graded;
+        when only zero-weight children graded, their plain mean is the score (no
+        division by a zero weight).
     """
     both = grader_from_config(
         _composite(_stub("a"), _exact("e"), weights={"a": 1.0, "e": 3.0})
+    )
+    unweighted = grader_from_config(
+        _composite(_stub("a"), _exact("e"), weights={"a": 0.0, "e": 3.0})
     )
     only_ungraded = grader_from_config(_composite(_exact("e1"), _exact("e2")))
     case = EvalCase(id="q-3", inputs={"query": "?"}, expected={}, metadata={})
 
     mixed = await both.grade(case, _OUTPUT)
     none = await only_ungraded.grade(case, _OUTPUT)
+    zero_weight = await unweighted.grade(case, _OUTPUT)
 
     assert (mixed.graded, mixed.passed) == (True, True)
     assert mixed.score == pytest.approx(1.0)
@@ -343,3 +349,4 @@ async def test_composite_combines_only_the_graded_children() -> None:
     assert (none.graded, none.passed, none.score) == (False, False, 0.0)
     assert "e1:" in none.rationale
     assert "e2:" in none.rationale
+    assert (zero_weight.graded, zero_weight.score) == (True, pytest.approx(1.0))

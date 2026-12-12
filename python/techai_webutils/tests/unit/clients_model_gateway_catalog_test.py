@@ -411,7 +411,8 @@ def test_withheld_ids_leave_a_tier_but_an_empty_tier_fails(
 
     **What it tests:**
       - one withheld id and one survivor loads with the survivor
-      - every id withheld raises ``INVALID_INPUT``
+      - every id withheld raises ``INVALID_INPUT``; a tier listing no model says so
+        rather than blaming withheld ids
 
     Args:
         catalog_raw: A catalog.
@@ -429,6 +430,8 @@ def test_withheld_ids_leave_a_tier_but_an_empty_tier_fails(
             catalog,
             withheld=frozenset({"openai/withheld"}),
         )
+    with pytest.raises(AppError, match=r"tier quality has no models$"):
+        _ = parse_tiers({"quality": _tier()}, catalog)
 
 
 def test_a_priced_only_tier_is_checked_against_prices_not_the_catalog(

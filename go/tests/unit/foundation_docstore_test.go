@@ -967,14 +967,13 @@ func TestDocstore_LostRaceReturnsHead(t *testing.T) {
 //     silently retract or fork what was released, so only a descendant may take it.
 //
 // What it tests:
-//   - Publishing a commit that descends from the ref's commit moves the ref from the
-//     old commit to the new one.
-//   - Publishing a sibling, an older ancestor or an unknown commit is
-//     CodeFailedPrecondition or CodeNotFound and moves nothing.
-//   - A ref that does not exist yet is created; republishing the same commit is a
-//     no-op; the draft ref and an undeclared ref are CodeInvalidInput; a kind's own ref
-//     can be published to.
-//   - A lost race is CodeConflict carrying the head.
+//   - Publishing a sibling or an older ancestor is CodeFailedPrecondition, an unknown
+//     commit is CodeNotFound, and no ref is moved (the RefStore mock expects no Move).
+//   - Republishing the commit the ref already names is a no-op.
+//   - The draft ref and an undeclared ref are CodeInvalidInput.
+//
+// The forward move, creating a ref, a kind's own ref and the lost race are
+// TestDocstore_PublishToDeclaredRefs's.
 func TestDocstore_PublishedRefusesNonDescendant(t *testing.T) {
 	t.Parallel()
 
@@ -1303,7 +1302,7 @@ func TestDocstore_HistoryPagesNewestFirst(t *testing.T) {
 // What it tests:
 //   - PathHistory lists only the commits where the path's hash changed, newest first,
 //     in pages, including the commit that introduced the path, and stops where the
-//     path is absent.
+//     path is absent; a full page whose walk reached the root carries the zero cursor.
 //   - A path the head lacks lists nothing; a malformed path is CodeInvalidInput.
 func TestDocstore_PathHistoryListsOnlyChangingCommits(t *testing.T) {
 	t.Parallel()
@@ -1324,6 +1323,12 @@ func TestDocstore_PathHistoryListsOnlyChangingCommits(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"c1"}, dsMessages(page))
 	assert.True(t, cursor.IsZero())
+
+	page, cursor, err = store.PathHistory(ctx, dsScope, dsKindName, hashes[3], widget,
+		docstore.Page{After: types.Hash{}, Limit: 2})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"c3", "c1"}, dsMessages(page))
+	assert.True(t, cursor.IsZero(), "a full page that reached the root ends the walk")
 
 	page, _, err = store.PathHistory(
 		ctx,

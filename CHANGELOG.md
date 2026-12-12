@@ -52,7 +52,8 @@ All notable changes to this project are recorded here. The format follows
   `token_ledger:m:org1`) names each capped limit as a field `<level>:<id>:<period>` (for
   example `team:t1:monthly`; `-` for the org node) with its enforcement as the value. A
   marked limit whose limits hash is gone is stale: the decision's reason is `limits_stale`
-  (`LIMITS_STALE_REASON`), and `ai_budget_limits_stale_total{org,outcome}` counts it.
+  (`LIMITS_STALE_REASON`), and `ai_budget_limits_stale_total{org,outcome}` counts it. The
+  decision keeps the readable limits' `remaining_tokens` / `remaining_cost_usd`.
 
 - Python: step-bound routes. A route with `step_bound: true` (`Route.step_bound`,
   `RouteSetting.step_bound`) is planned for the step of the same name whatever the
@@ -69,13 +70,16 @@ All notable changes to this project are recorded here. The format follows
 
 - Go: client faults log lean. An error whose code logs at info or warn writes no stack (zap and
   slog), and the Connect access log logs each request at its code's level: `INVALID_ARGUMENT`,
-  `CANCELED`, `UNIMPLEMENTED` at info, `UNAUTHENTICATED` / `PERMISSION_DENIED` at warn,
-  `OUT_OF_RANGE` and server faults at error. Dashboards keyed on warn-level request failures
-  need their level widened.
+  `OUT_OF_RANGE`, `CANCELED`, `UNIMPLEMENTED` at info, `UNAUTHENTICATED` /
+  `PERMISSION_DENIED` at warn, server faults at error. `wire.FromError` now codes a downstream
+  `OUT_OF_RANGE` as `INVALID_INPUT` (it was `UNKNOWN`). Dashboards keyed on warn-level request
+  failures need their level widened.
 - Go: a request body the JSON:API middleware cannot bind answers fixed text ("the request could
   not be read") instead of the decoder's message, which is logged only through `WithLogger`; a
   consumer that passes no logger sees only `jsonapi_binding_failures_total`.
 
+- Python: client faults log lean under the v2 log schema too: an error line whose logged
+  error's code logs below error (`LOG_LEVEL`, such as `INVALID_INPUT`) carries no `stacktrace`.
 - Python: `configure_logging` pins the `opensearch` and `opensearchpy.trace` loggers at
   WARNING, so a DEBUG app no longer writes every OpenSearch request and request body (document
   text included). A tiered-classifier teacher call past its timeout logs one warning

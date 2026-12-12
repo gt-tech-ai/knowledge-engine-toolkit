@@ -69,7 +69,8 @@ class CompositeGrader(Grader):
             output: What the system under test produced for ``case``.
 
         Returns:
-            The weighted score over the graded children, the AND of the graded required
+            The weighted score over the graded children (their plain mean when every
+            graded child weighs 0), the AND of the graded required
             children, the failing and ungraded children's rationales, and each child's
             verdict in ``components``; not graded when no child graded the case.
 
@@ -96,8 +97,12 @@ class CompositeGrader(Grader):
                 components=tuple(results),
                 graded=False,
             )
-        total = sum(self._weights[aspect] for aspect, _ in graded)
-        score = sum(self._weights[aspect] * r.score for aspect, r in graded) / total
+        weights = {aspect: self._weights[aspect] for aspect, _ in graded}
+        if not sum(weights.values()):
+            # Only zero-weight children graded: their plain mean, never a 0/0.
+            weights = dict.fromkeys(weights, 1.0)
+        total = sum(weights.values())
+        score = sum(weights[aspect] * r.score for aspect, r in graded) / total
         passed = all(r.passed for aspect, r in graded if aspect in self._required)
         failing = [f"{aspect}: {r.rationale}" for aspect, r in graded if not r.passed]
         notes = [f"ungraded {u}" for u in ungraded]

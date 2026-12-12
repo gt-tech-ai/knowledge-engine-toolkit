@@ -22,16 +22,14 @@ const (
 	retryNone = "none"
 )
 
-// The log levels a row may declare; an empty level is the error level.
+// The log levels a row may declare; an absent level is the error level (a failure,
+// logged at error with a stack), which a row never spells out.
 const (
 	// levelInfo is an expected refusal, logged at info without a stack.
 	levelInfo = "info"
 
 	// levelWarn is a refusal worth noticing, logged at warn without a stack.
 	levelWarn = "warn"
-
-	// levelError is a failure, logged at error with a stack.
-	levelError = "error"
 )
 
 // taxonomy is the decoded source file.
@@ -209,7 +207,7 @@ func policyProblem(errCode *code, seen map[string]bool) string {
 		errCode.Retry != retryNone:
 		return "retry must be transient, permanent or none"
 	case !validLogLevel(errCode.LogLevel):
-		return "log_level must be info, warn or error"
+		return "log_level must be info or warn (absent means error)"
 	case errCode.FixedClientMessage && errCode.SafeMessage == "":
 		return "fixed_client_message needs a safe_message"
 	case seen["code "+errCode.Code] || seen["go "+errCode.Go]:
@@ -222,7 +220,7 @@ func policyProblem(errCode *code, seen map[string]bool) string {
 // validLogLevel reports whether level is one a row may declare, or empty.
 func validLogLevel(level string) bool {
 	switch level {
-	case "", levelInfo, levelWarn, levelError:
+	case "", levelInfo, levelWarn:
 		return true
 	default:
 		return false

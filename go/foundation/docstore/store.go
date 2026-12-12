@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
@@ -149,7 +150,8 @@ func (s *Store) Get(
 // from the ref's is CodeFailedPrecondition and the ref is unchanged; an unknown commit
 // is CodeNotFound; a ref the kind does not allow (the draft included) is
 // CodeInvalidInput; a lost race is CodeConflict carrying the head. Checking descent
-// reads the commits between the two, in one batched read per generation.
+// reads the commits between the two, one Getter call per generation (its Gets run
+// concurrently).
 func (s *Store) Publish(
 	ctx context.Context,
 	scope, kind, ref string,
@@ -313,20 +315,51 @@ func (s *Store) commit(
 	return decodeVerified(hash, node.Body)
 }
 
-// getter serves node bodies of one scope to the readers.
+// getter serves node bodies of one scope to the readers. NodeStore has no batch read,
+// so one Getter call (a level of a tree, a generation of commits) fans out into one Get
+// per hash, at most fetchConcurrency at a time: a level costs one round trip of
+// latency, not one per node. The first failed Get cancels the rest.
 func (s *Store) getter(scope string) Getter {
 	return func(ctx context.Context, hashes []types.Hash) (map[types.Hash][]byte, error) {
+		bodies, err := s.fetch(ctx, scope, hashes)
+		if err != nil {
+			return nil, err
+		}
+
 		out := make(map[types.Hash][]byte, len(hashes))
-
-		for _, hash := range hashes {
-			node, err := s.nodes.Get(ctx, types.NodeKey{Scope: scope, Hash: hash})
-			if err != nil {
-				return nil, err
-			}
-
-			out[hash] = node.Body
+		for i, hash := range hashes {
+			out[hash] = bodies[i]
 		}
 
 		return out, nil
 	}
+}
+
+// fetch reads each hash's node body, in order, with at most fetchConcurrency reads in
+// flight; the first failure cancels the rest.
+func (s *Store) fetch(
+	ctx context.Context,
+	scope string,
+	hashes []types.Hash,
+) ([][]byte, error) {
+	bodies := make([][]byte, len(hashes))
+	group, gctx := errgroup.WithContext(ctx)
+	group.SetLimit(fetchConcurrency)
+
+	for i, hash := range hashes {
+		group.Go(func() error {
+			node, err := s.nodes.Get(gctx, types.NodeKey{Scope: scope, Hash: hash})
+
+			bodies[i] = node.Body
+
+			return err
+		})
+	}
+
+	err := group.Wait()
+	if err != nil {
+		return nil, err
+	}
+
+	return bodies, nil
 }

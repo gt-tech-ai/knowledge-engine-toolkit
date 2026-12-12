@@ -774,7 +774,8 @@ from; a lost race is `CONFLICT` carrying the current head (`DetailHead`). `Publi
 `published` (or a ref the kind declares) only forward to a descendant of the commit: a
 non-descendant is `FAILED_PRECONDITION`, an undeclared ref `INVALID_INPUT`. Commits name parents by
 hash, so `VerifyChain` finds an edited ancestor (`INTERNAL`; a missing one `NOT_FOUND`). `Diff`
-compares two commits' roots, descending only where hashes differ, one batched read per level, and
+compares two commits' roots, descending only where hashes differ, one read call per level (the
+`NodeStore` has no batch read, so its `Get`s run concurrently, at most 16 at a time), and
 names keyed paths (`message_type[name=Widget].field`). `History` pages first-parent commits newest
 first; `PathHistory` pages the commits that changed one path, one document walk per commit.
 
@@ -910,8 +911,9 @@ interceptor's status for an unresolvable caller, and the command-line exit codes
 `warn`; absent is error) renders Go `apperr.LogLevel(code) Severity` / `LogsStack(code)` and
 Python `LOG_LEVEL`. A client fault (`NOT_FOUND`, `INVALID_INPUT`, `CONFLICT`, `CANCELED`,
 `RESOURCE_EXHAUSTED`, `FAILED_PRECONDITION` at info; `UNAUTHORIZED`, `FORBIDDEN` at warn) logs no
-stack through either zap's `AppError` marshalling or the slog `stacktrace` handler, and the
-Connect access log logs a request at its code's level.
+stack through either zap's `AppError` marshalling or the slog `stacktrace` handler (Python's v2
+schema follows `LOG_LEVEL` the same way), and the Connect access log logs a request at its
+code's level.
 
 **Field errors reach the caller as pointers.** An error that names the field it rejects carries
 `apperr.DetailField` (a proto field path); `apperr.UserFacing` marks its message safe to show.
@@ -941,7 +943,7 @@ every Go and Python service emits once it opts in:
 | `trace_id`, `span_id` | inside a span | the OTel trace correlation |
 | `error` | a logged error | the error's message as a string (`"<message>: <cause>"`), never a nested object |
 | `error_code` | a logged error | the `AppError`'s code; an uncoded error is `UNKNOWN` |
-| `stacktrace` | error level | the logged error's origin stack, else the call site's stack |
+| `stacktrace` | error level, unless the logged error's code logs below error | the logged error's origin stack, else the call site's stack |
 
 PII redaction skips the v2 fields as it skips the structural ones. A duration is a call site's
 own `duration_seconds` field; the schema adds none, but v2 renames the legacy keys so one query

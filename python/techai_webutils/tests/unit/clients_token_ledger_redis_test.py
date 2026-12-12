@@ -575,15 +575,21 @@ async def test_an_exhausted_limit_at_least_as_strict_as_a_stale_one_wins() -> No
     **What it tests:**
       - an exhausted hard workspace limit beats a stale soft team field
         (``budget_exhausted``); a stale hard field beats an exhausted soft limit
+      - a stale field beside a readable limit with room keeps that limit's remaining
+        allowance on the stale decision (the cost-aware ranker reads it)
     """
     spent_hard = {_WORKSPACE_MONTHLY: {b"tokens": b"0", b"enforcement": b"hard"}}
     spent_soft = {_WORKSPACE_MONTHLY: {b"tokens": b"0", b"enforcement": b"soft"}}
 
     exhausted, _ = await _check_with_marker(spent_hard, {_TEAM_MONTHLY: b"soft"})
     stale, _ = await _check_with_marker(spent_soft, {_TEAM_MONTHLY: b"hard"})
+    roomy, _ = await _check_with_marker(
+        {_WORKSPACE_MONTHLY: {b"tokens": b"1000"}}, {_TEAM_MONTHLY: b"soft"}
+    )
 
     assert (exhausted.reason, exhausted.binding) == (
         "budget_exhausted",
         "workspace:w-1:monthly",
     )
     assert (stale.reason, stale.binding) == ("limits_stale", "team:t-1:monthly")
+    assert (roomy.reason, roomy.remaining_tokens) == ("limits_stale", 1000)

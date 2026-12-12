@@ -338,7 +338,9 @@ async def test_a_marker_field_without_its_limits_hash_is_stale_on_a_real_redis(
         ``team:t1:monthly``, enforcement ``hard``
       - once the limits hash ``token_ledger:l:org1:team:t1:monthly`` exists, the same
         call is judged by it (``within_budget``)
-      - an org with no marker is ``no_limit``
+      - an org with no marker is ``no_limit``, and stays so when the same field sits
+        under a near-miss key: a cluster hash tag (``token_ledger:m:{org1}``) or another
+        org's marker (``token_ledger:m:org2``)
 
     Args:
         redis_client: A ``decode_responses`` async client on the session's Redis.
@@ -349,14 +351,17 @@ async def test_a_marker_field_without_its_limits_hash_is_stale_on_a_real_redis(
     )
     scope = UsageScope(org_id="org1", team_id="t1")
     marker, limits = "token_ledger:m:org1", "token_ledger:l:org1:team:t1:monthly"
+    near_misses = ("token_ledger:m:{org1}", "token_ledger:m:org2")
     try:
+        for key in near_misses:
+            _ = await redis_client.hset(key, "team:t1:monthly", "hard")
         none = await ledger.check_budget(scope)
         _ = await redis_client.hset(marker, "team:t1:monthly", "hard")
         stale = await ledger.check_budget(scope)
         _ = await redis_client.hset(limits, mapping={"tokens": "1000"})
         fresh = await ledger.check_budget(scope)
     finally:
-        _ = await redis_client.delete(marker, limits)
+        _ = await redis_client.delete(marker, limits, *near_misses)
 
     assert (none.allowed, none.reason) == (True, "no_limit")
     assert (stale.allowed, stale.reason, stale.binding, stale.enforcement) == (

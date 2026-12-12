@@ -113,7 +113,8 @@ func TestErrcodes_RejectsInvalidTaxonomy(t *testing.T) {
 // What it tests:
 //   - a row with log_level info renders a level into the Go codeInfo and a LOG_LEVEL
 //     entry into the Python module;
-//   - a row with an unknown level fails Render with CodeInvalidInput naming log_level.
+//   - a row with an unknown level, or one spelling out the default (error), fails
+//     Render with CodeInvalidInput naming log_level.
 func TestErrcodes_RendersLogLevelColumn(t *testing.T) {
 	t.Parallel()
 
@@ -131,12 +132,14 @@ func TestErrcodes_RendersLogLevelColumn(t *testing.T) {
 	require.Contains(t, string(out[errcodes.GoPath]), "logLevel: SeverityInfo")
 	require.Contains(t, string(out[errcodes.PythonPath]), "ErrorCode.A: 20")
 
-	_, err = errcodes.New().Render(
-		t.Context(),
-		memoryCodebase(t, map[string]string{errcodes.SourcePath: row("loud")}),
-	)
+	for _, level := range []string{"loud", "error"} {
+		_, err = errcodes.New().Render(
+			t.Context(),
+			memoryCodebase(t, map[string]string{errcodes.SourcePath: row(level)}),
+		)
 
-	require.Error(t, err)
-	require.True(t, apperr.Is(err, apperr.CodeInvalidInput), err.Error())
-	require.Contains(t, err.Error(), "log_level")
+		require.Error(t, err, level)
+		require.True(t, apperr.Is(err, apperr.CodeInvalidInput), err.Error())
+		require.Contains(t, err.Error(), "log_level")
+	}
 }

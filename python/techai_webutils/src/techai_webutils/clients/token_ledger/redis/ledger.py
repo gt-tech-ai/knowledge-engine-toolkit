@@ -177,8 +177,12 @@ class _Stale:
     enforcement: Enforcement | None
     """The level the marker stores for it, or ``None`` when it is unreadable."""
 
-    def decision(self) -> BudgetDecision:
+    def decision(self, found: BudgetDecision | None = None) -> BudgetDecision:
         """Return the decision a stale limit gives: refused, its level on it.
+
+        Args:
+            found: The decision the readable limits gave, whose remaining allowance the
+                stale decision keeps (a ranker reads it); ``None`` when none was read.
 
         Returns:
             A ``limits_stale`` decision naming this limit; the caller's policy decides
@@ -188,8 +192,8 @@ class _Stale:
         return BudgetDecision(
             allowed=False,
             reason=LIMITS_STALE_REASON,
-            remaining_tokens=None,
-            remaining_cost_usd=None,
+            remaining_tokens=None if found is None else found.remaining_tokens,
+            remaining_cost_usd=None if found is None else found.remaining_cost_usd,
             enforcement=self.enforcement,
             binding=self.binding,
         )
@@ -517,7 +521,7 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
             >= ENFORCEMENT_RANK[worst.enforcement]
         ):
             return decision
-        return worst.decision()
+        return worst.decision(decision)
 
     @override
     async def admit(self, scope: UsageScope) -> BudgetDecision:

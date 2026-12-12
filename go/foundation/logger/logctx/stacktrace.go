@@ -120,11 +120,12 @@ func clientFault(r *slog.Record) bool {
 }
 
 // stackTracer is implemented by errors that carry an origin stack trace
-// (notably core/apperr.AppError). It is matched structurally so this package
-// stays free of a dependency on the errors package.
+// (notably core/apperr.AppError). It is matched structurally, so any error type with
+// a StackTrace method contributes its stack, not only an AppError.
 //
 // SDK seam — mirrors pkg/errors' unexported stackTracer interface (StackTrace() string),
-// matched structurally to stay dependency-free, so it cannot compose with a core port.
+// matched structurally so third-party errors qualify, so it cannot compose with a core
+// port.
 type stackTracer interface {
 	// StackTrace returns the captured stack from where the error originated.
 	StackTrace() string

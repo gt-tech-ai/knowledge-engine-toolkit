@@ -23,6 +23,7 @@ from techai_webutils.core.interfaces.llm import (
     LLMResponse,
     StreamUsage,
 )
+from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
 from techai_webutils.core.interfaces.model_gateway import (
     RouteDecision,
     set_route_decision,
@@ -288,9 +289,11 @@ async def test_shadow_mode_serves_and_records_but_never_rejects() -> None:
     """
     inner, ledger = _llm(), _ledger(_SPENT)
     counters: dict[str, MagicMock] = {}
-    metrics = MagicMock()
+    metrics = MagicMock(spec=MetricsProvider)
     metrics.counter = MagicMock(
-        side_effect=lambda name, *_a: counters.setdefault(name, MagicMock())
+        side_effect=lambda name, *_a: counters.setdefault(
+            name, MagicMock(spec=MetricCounter)
+        )
     )
     proxy = cast(
         "LLMProvider",
@@ -565,9 +568,11 @@ async def test_hard_refusal_is_counted_and_recorded_before_it_raises() -> None:
     ledger = _ledger(decision)
     ledger.record_refusal = AsyncMock(side_effect=RuntimeError("redis down"))
     counters: dict[str, MagicMock] = {}
-    metrics = MagicMock()
+    metrics = MagicMock(spec=MetricsProvider)
     metrics.counter = MagicMock(
-        side_effect=lambda name, *_a: counters.setdefault(name, MagicMock())
+        side_effect=lambda name, *_a: counters.setdefault(
+            name, MagicMock(spec=MetricCounter)
+        )
     )
     proxy = TokenAccountingProxy(
         inner,
@@ -763,9 +768,11 @@ async def test_a_stale_hard_budget_is_refused_and_counted_apart_from_exhaustion(
         binding="workspace:ws-1:monthly",
     )
     counters: dict[str, MagicMock] = {}
-    metrics = MagicMock()
+    metrics = MagicMock(spec=MetricsProvider)
     metrics.counter = MagicMock(
-        side_effect=lambda name, *_a: counters.setdefault(name, MagicMock())
+        side_effect=lambda name, *_a: counters.setdefault(
+            name, MagicMock(spec=MetricCounter)
+        )
     )
 
     def proxy_for(decision: BudgetDecision, level: Enforcement) -> LLMProvider:

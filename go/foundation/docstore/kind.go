@@ -34,8 +34,9 @@ type Tree struct {
 	Root types.Hash
 }
 
-// Getter fetches node bodies by hash in one batch. A hash it cannot serve is absent
-// from the result (the reader reports CodeNotFound); an error is a failed fetch.
+// Getter fetches node bodies by hash in one call (Store's own fans the call out into
+// concurrent NodeStore reads). A hash it cannot serve is absent from the result (the
+// reader reports CodeNotFound); an error is a failed fetch.
 type Getter func(ctx context.Context, hashes []types.Hash) (map[types.Hash][]byte, error)
 
 // Kind is one document format: how to encode a document into nodes and back. Its

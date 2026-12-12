@@ -349,9 +349,13 @@ def drop_withheld(
         The ids that remain, in order.
 
     Raises:
-        invalid: Tier ``tier`` has no model left once the withheld ones are removed.
+        invalid: Tier ``tier`` lists no model, or has none left once the withheld ones
+            are removed.
 
     """
+    if not models:
+        msg = f"tier {tier} has no models"
+        raise invalid(msg)
     kept = tuple(m for m in models if m not in withheld)
     if not kept:
         msg = f"tier {tier} has no model left: every id is withheld ({sorted(withheld)})"

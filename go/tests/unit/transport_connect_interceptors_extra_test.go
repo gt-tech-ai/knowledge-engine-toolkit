@@ -42,7 +42,9 @@ func TestLoggingInterceptor_StatusCodeMapping(t *testing.T) {
 		{connect.CodeResourceExhausted, infoOnce()},
 		// An unimplemented method is the caller's error (wire maps it to invalid input).
 		{connect.CodeUnimplemented, infoOnce()},
-		{connect.CodeOutOfRange, errorOnce()},
+		// An out-of-range argument is the caller's error too (wire maps it to invalid
+		// input), never an Error-level alert.
+		{connect.CodeOutOfRange, infoOnce()},
 		{connect.CodeUnavailable, errorOnce()},
 		{connect.CodeDeadlineExceeded, errorOnce()},
 		{connect.CodeInternal, errorOnce()},

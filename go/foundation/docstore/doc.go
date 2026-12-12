@@ -57,4 +57,7 @@ const (
 
 	// maxPageLimit caps Page.Limit.
 	maxPageLimit = 1000
+
+	// fetchConcurrency bounds the concurrent node reads of one Getter call.
+	fetchConcurrency = 16
 )

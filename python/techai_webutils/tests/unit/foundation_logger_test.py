@@ -446,6 +446,35 @@ class TestLogSchemaV2:
         assert "exception" not in line
 
     @staticmethod
+    def test_configure_logging_v2_client_fault_logs_no_stacktrace() -> None:
+        """A v2 error line for a client-fault code carries no stacktrace, as in Go.
+
+        **Why this test is important:**
+          - A caller's bad input is not a defect to debug; a stack on every rejected
+            request floods the log store and buries the stacks that matter, and the
+            Go loggers already leave it out by the code's log level.
+
+        **What it tests:**
+          - An ``INVALID_INPUT`` error logged at error level has its error fields and
+            no stacktrace; an ``INTERNAL`` one logged the same way keeps its stack.
+
+        """
+        output = StringIO()
+        _ = configure_logging(level="INFO", stream=output, schema=LogSchema(name="v2"))
+        log = get_logger("test")
+        log.error("rejected", error=AppError(ErrorCode.INVALID_INPUT, "bad field"))
+        log.error("broke", error=AppError(ErrorCode.INTERNAL, "bad state"))
+        lean, loud = (
+            cast("dict[str, object]", json.loads(raw))
+            for raw in output.getvalue().strip().split("\n")[-2:]
+        )
+
+        assert (lean["error"], lean["error_code"]) == ("bad field", "INVALID_INPUT")
+        assert "stacktrace" not in lean
+        assert loud["error_code"] == "INTERNAL"
+        assert loud["stacktrace"]
+
+    @staticmethod
     def test_configure_logging_v2_stdlib_line_shares_schema() -> None:
         """A v2 stdlib ``logging`` line from a library renders in the same schema.
 

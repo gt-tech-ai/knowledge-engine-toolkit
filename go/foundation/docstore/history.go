@@ -470,7 +470,9 @@ func (w *pathWalk) run(
 
 // collect lists up to limit commits that changed the path, walking first parents from
 // current; listed is the cursor the previous page ended at, which is not listed again.
-// The cursor is the last commit examined.
+// The cursor is nextCursor's: the last commit examined, or the zero hash when the walk
+// ended there (the root, or a commit whose parent lacks the path), so a full last page
+// still ends.
 func (w *pathWalk) collect(
 	ctx context.Context,
 	current *visit,
@@ -495,5 +497,15 @@ func (w *pathWalk) collect(
 		cursor, current = current.hash, parent
 	}
 
-	return out, cursor, nil
+	return out, nextCursor(current, cursor), nil
+}
+
+// nextCursor returns the cursor a walk leaves: the last commit examined, or the zero
+// hash when the walk ended (current is nil).
+func nextCursor(current *visit, last types.Hash) types.Hash {
+	if current == nil {
+		return types.Hash{}
+	}
+
+	return last
 }

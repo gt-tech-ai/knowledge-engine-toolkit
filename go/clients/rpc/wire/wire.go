@@ -58,6 +58,8 @@ func callerFault(c connect.Code) (mapping, bool) {
 		return mapping{code: apperr.CodeInvalidInput, msg: "invalid input"}, true
 	case connect.CodeUnimplemented:
 		return mapping{code: apperr.CodeInvalidInput, msg: "unimplemented"}, true
+	case connect.CodeOutOfRange:
+		return mapping{code: apperr.CodeInvalidInput, msg: "out of range"}, true
 	case connect.CodeAlreadyExists:
 		return mapping{code: apperr.CodeConflict, msg: "resource already exists"}, true
 	case connect.CodeUnauthenticated:

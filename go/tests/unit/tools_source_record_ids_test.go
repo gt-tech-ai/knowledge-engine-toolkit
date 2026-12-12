@@ -39,7 +39,7 @@ type recordIDRules struct {
 // newRecordIDRules compiles the guard's patterns.
 func newRecordIDRules() recordIDRules {
 	return recordIDRules{
-		anywhere:  regexp.MustCompile(`\bADR-\d{4}\b`),
+		anywhere:  regexp.MustCompile(`\bADR-\d+\b`),
 		inComment: regexp.MustCompile(`\b([A-Z][A-Z0-9]+)-\d+\b|\b[Ss]tory \d+\.\d+\b`),
 	}
 }
