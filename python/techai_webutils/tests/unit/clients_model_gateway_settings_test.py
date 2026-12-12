@@ -186,7 +186,8 @@ def test_route_setting_validates_and_builds_the_route() -> None:
       - Routes are keyed by name in the YAML; the entry must carry everything else.
 
     **What it tests:**
-      - an entry becomes a ``Route`` named for its key with every field carried
+      - an entry becomes a ``Route`` named for its key with every field carried,
+        ``step_bound`` included
       - a threshold above 1 raises ``ValidationError``
     """
     entry = RouteSetting.model_validate({
@@ -195,10 +196,11 @@ def test_route_setting_validates_and_builds_the_route() -> None:
         "exemplars": ["summarize"],
         "threshold": 0.4,
         "quality_floor": 0.2,
+        "step_bound": True,
     })
 
     assert entry.route("generate") == Route(
-        "generate", "a/b", ("c/d",), ("summarize",), 0.4, 0.2
+        "generate", "a/b", ("c/d",), ("summarize",), 0.4, 0.2, step_bound=True
     )
     with pytest.raises(ValidationError):
         _ = RouteSetting.model_validate({"threshold": 2})

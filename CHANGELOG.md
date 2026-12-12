@@ -40,6 +40,13 @@ All notable changes to this project are recorded here. The format follows
   marked limit whose limits hash is gone is stale: the decision's reason is `limits_stale`
   (`LIMITS_STALE_REASON`), and `ai_budget_limits_stale_total{org,outcome}` counts it.
 
+- Python: step-bound routes. A route with `step_bound: true` (`Route.step_bound`,
+  `RouteSetting.step_bound`) is planned for the step of the same name whatever the
+  classifier would say: `route_classifier_from_config` wraps the chosen kind in
+  `StepBoundClassifier`, which never calls the wrapped classifier for that step, and the
+  `overlord` planner answers it from the local planner without asking the remote one. Absent,
+  the flag is false and nothing changes.
+
 ### Changed
 
 - Python: `EvalReport.pass_rate` and `EvalReport.mean_score` are `float | None`, `None`

@@ -1946,7 +1946,14 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   exempt); a catalog entry whose endpoint runs another model, or whose id cannot be read,
   fails the settings load and the gateway boot with `INVALID_INPUT` naming both. The routed
   decision fact carries `endpoint_model` (the endpoint's own model id), `price_basis` and the
-  sink's configured `environment`. `clients/embedding/memo.MemoizedEmbedding`
+  sink's configured `environment`.
+  **Step-bound routes.** A route with `step_bound: true` is the task class of the step of
+  the same name (a rewrite, a title, a compression): `route_classifier_from_config` wraps
+  the chosen classifier kind in `StepBoundClassifier`, which answers that step with its own
+  route at confidence 1.0 and never calls the wrapped classifier (a learned kind queues no
+  teacher job for it). Both planners honour it: the `overlord` does not ask the remote
+  planner about a step-bound step, the `local` planner answers it. It is not an admin's model pin
+  (`RoutingPolicy.pins`), which names a model and skips the plan. `clients/embedding/memo.MemoizedEmbedding`
   embeds a text once per request, so the classifier and the semantic cache share one call.
 - **Routing — adaptive execution.** A `Plan` carries directives as well as endpoints
   (`reasoning_level`, `context_strategy`, `tools`, `max_cost_usd`, `max_latency_ms`,

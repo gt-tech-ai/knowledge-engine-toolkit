@@ -115,6 +115,9 @@ class Route:
     """The lowest quality prior a candidate may have for this route."""
     description: str = ""
     """What the task class covers, in a sentence (the LLM teacher's class list)."""
+    step_bound: bool = False
+    """Whether the step of this name always plans under this route: the classifier is
+    not asked (``StepBoundClassifier``). Distinct from an admin's model pin."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -249,6 +249,9 @@ class RouteSetting(BaseModel):
     """The lowest quality prior a candidate may have for this route."""
     description: str = ""
     """What the task class covers, in a sentence (the LLM teacher's class list)."""
+    step_bound: bool = False
+    """Whether the step of this name always plans under this route, whatever the
+    classifier would say (a rewrite, a title, a compression)."""
 
     def route(self, name: str) -> Route:
         """Return the route this entry describes under ``name`` (the key it sits under).
@@ -268,6 +271,7 @@ class RouteSetting(BaseModel):
             threshold=self.threshold,
             quality_floor=self.quality_floor,
             description=self.description,
+            step_bound=self.step_bound,
         )
 
 

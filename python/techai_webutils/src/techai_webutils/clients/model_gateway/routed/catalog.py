@@ -445,6 +445,7 @@ def _tiered(name: str, spec: Mapping[str, object], tiers: Mapping[str, Tier]) ->
         threshold=float(cast("float", spec.get("threshold", 0.0))),
         quality_floor=float(cast("float", spec.get("quality_floor", 0.0))),
         description=str(spec.get("description", "")),
+        step_bound=bool(spec.get("step_bound", False)),
     )
 
 
@@ -496,6 +497,7 @@ def parse_routes(
                 threshold=float(cast("float", spec.get("threshold", 0.0))),
                 quality_floor=float(cast("float", spec.get("quality_floor", 0.0))),
                 description=str(spec.get("description", "")),
+                step_bound=bool(spec.get("step_bound", False)),
             )
         unknown = {route.default_model, *route.preferred} - catalog.model_ids
         if unknown:
