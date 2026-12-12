@@ -34,7 +34,8 @@ def route_decision_sink_from_config(
     """Build the sink ``raw["kind"]`` selects (``noop`` by default).
 
     Args:
-        raw: The sink's config block.
+        raw: The sink's config block (``analytics`` also reads ``environment``, the
+            deployment environment its facts name).
         facts: The fact publisher the analytics kind needs.
 
     Returns:
@@ -60,6 +61,8 @@ def route_decision_sink_from_config(
             ).AnalyticsRouteDecisionSink,
         )
 
-        return analytics_route_decision_sink_cls(facts)
+        return analytics_route_decision_sink_cls(
+            facts, environment=str(raw.get("environment", ""))
+        )
     msg = f"unknown route decision sink kind: {kind!r}"
     raise AppValueError(msg)

@@ -282,7 +282,8 @@ collaborator or zero timeout skips its layer; recovery needs none.
   under the model the provider reports. A semantic-cache hit, flagged through
   `core/interfaces/semantic_cache.served_from_cache()`, is one zero-token usage with
   `cache_hit=True` on the plain step. The Redis usage stream carries these as `step`,
-  `latency_ms`, `cache_hit` and, when set, `pricing_model`, `reason`, `binding` and `route_*`.
+  `latency_ms`, `cache_hit` and, when set, `pricing_model`, `price_basis` (`list`, `contract` or
+  `shadow`: the basis of the price that costed the call), `reason`, `binding` and `route_*`.
   Recording never raises. Metrics: `ai_tokens_total{org,workspace,model,type}`,
   `ai_cost_usd_total{org,workspace,model}`.
 - **Python — Redis token ledger.** `clients/token_ledger/redis.RedisTokenLedger` is the hot path
@@ -1906,7 +1907,22 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   call in bounded background tasks and is never served. `clients/model_gateway/routed/settings`
   holds typed, frozen pydantic models of the catalog (`CatalogModelSetting`), routes (`RouteSetting`) and stage fields (`RoutedStagesSetting`,
   whose `routed_config` assembles a `RoutedConfig`), so a consumer's settings load refuses a bad
-  entry naming its path. `clients/embedding/memo.MemoizedEmbedding`
+  entry naming its path.
+  **Tiers.** `routed.tiers` maps a capability name to the ordered ids that serve it
+  (`TierSetting`: `models`, `priced_only`); a route names a `tier` instead of a
+  `default_model` (the tier's first id is the route's default, the rest precede the route's
+  own `preferred`). `parse_tiers` checks a routable tier's ids against the catalog and a
+  `priced_only` tier's (an embedder: priced, never routed) against the price table, drops the
+  ids a consumer `withheld` (a direct provider with no key; a tier left empty fails the boot),
+  and refuses an unmapped tier, a route naming a `priced_only` tier, or a route setting both
+  `tier` and `default_model`. A route still on `default_model` works and logs one deprecation
+  per load; a routable tier no route names logs one warning.
+  **Served-model rule.** `routed/served.py` maps each endpoint's provider kind and model id to
+  the catalog id it serves (Bedrock region, date and version suffixes dropped; `stub`
+  exempt); a catalog entry whose endpoint runs another model, or whose id cannot be read,
+  fails the settings load and the gateway boot with `INVALID_INPUT` naming both. The routed
+  decision fact carries `endpoint_model` (the endpoint's own model id), `price_basis` and the
+  sink's configured `environment`. `clients/embedding/memo.MemoizedEmbedding`
   embeds a text once per request, so the classifier and the semantic cache share one call.
 - **Routing — adaptive execution.** A `Plan` carries directives as well as endpoints
   (`reasoning_level`, `context_strategy`, `tools`, `max_cost_usd`, `max_latency_ms`,

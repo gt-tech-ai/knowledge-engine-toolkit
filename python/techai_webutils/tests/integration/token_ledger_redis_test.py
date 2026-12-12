@@ -242,7 +242,8 @@ async def test_route_and_refusal_entries_carry_their_fields(
         entries; a refusal that wrote a counter would also eat the budget it reports.
 
     **What it tests:**
-      - a record with a route appends ``route_*`` and ``pricing_model`` fields
+      - a record with a route appends ``route_*``, ``pricing_model`` and ``price_basis``
+        fields; a record without a basis writes no ``price_basis`` field
       - ``record_refusal`` appends one zero-token ``operation=refusal`` entry with the
         step, reason and binding, and leaves no counter hash behind
 
@@ -267,6 +268,7 @@ async def test_route_and_refusal_entries_carry_their_fields(
         output_tokens=1,
         ts=ts,
         pricing_model="anthropic/haiku",
+        price_basis="shadow",
         route=RouteRecord(
             decider="overlord",
             reason="classified",
@@ -290,9 +292,12 @@ async def test_route_and_refusal_entries_carry_their_fields(
     assert entries is not None
     first, refusal = (cast("dict[str, str]", fields) for _, fields in entries)
     assert {
-        k: v for k, v in first.items() if k.startswith("route_") or k == "pricing_model"
+        k: v
+        for k, v in first.items()
+        if k.startswith("route_") or k in {"pricing_model", "price_basis"}
     } == {
         "pricing_model": "anthropic/haiku",
+        "price_basis": "shadow",
         "route_decider": "overlord",
         "route_reason": "classified",
         "route_confidence": "0.5",
@@ -300,6 +305,7 @@ async def test_route_and_refusal_entries_carry_their_fields(
         "route_task_class": "synthesis",
         "route_served_model": "anthropic/haiku",
     }
+    assert "price_basis" not in refusal
     assert (refusal["operation"], refusal["step"], refusal["model"]) == (
         "refusal",
         "generate",

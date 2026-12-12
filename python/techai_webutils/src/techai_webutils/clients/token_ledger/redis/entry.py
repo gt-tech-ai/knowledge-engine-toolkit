@@ -62,7 +62,8 @@ def stream_entry(usage: UsageRecord) -> dict[str, str]:
     """Return the usage stream entry's fields for ``usage``.
 
     The always-present fields first, then the optional ones (``pricing_model``,
-    ``reason``, ``binding`` and the route's) only when set, to keep the stream small.
+    ``price_basis``, ``reason``, ``binding`` and the route's) only when set, to keep
+    the stream small.
 
     Args:
         usage: One call's usage.
@@ -92,6 +93,7 @@ def stream_entry(usage: UsageRecord) -> dict[str, str]:
     }
     optional = {
         "pricing_model": usage.pricing_model,
+        "price_basis": usage.price_basis,
         "reason": usage.reason,
         "binding": usage.binding,
     }

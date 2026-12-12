@@ -22,8 +22,9 @@ workspace and user (``team:<id>``, ``workspace:<id>``, ``user:<id>``):
   ``input_tokens, output_tokens, embed_tokens, cost_usd`` (decimal string),
   ``pricing_version, trace_id, step`` (the pipeline step), ``latency_ms, cache_hit``
   (``1`` or ``0``), ``ts`` (RFC 3339 UTC), plus — only when set — ``pricing_model``,
-  ``reason`` and ``binding`` (a refusal's), and the gateway's route as ``route_decider,
-  route_reason, route_confidence, route_escalated`` (``1`` or ``0``), ``route_task_class,
+  ``price_basis`` (``list``, ``contract`` or ``shadow``), ``reason`` and ``binding`` (a
+  refusal's), and the gateway's route as ``route_decider, route_reason,
+  route_confidence, route_escalated`` (``1`` or ``0``), ``route_task_class,
   route_served_model``. It is trimmed with ``XADD MAXLEN ~``; the durable ledger drains
   it (at-least-once). A refused call (``record_refusal``) is a zero-token entry with
   ``operation=refusal``, model ``none``, its ``step``, ``reason`` and ``binding``; it

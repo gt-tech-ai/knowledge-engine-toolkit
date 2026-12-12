@@ -83,6 +83,12 @@ class RouteDecision:
     """The catalog id (``provider/model``) of the model that served."""
     endpoint: str = ""
     """The endpoint that served."""
+    endpoint_model: str = ""
+    """The provider's own model id the endpoint ran (its ``llm.model``); the catalog id
+    is ``model_id``."""
+    price_basis: str = ""
+    """The basis (``list``, ``contract`` or ``shadow``) of the price that costed the call;
+    empty when the model is unpriced or nothing was served."""
     candidates: tuple[str, ...] = ()
     """The ranked endpoints the plan offered, best first."""
     rejections: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))

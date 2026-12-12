@@ -17,6 +17,10 @@ from techai_webutils.clients.model_gateway import (
 from techai_webutils.clients.model_gateway.builder import ModelGatewayDependencies
 from techai_webutils.clients.model_gateway.routed import RoutedGateway
 from techai_webutils.clients.model_gateway.routed.catalog import ModelCatalog
+from techai_webutils.clients.model_gateway.routed.served import (
+    check_served,
+    served_catalog_id,
+)
 from techai_webutils.clients.model_gateway.routed.settings import (
     CatalogModelSetting,
     EndpointLlmSetting,
@@ -24,7 +28,9 @@ from techai_webutils.clients.model_gateway.routed.settings import (
     PlanCacheSettings,
     RoutedStagesSetting,
     RouteSetting,
+    TierSetting,
 )
+from techai_webutils.core.errors import AppError, ErrorCode
 from techai_webutils.core.types.routing import Route
 from tests.json_path import dig
 
@@ -264,3 +270,173 @@ def test_escalation_and_plan_cache_default_to_todays_behaviour() -> None:
     ).routed_config({}, {})
     assert dig(config.plan_cache, "kind") == "redis"
     assert dig(config.escalation, "enabled") is False
+
+
+@pytest.mark.parametrize(
+    ("kind", "model", "catalog_id"),
+    [
+        (
+            LlmKind.BEDROCK,
+            "us.anthropic.claude-sonnet-4-6",
+            "anthropic/claude-sonnet-4-6",
+        ),
+        (
+            LlmKind.BEDROCK,
+            "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+            "anthropic/claude-haiku-4-5",
+        ),
+        (LlmKind.BEDROCK, "us.anthropic.claude-opus-4-6-v1", "anthropic/claude-opus-4-6"),
+        (LlmKind.ANTHROPIC, "claude-sonnet-5-5", "anthropic/claude-sonnet-5-5"),
+        (LlmKind.OPENAI, "gpt-6.2-sol", "openai/gpt-6.2-sol"),
+        (LlmKind.GOOGLE, "gemini-4-carbon", "google/gemini-4-carbon"),
+        (LlmKind.OLLAMA, "qwen2.5:7b", "ollama/qwen2.5:7b"),
+        (LlmKind.OPENROUTER, "meta/llama-9", "meta/llama-9"),
+    ],
+)
+def test_served_catalog_id_maps_each_provider_model_to_its_catalog_id(
+    kind: LlmKind, model: str, catalog_id: str
+) -> None:
+    """Test the served-model table: the catalog id an endpoint of each kind serves.
+
+    **Why this test is important:**
+      - The served-model rule compares this id with the catalog's key; a wrong row would
+        refuse an honest catalog or admit a lying one.
+
+    **What it tests:**
+      - region prefix, release date and version suffix are dropped from Bedrock ids, and
+        every direct kind prefixes its own family
+
+    Args:
+        kind: The endpoint's provider kind.
+        model: The provider's model id.
+        catalog_id: The catalog id it serves.
+
+    """
+    assert served_catalog_id(kind, model) == catalog_id
+
+
+@pytest.mark.parametrize(
+    ("kind", "model"),
+    [
+        (LlmKind.BEDROCK, "arn:aws:bedrock:us-east-1:1:inference-profile/x"),
+        (LlmKind.OLLAMA, ""),
+        (LlmKind.OPENROUTER, "bare"),
+        (LlmKind.STUB, "anything"),
+    ],
+)
+def test_served_catalog_id_is_none_for_an_id_it_cannot_read(
+    kind: LlmKind, model: str
+) -> None:
+    """Test that an unreadable id, or an exempt kind, has no served catalog id.
+
+    **Why this test is important:**
+      - ``None`` is what makes ``check_served`` refuse an unverifiable entry.
+
+    **What it tests:**
+      - an ARN, an empty model, a bare OpenRouter id and the stub kind return ``None``
+
+    Args:
+        kind: The endpoint's provider kind.
+        model: The provider's model id.
+
+    """
+    assert served_catalog_id(kind, model) is None
+
+
+def test_check_served_refuses_a_mismatch_and_an_unreadable_id_naming_the_entry() -> None:
+    """Test the rule's verdicts: honest passes; a lie or an unreadable id is refused.
+
+    **Why this test is important:**
+      - A mis-declared catalog would bill and report the wrong model; the message must
+        name the entry so the operator can act on one log line.
+
+    **What it tests:**
+      - an honest ollama entry, a stub entry and a matching openai-compatible entry pass
+      - a mismatch and an unparseable Bedrock id raise ``INVALID_INPUT`` naming the
+        catalog id, the endpoint and the served model
+    """
+    check_served("ollama/qwen2.5:7b", "local", LlmKind.OLLAMA, "qwen2.5:7b")
+    check_served("anything/x", "e", LlmKind.STUB, "")
+    check_served("acme/m-1", "e", LlmKind.OPENAI_COMPATIBLE, "m-1")
+
+    with pytest.raises(AppError, match=r"ollama/qwen2.5:7b.*local.*llama3.2:1b") as lie:
+        check_served("ollama/qwen2.5:7b", "local", LlmKind.OLLAMA, "llama3.2:1b")
+    assert lie.value.code is ErrorCode.INVALID_INPUT
+    with pytest.raises(AppError, match=r"cannot tell.*a/b.*prod"):
+        check_served("a/b", "prod", LlmKind.BEDROCK, "arn:aws:bedrock:x")
+    with pytest.raises(AppError, match=r"acme/m-1.*e"):
+        check_served("acme/m-1", "e", LlmKind.OPENAI_COMPATIBLE, "other")
+
+
+def test_routed_config_refuses_a_catalog_entry_its_endpoint_does_not_serve() -> None:
+    """Test the served-model rule at the settings load.
+
+    **Why this test is important:**
+      - The settings load is the first place a consumer's catalog is assembled; a lying
+        entry must fail there, naming the entry, not only at the gateway boot.
+
+    **What it tests:**
+      - a catalog id ``ollama/qwen2.5:7b`` whose endpoint runs ``llama3.2:1b`` fails
+        ``routed_config`` with ``INVALID_INPUT`` naming the catalog id and the endpoint
+      - the honest entry assembles
+    """
+
+    def entry(model: str) -> dict[str, CatalogModelSetting]:
+        """Return a one-entry typed catalog served by ollama ``model``.
+
+        Args:
+            model: The model the endpoint runs.
+
+        Returns:
+            The typed catalog.
+
+        """
+        return _catalog({
+            "ollama/qwen2.5:7b": {
+                "capabilities": {"context_tokens": 1000, "max_output": 100},
+                "quality": 0.5,
+                "ttft_ms": 100,
+                "endpoints": [
+                    {"name": "local", "llm": {"kind": "ollama", "model": model}}
+                ],
+            }
+        })
+
+    stages = RoutedStagesSetting()
+    assert stages.routed_config(entry("qwen2.5:7b"), {}).catalog
+    with pytest.raises(AppError, match=r"ollama/qwen2.5:7b endpoint local") as caught:
+        _ = stages.routed_config(entry("llama3.2:1b"), {})
+    assert caught.value.code is ErrorCode.INVALID_INPUT
+
+
+def test_tier_settings_load_and_refuse_a_malformed_tier() -> None:
+    """Test that tiers load from settings, including a priced-only one, and fail loudly.
+
+    **Why this test is important:**
+      - Tiers are hand-written YAML; an empty list or a typo must fail the settings load
+        naming its path, and the tiers must reach the ``RoutedConfig`` the gateway boots.
+
+    **What it tests:**
+      - a ``quality`` tier and a ``priced_only`` ``embed`` tier reach ``routed_config``
+      - an empty ``models`` list and an unknown key raise ``ValidationError``
+      - a route's ``tier`` is carried to its raw mapping
+    """
+    tiers = {
+        "quality": TierSetting.model_validate({"models": ["ollama/qwen2.5:7b"]}),
+        "embed": TierSetting.model_validate({
+            "models": ["ollama/nomic-embed-text"],
+            "priced_only": True,
+        }),
+    }
+    config = RoutedStagesSetting().routed_config(
+        {}, {"generate": RouteSetting(tier="quality")}, tiers
+    )
+
+    assert config.tiers == {
+        "quality": {"models": ["ollama/qwen2.5:7b"], "priced_only": False},
+        "embed": {"models": ["ollama/nomic-embed-text"], "priced_only": True},
+    }
+    assert dig(config.routes, "generate", "tier") == "quality"
+    for bad in ({"models": []}, {"models": ["a"], "colour": 1}):
+        with pytest.raises(ValidationError):
+            _ = TierSetting.model_validate(bad)

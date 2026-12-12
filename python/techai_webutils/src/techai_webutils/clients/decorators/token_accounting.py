@@ -61,7 +61,7 @@ from techai_webutils.core.interfaces.token_ledger import (
     describe_binding,
 )
 from techai_webutils.foundation.logger.logger import get_logger
-from techai_webutils.foundation.tokens.cost import estimate_cost
+from techai_webutils.foundation.tokens.cost import estimate_cost, price_basis_of
 from techai_webutils.foundation.tokens.policy import BudgetPolicy, decide
 
 if TYPE_CHECKING:
@@ -182,6 +182,7 @@ def usage_from_llm(
         latency_ms=options.latency_ms,
         route=options.route,
         pricing_model=priced_as if priced_as != model else "",
+        price_basis=price_basis_of(priced_as, prices) or "",
     )
 
 

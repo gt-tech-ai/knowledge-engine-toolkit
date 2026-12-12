@@ -24,6 +24,17 @@ def _empty() -> Mapping[str, object]:
 
 
 @dataclass(frozen=True, slots=True)
+class Tier:
+    """A capability tier: the catalog (or priced) ids that serve it, best first."""
+
+    models: tuple[str, ...]
+    """The ids in preference order; a route on the tier plans onto them."""
+    priced_only: bool = False
+    """Whether the tier names models the gateway prices but never routes to (an embedder);
+    no route may name it, and its ids need a price, not a catalog entry."""
+
+
+@dataclass(frozen=True, slots=True)
 class RoutedConfig:
     """The ``routed`` kind's configuration: catalog.
 
@@ -33,7 +44,10 @@ class RoutedConfig:
     catalog: Mapping[str, object] = field(default_factory=_empty)
     """Model id → capabilities, priors and endpoints (validated at boot)."""
     routes: Mapping[str, object] = field(default_factory=_empty)
-    """Route name → default model, preferred models and classifier exemplars."""
+    """Route name → tier or default model, preferred models and classifier exemplars."""
+    tiers: Mapping[str, object] = field(default_factory=_empty)
+    """Tier name → ``{models: [ids…], priced_only: bool}`` (validated at boot); a route
+    names a tier instead of a ``default_model``."""
     default_route: str = ""
     """The route a step with no route of its own uses; empty makes that an error."""
     planner: Mapping[str, object] = field(default_factory=_empty)

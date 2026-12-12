@@ -544,3 +544,59 @@ def test_factory_forwards_the_checker_and_the_plan_cache_store(
 
     assert isinstance(gateway, RoutedGateway)
     assert excinfo.value.code == ErrorCode.INVALID_INPUT
+
+
+@pytest.mark.asyncio
+async def test_a_route_on_a_tier_serves_the_tiers_first_model_and_withheld_ids_drop(
+    catalog_raw: dict[str, object],
+) -> None:
+    """Test that the gateway boots on tiers and serves a tier route from its models.
+
+    **Why this test is important:**
+      - A tier is the deployment's one place to say which models serve a capability; the
+        booted gateway must plan a route onto the tier, not onto a ``default_model``.
+
+    **What it tests:**
+      - ``generate`` on tier ``quality`` (``[anthropic/sonnet, anthropic/haiku]``) serves
+        Sonnet; with Sonnet withheld it serves Haiku
+
+    Args:
+        catalog_raw: A catalog: Sonnet (two regions), Haiku.
+
+    """
+
+    def build(withheld: frozenset[str]) -> RoutedGateway:
+        """Build a gateway whose ``generate`` route names tier ``quality``.
+
+        Args:
+            withheld: Ids the consumer dropped.
+
+        Returns:
+            The gateway.
+
+        """
+        gateway = new_model_gateway_from_config(
+            GatewayConfig(
+                kind=GatewayKind.ROUTED,
+                routed=RoutedConfig(
+                    catalog=catalog_raw,
+                    routes={"generate": {"tier": "quality"}},
+                    tiers={
+                        "quality": {"models": ["anthropic/sonnet", "anthropic/haiku"]}
+                    },
+                    default_route="generate",
+                ),
+            ),
+            options=ModelGatewayDependencies(
+                provider_factory=lambda llm: StubLlmProvider(llm.model),
+                context_provider=lambda: RouteContext(step="generate"),
+                withheld_ids=withheld,
+            ),
+        )
+        assert isinstance(gateway, RoutedGateway)
+        return gateway
+
+    ctx = RouteContext(step="generate")
+    assert (await build(frozenset()).resolve(ctx)).model_name() == "sonnet-use1"
+    kept = await build(frozenset({"anthropic/sonnet"})).resolve(ctx)
+    assert kept.model_name() == "haiku-use1"

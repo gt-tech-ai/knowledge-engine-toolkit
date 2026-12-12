@@ -10,7 +10,9 @@ reaching the gateway as an untyped ``dict``:
   CatalogModelSetting]``), with its ``CapabilitiesSetting`` and ``CatalogEndpointSetting``
   list; each endpoint's ``llm`` is an ``EndpointLlmSetting`` whose unset fields a consumer
   may fill from its own LLM defaults (``with_llm_defaults``).
-- ``RouteSetting`` is one route (``routes: dict[str, RouteSetting]``).
+- ``RouteSetting`` is one route (``routes: dict[str, RouteSetting]``); ``TierSetting`` is
+  one capability tier (``tiers: dict[str, TierSetting]``) a route names instead of a
+  ``default_model``.
 - ``RoutedStagesSetting`` is every other ``RoutedConfig`` field (the default route, the
   stage blocks, the objective and the failover bounds); ``routed_config`` assembles the
   three into a ``RoutedConfig``.
@@ -29,7 +31,12 @@ from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from techai_webutils.clients.model_gateway.routed.catalog import (
+    NOT_WITHHELD,
+    drop_withheld,
+)
 from techai_webutils.clients.model_gateway.routed.config import RoutedConfig
+from techai_webutils.clients.model_gateway.routed.served import check_served
 from techai_webutils.core.types.llm import LlmKind
 from techai_webutils.core.types.routing import Route
 
@@ -206,14 +213,32 @@ class CatalogModelSetting(BaseModel):
         return raw
 
 
+class TierSetting(BaseModel):
+    """One capability tier (keyed by its name): the models that serve it, best first."""
+
+    model_config: ClassVar[ConfigDict] = _STRICT
+    """Strict validation, shared by every setting here (``_STRICT``)."""
+
+    models: tuple[str, ...] = Field(min_length=1)
+    """The ids in preference order (catalog ids, or priced ids for a ``priced_only``
+    tier)."""
+    priced_only: bool = False
+    """Whether the tier names models the gateway prices but never routes to, such as
+    embedders; no route may name such a tier."""
+
+
 class RouteSetting(BaseModel):
     """One route (keyed by its name): the models that serve a task class."""
 
     model_config: ClassVar[ConfigDict] = _STRICT
     """Strict validation, shared by every setting here (``_STRICT``)."""
 
+    tier: str = ""
+    """The capability tier whose models serve the route (``RoutedStagesSetting.tiers``);
+    set instead of ``default_model``."""
     default_model: str = ""
-    """The catalog id that serves the route when nothing else decides."""
+    """The catalog id that serves the route when nothing else decides. Deprecated: name
+    a ``tier``."""
     preferred: tuple[str, ...] = ()
     """Catalog ids in preference order, after ``default_model``."""
     exemplars: tuple[str, ...] = ()
@@ -319,22 +344,43 @@ class RoutedStagesSetting(BaseModel):
         self,
         catalog: dict[str, CatalogModelSetting],
         routes: dict[str, RouteSetting],
+        tiers: dict[str, TierSetting] | None = None,
+        *,
+        withheld: frozenset[str] = NOT_WITHHELD,
     ) -> RoutedConfig:
         """Return the ``RoutedConfig`` of ``catalog``, ``routes`` and these stages.
 
-        Cross-entry checks (a route naming a model outside the catalog, an unpriced model,
-        an unknown stage kind) stay with the gateway, which runs them at boot.
+        Each endpoint whose ``llm`` names its own kind and model must serve its catalog
+        id (the served-model rule), so a lying catalog fails the settings load. Endpoints
+        that inherit their kind are checked by the gateway at boot, with the other
+        cross-entry checks (a route naming a model outside the catalog, an unpriced
+        model, an unknown stage kind).
 
         Args:
             catalog: The catalog models, by id.
             routes: The routes, by name.
+            tiers: The capability tiers, by name; ``None`` configures none.
+            withheld: Ids the consumer dropped (a direct provider with no key); they are
+                removed from every tier.
 
         Returns:
-            The ``RoutedConfig`` of ``catalog``, ``routes`` and these stages.
+            The ``RoutedConfig`` of ``catalog``, ``routes``, ``tiers`` and these stages.
 
         """
+        for model_id, model in catalog.items():
+            for endpoint in model.endpoints:
+                llm = endpoint.llm
+                if llm.kind is not None and llm.model is not None:
+                    check_served(model_id, endpoint.name, llm.kind, llm.model)
         return cast("Callable[..., RoutedConfig]", RoutedConfig)(
             catalog={model_id: m.as_mapping() for model_id, m in catalog.items()},
             routes={name: r.model_dump(mode="json") for name, r in routes.items()},
+            tiers={
+                name: {
+                    "models": list(drop_withheld(name, t.models, withheld)),
+                    "priced_only": t.priced_only,
+                }
+                for name, t in (tiers or {}).items()
+            },
             **cast("dict[str, object]", self.model_dump()),
         )

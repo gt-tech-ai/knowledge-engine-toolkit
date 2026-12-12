@@ -30,14 +30,17 @@ CUBE = "route_decisions"
 class AnalyticsRouteDecisionSink:
     """Publishes each decision as a ``route_decisions`` fact."""
 
-    def __init__(self, facts: FactPublisher) -> None:
-        """Bind the fact publisher.
+    def __init__(self, facts: FactPublisher, *, environment: str = "") -> None:
+        """Bind the fact publisher and the environment the facts are stamped with.
 
         Args:
             facts: Publishes each decision as a fact.
+            environment: The deployment environment each fact names (an ``environment``
+                dim); empty adds none.
 
         """
         self._facts = facts
+        self._environment = environment
 
     def record(self, decision: RouteDecision, ctx: RouteContext) -> None:
         """Publish ``decision`` as one fact under ``ctx``'s tenant.
@@ -80,6 +83,15 @@ class AnalyticsRouteDecisionSink:
             "shadow": "true" if decision.shadow else "false",
             "workspace": ctx.workspace_id,
             "step": ctx.step,
+        }
+        dims |= {
+            key: value
+            for key, value in (
+                ("endpoint_model", decision.endpoint_model),
+                ("price_basis", decision.price_basis),
+                ("environment", self._environment),
+            )
+            if value
         }
         if decision.agreed is not None:
             dims["agreed"] = "true" if decision.agreed else "false"

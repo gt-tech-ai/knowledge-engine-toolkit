@@ -36,7 +36,7 @@ from techai_webutils.core.interfaces.token_ledger import (
     UsageRecord,
     UsageScope,
 )
-from techai_webutils.foundation.tokens.cost import ModelPrice, PriceTable
+from techai_webutils.foundation.tokens.cost import ModelPrice, PriceBasis, PriceTable
 from techai_webutils.foundation.tokens.policy import BudgetPolicy, Enforcement
 
 if TYPE_CHECKING:
@@ -48,7 +48,12 @@ _SCOPE = UsageScope(org_id="org-1", workspace_id="ws-1", user_id="u-1")
 _PRICES = PriceTable(
     prices={
         "sonnet": ModelPrice(Decimal("0.003"), Decimal("0.015"), Decimal("0.0001")),
-        "anthropic/haiku": ModelPrice(Decimal("0.001"), Decimal("0.005"), Decimal(0)),
+        "anthropic/haiku": ModelPrice(
+            Decimal("0.001"),
+            Decimal("0.005"),
+            Decimal(0),
+            basis=PriceBasis.SHADOW,
+        ),
     },
     version="v1",
 )
@@ -193,7 +198,7 @@ async def test_records_usage_after_success_from_llm_response() -> None:
     **What it tests:**
       - the response is returned unchanged
       - exactly one ``UsageRecord`` with the scope, model, call kind, step, tokens, cost
-        and pricing version
+        pricing version and price basis
     """
     inner, ledger = _llm(), _ledger()
 
@@ -211,6 +216,7 @@ async def test_records_usage_after_success_from_llm_response() -> None:
         pricing_version="v1",
         trace_id="",
         step="generate",
+        price_basis="list",
     )
 
 
@@ -605,6 +611,8 @@ async def test_gateway_route_is_recorded_and_the_catalog_id_prices_the_call() ->
         decider, reason, confidence, escalation, task class and served model
       - the cost uses the price of the catalog id (``pricing_model``), not ``model``
       - a decision left by an earlier call is not attributed to a call no gateway served
+      - the record's ``price_basis`` is the basis of the price that costed the call:
+        ``shadow`` for the catalog id, ``list`` for a plain call
     """
     inner, ledger = _llm(), _ledger()
 
@@ -654,11 +662,13 @@ async def test_gateway_route_is_recorded_and_the_catalog_id_prices_the_call() ->
     )
     assert (record.model, record.pricing_model) == ("sonnet", "anthropic/haiku")
     assert record.cost_usd == Decimal("0.000110")
+    assert record.price_basis == "shadow"
 
     plain, plain_ledger = _llm(), _ledger()
     _ = await _proxy(plain, plain_ledger).complete(_MESSAGES)
     assert _recorded(plain_ledger).route is None
     assert not _recorded(plain_ledger).pricing_model
+    assert _recorded(plain_ledger).price_basis == "list"
 
 
 def test_call_kind_values_are_the_stream_operation_names() -> None:

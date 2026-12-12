@@ -11,7 +11,13 @@ from hypothesis import strategies as st
 
 from techai_webutils.core.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.token_ledger import UsageRecord, UsageScope
-from techai_webutils.foundation.tokens.cost import ModelPrice, PriceTable, cost_of
+from techai_webutils.foundation.tokens.cost import (
+    ModelPrice,
+    PriceBasis,
+    PriceTable,
+    cost_of,
+    price_basis_of,
+)
 
 _EXPECTED_EXPONENT = -6
 
@@ -132,3 +138,25 @@ def test_unknown_model_raises() -> None:
 
     assert caught.value.code is ErrorCode.INVALID_INPUT
     assert caught.value.details == {"model": "gpt-unknown", "pricing_version": "2026-10"}
+
+
+def test_price_basis_of_reports_the_basis_of_a_priced_model_and_none_otherwise() -> None:
+    """A price's basis is readable by model id; an unpriced model has none.
+
+    Why this test is important:
+        The ledger records what kind of number each cost is; a shadow price must not
+        be mistaken for a billed one, and a default price is a list price.
+
+    What it tests:
+        ``price_basis_of`` returns the declared basis, ``LIST`` when none is declared,
+        and ``None`` for an unpriced model.
+    """
+    shadow = ModelPrice(Decimal(1), Decimal(1), Decimal(0), basis=PriceBasis.SHADOW)
+    table = PriceTable(
+        prices={"nova-lite": _TABLE.prices["nova-lite"], "local": shadow},
+        version="v",
+    )
+
+    assert price_basis_of("local", table) is PriceBasis.SHADOW
+    assert price_basis_of("nova-lite", table) is PriceBasis.LIST
+    assert price_basis_of("missing", table) is None

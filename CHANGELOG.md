@@ -4,6 +4,29 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.101] - 2026-12-12
+
+### Added
+
+- Python (`techai-webutils` 0.23.0): a price carries a `basis` (`list`, `contract`,
+  `shadow`; default `list`), read with `price_basis_of`. A `UsageRecord` and its Redis
+  usage-stream entry carry `price_basis` of the price that costed the call (omitted when
+  the model is unpriced).
+- Python: routed capability tiers. `routed.tiers` maps a tier to its ordered ids
+  (`priced_only: true` for models that are priced but never routed, such as embedders); a
+  route names a `tier`. `ModelGatewayDependencies.withheld_ids` drops ids a consumer
+  withheld from every tier.
+- Python: the served-model rule. A catalog entry whose endpoint serves another model, or
+  whose id cannot be read, fails the settings load and the gateway boot with
+  `INVALID_INPUT`. `stub` endpoints are exempt.
+- Python: the routed decision fact carries `endpoint_model`, `price_basis` and, from the
+  sink's new `environment` key, `environment`.
+
+### Deprecated
+
+- Python: a route naming `default_model` without a `tier` works for this release and logs
+  one warning per load; name a tier instead. It is removed in a later release.
+
 ## [0.0.100] - 2026-12-11
 
 ### Fixed
