@@ -26,7 +26,7 @@ func opDesc(
 ) types.OperationDescriptor {
 	return types.OperationDescriptor{
 		Name: name, Group: name, Summary: name, SafetyClass: class,
-		Lifecycle: lc, Timeout: time.Minute,
+		Lifecycle: lc, Timeout: time.Minute, TimeoutWhen: nil,
 	}
 }
 

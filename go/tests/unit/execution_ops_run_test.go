@@ -30,6 +30,18 @@ func funcRegistry(
 ) *ops.Registry {
 	t.Helper()
 
+	return funcRegistryWith(t, duration, nil, runs)
+}
+
+// funcRegistryWith is funcRegistry whose ops also carry the timeout overrides when.
+func funcRegistryWith(
+	t *testing.T,
+	duration time.Duration,
+	when []types.TimeoutOverride,
+	runs map[string]runFunc,
+) *ops.Registry {
+	t.Helper()
+
 	ctrl := gomock.NewController(t)
 	descs := make([]types.OperationDescriptor, 0, 1+len(runs))
 
@@ -43,6 +55,7 @@ func funcRegistry(
 		desc := opDesc(name, types.SafetyReadOnly, types.OpLifecycleBounded)
 
 		desc.Timeout = duration
+		desc.TimeoutWhen = when
 		descs = append(descs, desc)
 		builders[name] = func(
 			desc types.OperationDescriptor,

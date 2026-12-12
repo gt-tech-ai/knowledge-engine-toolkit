@@ -4,6 +4,18 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [Unreleased]
+
+### Added
+
+- Go: per-input operation timeouts. `types.OperationDescriptor.TimeoutWhen`
+  (`timeout_when: [{when: <bool input>, timeout: <duration>}]`) bounds a run whose named
+  boolean input is true by the override instead of `timeout`, so one operation can serve a
+  bounded start and a long foreground session. Overrides are positive, name an input, and
+  name it once (`Validate`); `TimeoutFor(input)` and `Timeouts()` expose the choice, and the
+  registry builds one decorator chain per bound. A typed (non-map) input runs under
+  `timeout`. No Python mirror.
+
 ## [0.0.101] - 2026-12-12
 
 ### Added

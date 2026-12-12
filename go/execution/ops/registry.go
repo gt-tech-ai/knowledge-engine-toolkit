@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
@@ -19,8 +20,9 @@ type Registry struct {
 	known map[string]bool
 	// ops maps each admitted operation's name to it.
 	ops map[string]interfaces.Operation
-	// chains maps each admitted operation's name to its decorator chain.
-	chains map[string]decorate.OpMiddleware
+	// chains maps each admitted operation's name to its decorator chain under each bound
+	// a run may get (its timeout and each timeout_when override's).
+	chains map[string]map[time.Duration]decorate.OpMiddleware
 	// holder names who holds the working-tree slot; empty when it is free.
 	holder string
 	// list is the admitted operations sorted by name.
@@ -168,14 +170,16 @@ func (s *Reservation) free() {
 	})
 }
 
-// exec runs the admitted operation named name under its decorator chain.
+// exec runs the admitted operation named name under its decorator chain for the bound
+// input selects (the descriptor's TimeoutFor).
 func (r *Registry) exec(
 	ctx context.Context, name string, input any, obs interfaces.ExecutionObserver,
 ) error {
 	operation := r.ops[name]
+	operationDescriptor := operation.Descriptor()
 	_, err := decorate.Exec(
 		ctx,
-		r.chains[name],
+		r.chains[name][operationDescriptor.TimeoutFor(input)],
 		name,
 		func(ctx context.Context) (struct{}, error) {
 			return struct{}{}, operation.Run(ctx, input, obs)
