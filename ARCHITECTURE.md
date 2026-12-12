@@ -1825,7 +1825,17 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   with per-case results and baseline regressions; `report_eval_telemetry`, the one place a
   report becomes the `eval_score` histogram `{model, prompt_version, grader, mode}` and,
   per baselined grader, the `eval_score_drift` gauge `{model, prompt_version, grader}`,
-  fail-open). Go's `foundation/dataset` (the YAML data loader) is unrelated.
+  fail-open). **Ungraded cases.** A grader that cannot grade a case (the `code` checks
+  `exact_match` and `citation_*` without their `expected` key; the `llm_judge` reference
+  rubric without `reference_answer`, which never calls the model) returns
+  `GradeResult.abstain(...)` (`graded=False`, score 0.0, not passed). `composite` renormalizes
+  its weights over graded children (all ungraded: ungraded); `ThresholdEvaluator` combines
+  graded grades only (`EvalResult.graded`); `run_eval` rates over graded cases, so
+  `EvalReport.pass_rate` and `mean_score` are `float | None` (`None`: no case graded) beside
+  `EvalReport.graded`; ungraded grades are counted in `eval_ungraded_total` instead of
+  `eval_score`, online samples count `outcome=ungraded` and leave the EWMA alone, and the
+  gate reads a `None` pass rate as the failure "offline parity: no graded cases". Go's
+  `foundation/dataset` (the YAML data loader) is unrelated.
 - **Eval-gated promotion:** `core/interfaces/eval_gate.py` (`EvalGate.check(candidate) ->
   GateDecision{passed, offline_pass_rate, online_pass_rate, threshold, reason}`,
   `OnlinePassRateSource.pass_rate(candidate, window)`, `OfflineEvalRun`) and

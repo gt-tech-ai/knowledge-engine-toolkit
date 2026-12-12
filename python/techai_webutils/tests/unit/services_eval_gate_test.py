@@ -41,11 +41,11 @@ _FAILING = 0.6
 """A pass rate below the threshold."""
 
 
-def _report(pass_rate: float, regressions: tuple[str, ...] = ()) -> EvalReport:
+def _report(pass_rate: float | None, regressions: tuple[str, ...] = ()) -> EvalReport:
     """Return an offline report with ``pass_rate`` and ``regressions``.
 
     Args:
-        pass_rate: The run's pass rate.
+        pass_rate: The run's pass rate; ``None`` when no case was graded.
         regressions: Ids of cases that regressed against the baseline.
 
     Returns:
@@ -153,6 +153,11 @@ async def test_threshold_gate_passes_when_both_checks_reach_the_threshold() -> N
             ("offline parity: 1 case(s) regressed against the baseline",),
         ),
         (
+            _report(None),
+            _PASSING,
+            ("offline parity: no graded cases",),
+        ),
+        (
             _report(_PASSING),
             _FAILING,
             ("online canary: pass rate 0.60 below threshold 0.80",),
@@ -171,7 +176,14 @@ async def test_threshold_gate_passes_when_both_checks_reach_the_threshold() -> N
             ),
         ),
     ],
-    ids=["offline-low", "offline-regressed", "online-low", "online-empty", "both"],
+    ids=[
+        "offline-low",
+        "offline-regressed",
+        "offline-ungraded",
+        "online-low",
+        "online-empty",
+        "both",
+    ],
 )
 async def test_threshold_gate_blocks_and_names_each_failed_check(
     report: EvalReport, online_rate: float | None, reasons: tuple[str, ...]
@@ -184,9 +196,10 @@ async def test_threshold_gate_blocks_and_names_each_failed_check(
         pass.
 
     What it tests:
-        - Each failing check (offline below threshold, an offline regression, online
-          below threshold, no online samples) gives ``passed=False`` and a reason that
-          names exactly the checks that failed, joined in order.
+        - Each failing check (offline below threshold, an offline regression, a run with
+          no graded case, online below threshold, no online samples) gives
+          ``passed=False`` and a reason that names exactly the checks that failed,
+          joined in order.
 
     Args:
         report: The offline eval report.

@@ -481,3 +481,29 @@ def test_options_reject_an_invalid_rate_or_cap(rate: float, inflight: int) -> No
             max_inflight=inflight,
         )
     assert caught.value.code is ErrorCode.INVALID_INPUT
+
+
+@pytest.mark.asyncio
+async def test_ungraded_sample_is_counted_and_leaves_the_pass_rate_alone() -> None:
+    """A sample the grader left ungraded moves no gauge and publishes no fact.
+
+    Why this test is important:
+        A grade of 0.0 for a call nobody could grade would drag the pass-rate EWMA and
+        read as a live regression.
+
+    What it tests:
+        A passing sample then an ungraded one: the gauge was set once (1.0), the second
+        is counted ``outcome=ungraded`` (not ``graded``), and one fact was published.
+    """
+    rig = _Rig()
+    gauge = cast("MagicMock", cast("MagicMock", rig.metrics.gauge).return_value)
+
+    _ = await rig.answer()
+    await rig.proxy.drain()
+    rig.grade_call.return_value = GradeResult.abstain("judge", "no reference")
+    _ = await rig.answer()
+    await rig.proxy.drain()
+
+    assert cast("MagicMock", gauge.set).call_count == 1
+    assert (rig.counted("graded"), rig.counted("ungraded")) == (1, 1)
+    assert cast("MagicMock", rig.facts.publish).call_count == 1

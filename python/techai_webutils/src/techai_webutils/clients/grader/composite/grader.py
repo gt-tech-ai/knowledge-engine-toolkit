@@ -5,6 +5,11 @@ scores, with equal weights when none are configured. The output passes when ever
 required child passes (every child when none is marked required). The rationale names
 each failing child by its aspect. A child that raises does not abort the others: it
 becomes a failing component scored 0, ``grader error: <code>``, and is logged once.
+
+A child that leaves the case ungraded (``GradeResult.graded`` is ``False``) is left out:
+the weights renormalize over the graded children, only a graded required child must pass,
+and the rationale names the ungraded aspects. When every child is ungraded so is the
+composite.
 """
 
 from __future__ import annotations
@@ -64,8 +69,9 @@ class CompositeGrader(Grader):
             output: What the system under test produced for ``case``.
 
         Returns:
-            The weighted score, the AND of the required children, the failing children's
-            rationales, and each child's verdict in ``components``.
+            The weighted score over the graded children, the AND of the graded required
+            children, the failing and ungraded children's rationales, and each child's
+            verdict in ``components``; not graded when no child graded the case.
 
         """
         results = list(
@@ -79,15 +85,27 @@ class CompositeGrader(Grader):
         labelled = list(
             zip((aspect for aspect, _ in self._children), results, strict=True)
         )
-        total = sum(self._weights.values())
-        score = sum(self._weights[aspect] * r.score for aspect, r in labelled) / total
-        passed = all(r.passed for aspect, r in labelled if aspect in self._required)
-        failing = [f"{aspect}: {r.rationale}" for aspect, r in labelled if not r.passed]
+        ungraded = [f"{aspect}: {r.rationale}" for aspect, r in labelled if not r.graded]
+        graded = [(aspect, r) for aspect, r in labelled if r.graded]
+        if not graded:
+            return GradeResult(
+                NAME,
+                0.0,
+                passed=False,
+                rationale="; ".join(ungraded),
+                components=tuple(results),
+                graded=False,
+            )
+        total = sum(self._weights[aspect] for aspect, _ in graded)
+        score = sum(self._weights[aspect] * r.score for aspect, r in graded) / total
+        passed = all(r.passed for aspect, r in graded if aspect in self._required)
+        failing = [f"{aspect}: {r.rationale}" for aspect, r in graded if not r.passed]
+        notes = [f"ungraded {u}" for u in ungraded]
         return GradeResult(
             NAME,
             score,
             passed=passed,
-            rationale="; ".join(failing) or "every component passed",
+            rationale="; ".join([*failing, *notes]) or "every component passed",
             components=tuple(results),
         )
 

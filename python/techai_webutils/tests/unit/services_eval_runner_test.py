@@ -18,6 +18,7 @@ from techai_webutils.core.interfaces.drift import (
 from techai_webutils.core.interfaces.evaluator import EvalReport, EvalResult
 from techai_webutils.core.interfaces.grader import EvalOutput, Grader, GradeResult
 from techai_webutils.core.interfaces.metrics import (
+    MetricCounter,
     MetricGauge,
     MetricHistogram,
     MetricsProvider,
@@ -216,16 +217,16 @@ async def test_run_eval_rejects_a_baseline_from_another_dataset_version() -> Non
 
 
 @pytest.mark.asyncio
-async def test_an_empty_dataset_reports_zero_rates() -> None:
-    """Test that a run over no cases reports zeros rather than dividing by zero.
+async def test_an_empty_dataset_reports_no_rates() -> None:
+    """Test that a run over no cases reports no rates rather than dividing by zero.
 
     **Why this test is important:**
       - An empty dataset is a misconfiguration the gate must see as a failure, not a
         crash and not a perfect score.
 
     **What it tests:**
-      - no cases → ``results == ()``, ``pass_rate == 0.0``, ``mean_score == 0.0``,
-        ``per_grader == {}``
+      - no cases → ``results == ()``, ``pass_rate is None``, ``mean_score is None``,
+        ``graded == 0``, ``per_grader == {}``
     """
     report = await run_eval(
         _dataset(),
@@ -234,7 +235,8 @@ async def test_an_empty_dataset_reports_zero_rates() -> None:
         ThresholdEvaluator(pass_threshold=_THRESHOLD),
     )
 
-    assert (report.results, report.pass_rate, report.mean_score) == ((), 0.0, 0.0)
+    assert (report.results, report.pass_rate, report.mean_score) == ((), None, None)
+    assert report.graded == 0
     assert dict(report.per_grader) == {}
 
 
@@ -385,3 +387,109 @@ async def test_drift_emission_error_does_not_propagate() -> None:
     assert after_metrics == plain
     assert after_detector == plain
     cast("MagicMock", gauge.set).assert_not_called()
+
+
+def _abstaining(name: str, *ungraded: str) -> Grader:
+    """Return a mocked grader that leaves the cases ``ungraded`` ungraded.
+
+    Every other case scores 1.0 for ``ok`` and 0.0 for anything else.
+
+    Args:
+        name: The grader's name.
+        *ungraded: The ids of the cases it cannot grade.
+
+    Returns:
+        The mocked grader.
+
+    """
+
+    def grade(case: EvalCase, output: EvalOutput) -> GradeResult:
+        """Abstain on an ungraded case, else score the output.
+
+        Args:
+            case: The case.
+            output: The system's output.
+
+        Returns:
+            The verdict.
+
+        """
+        if case.id in ungraded:
+            return GradeResult.abstain(name, f"{case.id} has no reference")
+        score = 1.0 if output.answer == "ok" else 0.0
+        return GradeResult(name, score, passed=score >= _THRESHOLD, rationale=case.id)
+
+    grader = MagicMock(spec=Grader)
+    grader.grade = AsyncMock(side_effect=grade)
+    return grader
+
+
+@pytest.mark.asyncio
+async def test_run_eval_rates_over_graded_cases_only() -> None:
+    """Test that ungraded cases are in no rate, mean, per-grader mean or regression.
+
+    **Why this test is important:**
+      - A case no grader could grade must not read as a failure (a 0 in the mean) or a
+        pass; the gate reads these rates to promote or block.
+
+    **What it tests:**
+      - one pass, one fail and one ungraded case → ``pass_rate 0.5``, ``mean_score 0.5``,
+        ``graded 2``, per-grader mean over the two graded, three results kept
+      - a case that passed in the baseline but is ungraded now is not a regression
+      - every case ungraded → ``pass_rate None``, ``mean_score None``, ``graded 0``
+    """
+    evaluator = ThresholdEvaluator(pass_threshold=_THRESHOLD)
+    report = await run_eval(
+        _dataset("c1", "c2", "c3"),
+        AsyncMock(side_effect=_answer),
+        [_abstaining("a", "c3")],
+        evaluator,
+        baseline=_baseline("c1", "c3"),
+    )
+    nothing = await run_eval(
+        _dataset("c1", "c3"),
+        AsyncMock(side_effect=_answer),
+        [_abstaining("a", "c1", "c3")],
+        evaluator,
+    )
+
+    assert (report.pass_rate, report.mean_score, report.graded) == (0.5, 0.5, 2)
+    assert dict(report.per_grader) == {"a": 0.5}
+    assert [r.graded for r in report.results] == [True, True, False]
+    assert report.regressions == ()
+    assert (nothing.pass_rate, nothing.mean_score, nothing.graded) == (None, None, 0)
+
+
+@pytest.mark.asyncio
+async def test_telemetry_counts_ungraded_grades_and_never_observes_them() -> None:
+    """Test that an ungraded grade is counted, not observed in ``eval_score``.
+
+    **Why this test is important:**
+      - A 0.0 observation for a case nobody could grade would drag the score
+        distribution and trip the drift gauge.
+
+    **What it tests:**
+      - ``eval_ungraded_total`` is incremented once for the ungraded grade under the
+        run's labels, and the histogram holds only the graded observation
+    """
+    metrics, histogram, _ = _metrics()
+    counter = cast("MagicMock", create_autospec(MetricCounter, instance=True))
+    cast("MagicMock", metrics.counter).return_value = counter
+    telemetry = EvalTelemetry(
+        metrics=cast("MetricsProvider", metrics),
+        key=DriftKey(model="m-1", grader="", prompt_version="p-2", dataset="golden"),
+    )
+    report = await run_eval(
+        _dataset("c1", "c3"),
+        AsyncMock(side_effect=_answer),
+        [_abstaining("a", "c3")],
+        ThresholdEvaluator(pass_threshold=_THRESHOLD),
+    )
+
+    report_eval_telemetry(report, telemetry)
+
+    labels = {"model": "m-1", "prompt_version": "p-2", "mode": "offline"}
+    cast("MagicMock", counter.inc).assert_called_once_with(1.0, grader="a", **labels)
+    cast("MagicMock", histogram.observe).assert_called_once_with(
+        1.0, grader="a", **labels
+    )

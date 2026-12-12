@@ -228,3 +228,30 @@ def test_judge_model_config_defaults_to_the_stub() -> None:
     assert GraderConfig().judge_llm.kind is LlmKind.STUB
     judge = LlmConfig(kind=LlmKind.BEDROCK, model="cheap-judge")
     assert GraderConfig(kind=GraderKind.LLM_JUDGE, judge_llm=judge).judge_llm == judge
+
+
+@pytest.mark.asyncio
+async def test_a_reference_rubric_leaves_a_case_without_a_reference_ungraded() -> None:
+    """Test that the built-in reference rubric abstains and never calls the model.
+
+    **Why this test is important:**
+      - Judging against "(none)" scores a case on a reference that does not exist, and
+        spends a model call to do it.
+
+    **What it tests:**
+      - the default judge on a case without ``reference_answer`` returns a not-graded
+        verdict naming the case and the key, and the mocked ``LLMProvider`` is never
+        called
+      - a rubric that does not need a reference still calls the model on that case
+    """
+    case = EvalCase(id="q-8", inputs={"query": "?"}, expected={}, metadata={})
+    llm = _judge('{"score": 0.9, "reason": "fine"}')
+
+    result = await _grader(llm).grade(case, _OUTPUT)
+
+    assert (result.graded, result.passed, result.score) == (False, False, 0.0)
+    assert "q-8" in result.rationale
+    assert "reference_answer" in result.rationale
+    cast("AsyncMock", llm.complete).assert_not_awaited()
+    free = await _grader(llm, JudgePrompt(rubric="Is it polite?")).grade(case, _OUTPUT)
+    assert (free.graded, free.score) == (True, 0.9)

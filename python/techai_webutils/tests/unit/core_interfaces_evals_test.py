@@ -119,3 +119,31 @@ def test_online_eval_sample_carries_no_content_and_is_tenant_scoped() -> None:
     with pytest.raises(AppError) as caught:
         _ = dataclasses.replace(sample, org_id="")
     assert caught.value.code is ErrorCode.INVALID_INPUT
+
+
+def test_a_grade_is_graded_by_default_and_abstain_builds_a_not_graded_verdict() -> None:
+    """Test the not-graded state on the result types and its defaults.
+
+    **Why this test is important:**
+      - Every existing constructor must keep meaning "graded"; only a grader that
+        abstains may produce a not-graded verdict, and it must never look like a pass.
+
+    **What it tests:**
+      - ``GradeResult`` and ``EvalResult`` are graded unless said otherwise
+      - ``GradeResult.abstain`` has score 0.0, is not passed, is not graded and keeps its
+        grader and rationale
+      - an ``EvalReport`` counts ``graded`` cases (0 by default)
+    """
+    assert GradeResult("g", 1.0, passed=True, rationale="r").graded
+    assert EvalResult(case_id="c", grades=(), passed=True, score=1.0).graded
+    abstained = GradeResult.abstain("exact_match", "no reference")
+    assert (abstained.grader, abstained.rationale) == ("exact_match", "no reference")
+    assert (abstained.score, abstained.passed, abstained.graded) == (0.0, False, False)
+    report = EvalReport(
+        dataset_version="v",
+        pass_rate=None,
+        mean_score=None,
+        per_grader={},
+        regressions=(),
+    )
+    assert report.graded == 0

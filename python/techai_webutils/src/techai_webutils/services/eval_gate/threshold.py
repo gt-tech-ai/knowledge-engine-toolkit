@@ -82,8 +82,8 @@ class ThresholdEvalGate(EvalGate):
         reason = (
             "; ".join(failures)
             if failures
-            else f"offline {report.pass_rate:.2f} and online {online:.2f} reach "
-            f"threshold {threshold:.2f}"
+            else f"offline {_rate(report.pass_rate)} and online {_rate(online)} "
+            f"reach threshold {threshold:.2f}"
         )
         return GateDecision(
             passed=not failures,
@@ -92,6 +92,19 @@ class ThresholdEvalGate(EvalGate):
             threshold=threshold,
             reason=reason,
         )
+
+
+def _rate(value: float | None) -> str:
+    """Format a pass rate to two places; ``n/a`` when there is none.
+
+    Args:
+        value: The pass rate, or ``None``.
+
+    Returns:
+        The text.
+
+    """
+    return "n/a" if value is None else f"{value:.2f}"
 
 
 def _offline_failures(report: EvalReport, threshold: float) -> list[str]:
@@ -106,7 +119,9 @@ def _offline_failures(report: EvalReport, threshold: float) -> list[str]:
 
     """
     failures: list[str] = []
-    if report.pass_rate < threshold:
+    if report.pass_rate is None:
+        failures.append("offline parity: no graded cases")
+    elif report.pass_rate < threshold:
         failures.append(
             f"offline parity: pass rate {report.pass_rate:.2f} below threshold "
             f"{threshold:.2f}"

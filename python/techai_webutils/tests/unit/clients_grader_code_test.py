@@ -16,6 +16,7 @@ import pytest
 
 from techai_webutils.clients.grader import GraderConfig, GraderKind, grader_from_config
 from techai_webutils.clients.grader.code import CheckName, CheckSpec
+from techai_webutils.clients.grader.code.grader import code_grader_from_checks
 from techai_webutils.core.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.dataset import EvalCase
 from techai_webutils.core.interfaces.grader import EvalOutput
@@ -307,34 +308,81 @@ def test_check_pass_score_outside_unit_interval_is_refused() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("name", "expected"),
+    ("name", "key"),
     [
-        (CheckName.EXACT_MATCH, {}),
-        (CheckName.CITATION_RECALL, {"expected_document_ids": "not a list"}),
+        (CheckName.EXACT_MATCH, "reference_answer"),
+        (CheckName.CITATION_PRECISION, "expected_document_ids"),
+        (CheckName.CITATION_RECALL, "expected_document_ids"),
     ],
 )
-async def test_missing_reference_is_invalid_input(
-    name: str, expected: dict[str, str]
-) -> None:
-    """Test that a case missing the reference a check needs is an eval-set error.
+async def test_missing_reference_leaves_the_case_ungraded(name: str, key: str) -> None:
+    """Test that a case missing the reference a check needs is left ungraded.
 
     **Why this test is important:**
-      - A case with no reference cannot be graded; scoring it 0 would blame the system for
-        a broken eval set.
+      - A case with no reference cannot be graded; failing or scoring it 0 would blame
+        the system for an eval set that simply lacks the reference.
 
     **What it tests:**
-      - ``exact_match`` with no ``reference_answer`` and ``citation_recall`` with ids that
-        are not a JSON list raise ``INVALID_INPUT`` naming the case.
+      - ``exact_match`` with no ``reference_answer`` and the citation checks with no
+        ``expected_document_ids`` return ``graded=False`` (score 0, not passed) with a
+        rationale naming the case and the key, and do not raise
+      - the ``code`` grader over that one check is not graded either
 
     Args:
         name: The check run.
-        expected: The case's incomplete references.
+        key: The ``expected`` key the check reads.
 
     """
+    result = await _grade(name, _case(), _answer("x"))
+
+    assert (result.graded, result.passed, result.score) == (False, False, 0.0)
+    assert "q-1" in result.rationale
+    assert key in result.rationale
+
+
+@pytest.mark.asyncio
+async def test_malformed_citation_ids_are_still_invalid_input() -> None:
+    """Test that ids that are present but not a JSON list are an eval-set error.
+
+    **Why this test is important:**
+      - A reference that is there but broken is a defect to fix, unlike an absent one,
+        which only means the case is ungraded.
+
+    **What it tests:**
+      - ``citation_recall`` with ``expected_document_ids`` not a JSON list raises
+        ``INVALID_INPUT``
+    """
     with pytest.raises(AppError) as exc:
-        _ = await _grade(name, _case(**expected), _answer("x"))
+        _ = await _grade(
+            CheckName.CITATION_RECALL,
+            _case(expected_document_ids="not a list"),
+            _answer("x"),
+        )
     assert exc.value.code is ErrorCode.INVALID_INPUT
-    assert "q-1" in exc.value.message
+
+
+@pytest.mark.asyncio
+async def test_code_grader_combines_only_graded_checks() -> None:
+    """Test that an ungraded check is left out of the ``code`` mean and pass.
+
+    **Why this test is important:**
+      - A case with a reference answer but no expected documents must still be graded by
+        the checks that can grade it, at their own score.
+
+    **What it tests:**
+      - ``exact_match`` (passes) with ``citation_recall`` (no ids: ungraded) gives the
+        ``exact_match`` score 1.0, passed, graded, and the rationale says the recall was
+        not graded
+    """
+    grader = code_grader_from_checks([
+        CheckSpec(name=CheckName.EXACT_MATCH),
+        CheckSpec(name=CheckName.CITATION_RECALL),
+    ])
+
+    result = await grader.grade(_case(reference_answer="ok"), _answer("ok"))
+
+    assert (result.graded, result.passed, result.score) == (True, True, 1.0)
+    assert "citation_recall: not graded" in result.rationale
 
 
 @pytest.mark.asyncio

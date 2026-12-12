@@ -22,6 +22,22 @@ All notable changes to this project are recorded here. The format follows
 - Python: the routed decision fact carries `endpoint_model`, `price_basis` and, from the
   sink's new `environment` key, `environment`.
 
+- Python: graders can leave a case ungraded. `GradeResult.graded` / `EvalResult.graded` and
+  `GradeResult.abstain`; `exact_match`, `citation_precision` and `citation_recall` on a case
+  without their `expected` key, and the built-in `llm_judge` reference rubric on a case
+  without `reference_answer` (the model is never called), abstain instead of raising or
+  scoring. `JudgePrompt.needs_reference` marks a rubric that needs the reference.
+  `EvalReport.graded` counts the graded cases; `eval_ungraded_total` counts ungraded grades.
+
+### Changed
+
+- Python: `EvalReport.pass_rate` and `EvalReport.mean_score` are `float | None`, `None`
+  meaning no case was graded (an empty dataset included). Readers that compare `pass_rate`
+  must treat `None` as a failed gate or skip it, never use `>=`; the eval gate now fails
+  with "offline parity: no graded cases". Graders return `graded=False` where they used to
+  raise or score on a missing reference, so readers that average scores must skip ungraded
+  results. Rates, means, per-grader means and regressions are over graded cases only.
+
 ### Deprecated
 
 - Python: a route naming `default_model` without a `tier` works for this release and logs

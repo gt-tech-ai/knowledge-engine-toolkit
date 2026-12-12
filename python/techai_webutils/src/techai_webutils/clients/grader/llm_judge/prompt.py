@@ -33,6 +33,9 @@ REPLY_FORMAT = (
     '"reason": "<one sentence>"}.'
 )
 """The reply format appended to every rubric (what ``JudgePrompt.parse`` accepts)."""
+REFERENCE_KEY = "reference_answer"
+"""The eval case's ``expected`` key holding the reference answer the default rubric
+grades against."""
 _OBJECT = re.compile(r"\{.*\}", re.DOTALL)
 """The outermost braces of a reply, so a fenced or prefixed object still parses."""
 
@@ -45,6 +48,10 @@ class JudgePrompt:
     """What the judge scores and how; ``REPLY_FORMAT`` is appended to it."""
     version: str = "judge-default-v1"
     """The rubric's version (a prompt-store version once one is injected)."""
+    needs_reference: bool = False
+    """Whether the rubric grades against ``expected["reference_answer"]``: a case without
+    one is then left ungraded and the judge model is never called. The built-in
+    reference rubric sets it."""
 
     def render(self, case: EvalCase, output: EvalOutput) -> list[LLMMessage]:
         """Return the judge messages for ``output`` answering ``case``.
@@ -57,7 +64,7 @@ class JudgePrompt:
             The system rubric and the user message to judge.
 
         """
-        reference = case.expected.get("reference_answer", "(none)")
+        reference = case.expected.get(REFERENCE_KEY, "(none)")
         cited = ", ".join(output.citations) or "(none)"
         user = (
             f"Question: {case.inputs.get('query', '')}\n"

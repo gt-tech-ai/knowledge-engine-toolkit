@@ -20,9 +20,11 @@ Nothing in the task reaches the caller: an exception is logged with its code and
 ``outcome=error``, and a fact-publish failure is logged and counted. At ``sample_rate``
 0.0 (the default a composition root ships) every attribute is the inner one, unwrapped.
 
-Metrics: ``eval_online_samples_total{outcome}`` (``graded``, ``error``,
+Metrics: ``eval_online_samples_total{outcome}`` (``graded``, ``ungraded``, ``error``,
 ``dropped_overflow``, ``skipped``), ``eval_online_fact_errors_total`` and the gauge
-``eval_online_pass_rate`` (an EWMA of graded samples' pass, alpha 0.1).
+``eval_online_pass_rate`` (an EWMA of graded samples' pass, alpha 0.1). A sample the
+grader left ungraded (no reference) is counted ``ungraded``, leaves the EWMA untouched
+and publishes no fact.
 """
 
 from __future__ import annotations
@@ -227,6 +229,9 @@ class EvalSamplingProxy:
             if sample is None:
                 self._count("skipped")
                 return
+            if not sample.grade.graded:
+                self._count("ungraded")
+                return
             self._count("graded")
             self._observe(passed=sample.grade.passed)
             self._publish(sample)
@@ -258,7 +263,8 @@ class EvalSamplingProxy:
         """Count one sample under ``outcome`` (no-op without metrics).
 
         Args:
-            outcome: ``graded``, ``error``, ``dropped_overflow`` or ``skipped``.
+            outcome: ``graded``, ``ungraded``, ``error``, ``dropped_overflow`` or
+                ``skipped``.
 
         """
         if self._samples is not None:
