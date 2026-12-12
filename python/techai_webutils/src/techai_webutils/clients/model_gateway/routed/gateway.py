@@ -56,6 +56,7 @@ from techai_webutils.clients.model_gateway.routed.calls import (
 from techai_webutils.clients.model_gateway.routed.catalog import (
     ModelCatalog,
     parse_routes,
+    parse_tiers,
 )
 from techai_webutils.clients.model_gateway.routed.classifier import (
     route_classifier_from_config,
@@ -104,7 +105,7 @@ from techai_webutils.core.interfaces.model_gateway import (
 )
 from techai_webutils.core.types.routing import Plan, PlanInput, RouteRequirements
 from techai_webutils.foundation.logger import get_logger
-from techai_webutils.foundation.tokens.cost import estimate_cost
+from techai_webutils.foundation.tokens.cost import estimate_cost, price_basis_of
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
@@ -259,7 +260,13 @@ class RoutedGateway(ModelGateway):
             msg = f"escalation check {escalation.check!r} requires a checker"
             raise AppError(ErrorCode.INVALID_INPUT, msg)
         catalog = ModelCatalog.from_mapping(config.catalog, priced_ids=options.priced_ids)
-        routes = parse_routes(config.routes, catalog)
+        tiers = parse_tiers(
+            config.tiers,
+            catalog,
+            withheld=options.withheld_ids,
+            priced_ids=options.priced_ids,
+        )
+        routes = parse_routes(config.routes, catalog, tiers)
         if config.default_route and config.default_route not in routes:
             msg = f"default route {config.default_route!r} is not a configured route"
             raise AppError(ErrorCode.INVALID_INPUT, msg)
@@ -404,6 +411,20 @@ class RoutedGateway(ModelGateway):
             model_id, self._prices, input_tokens=input_tokens, output_tokens=output_tokens
         )
 
+    def _price_basis(self, model_id: str) -> str:
+        """Return the basis of ``model_id``'s price (empty when unpriced).
+
+        Args:
+            model_id: The served model.
+
+        Returns:
+            The basis of ``model_id``'s price (empty when unpriced).
+
+        """
+        if self._prices is None:
+            return ""
+        return price_basis_of(model_id, self._prices) or ""
+
     async def _decide(
         self, ctx: RouteContext, query: str, req: RouteRequirements
     ) -> _Routed:
@@ -515,6 +536,8 @@ class RoutedGateway(ModelGateway):
                     else 0
                 ),
                 actual_cost=self._cost(endpoint.model_id, input_tokens, output_tokens),
+                endpoint_model=self._catalog.llm_config(endpoint).model,
+                price_basis=self._price_basis(endpoint.model_id),
             )
         set_route_decision(final)
         _trace(final)

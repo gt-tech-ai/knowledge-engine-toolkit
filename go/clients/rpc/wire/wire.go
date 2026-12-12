@@ -8,6 +8,8 @@ package wire
 
 import (
 	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectproto"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -56,6 +58,8 @@ func callerFault(c connect.Code) (mapping, bool) {
 		return mapping{code: apperr.CodeInvalidInput, msg: "invalid input"}, true
 	case connect.CodeUnimplemented:
 		return mapping{code: apperr.CodeInvalidInput, msg: "unimplemented"}, true
+	case connect.CodeOutOfRange:
+		return mapping{code: apperr.CodeInvalidInput, msg: "out of range"}, true
 	case connect.CodeAlreadyExists:
 		return mapping{code: apperr.CodeConflict, msg: "resource already exists"}, true
 	case connect.CodeUnauthenticated:
@@ -77,6 +81,11 @@ func callerFault(c connect.Code) (mapping, bool) {
 // an error that already carries a code is returned unchanged. Connect codes are
 // preferred; otherwise a gRPC status is read (connect.CodeOf does not unwrap
 // status.Error). An unrecognized code or a plain error is CodeUnknown.
+//
+// The first field violation of a downstream google.rpc.BadRequest is lifted into the
+// error: its field becomes apperr.DetailField, apperr.DetailUserFacing is "true" and its
+// description is the error's message (the downstream edge already applied the
+// safe-message rule), so a service proxying the call re-attaches the violation.
 func FromError(err error) error {
 	if err == nil {
 		return nil
@@ -93,9 +102,79 @@ func FromError(err error) error {
 		}
 	}
 
-	m := fromWire(errCode)
+	mapped := fromWire(errCode)
 
-	return apperr.Wrap(err, m.code, m.msg)
+	violation, lifted := firstViolation(err)
+	if !lifted {
+		return apperr.Wrap(err, mapped.code, mapped.msg)
+	}
+
+	return liftViolation(err, mapped.code, violation)
+}
+
+// liftViolation wraps err with code and a violation's description as its message, and
+// the violation's field as its details: the downstream edge already applied the
+// safe-message rule to the description, so it is the message a proxying service
+// re-attaches (apperr.DetailUserFacing).
+func liftViolation(
+	err error,
+	code apperr.ErrorCode,
+	violation *errdetails.BadRequest_FieldViolation,
+) error {
+	wrapped := apperr.Wrap(err, code, violation.GetDescription())
+
+	var appErr *apperr.AppError
+
+	if !apperr.As(wrapped, &appErr) {
+		return wrapped
+	}
+
+	return apperr.WithDetails(appErr, map[string]string{
+		apperr.DetailField:      violation.GetField(),
+		apperr.DetailUserFacing: "true",
+	})
+}
+
+// firstViolation returns the first field violation of the first google.rpc.BadRequest
+// detail err carries, a Connect error's or a gRPC status's; ok is false when it carries
+// none.
+func firstViolation(
+	err error,
+) (violation *errdetails.BadRequest_FieldViolation, ok bool) {
+	for _, detail := range downstreamDetails(err) {
+		request, isRequest := detail.(*errdetails.BadRequest)
+		if isRequest && len(request.GetFieldViolations()) > 0 {
+			return request.GetFieldViolations()[0], true
+		}
+	}
+
+	return nil, false
+}
+
+// downstreamDetails returns the decoded error details of a Connect error or a gRPC
+// status in err's chain; nothing when err is neither.
+func downstreamDetails(err error) []any {
+	var cerr *connect.Error
+
+	if apperr.As(err, &cerr) {
+		details := make([]any, 0, len(cerr.Details()))
+
+		for _, detail := range cerr.Details() {
+			decoded, decodeErr := connectproto.UnmarshalErrorDetail(detail)
+			if decodeErr == nil {
+				details = append(details, decoded)
+			}
+		}
+
+		return details
+	}
+
+	st, isStatus := status.FromError(err)
+	if !isStatus {
+		return nil
+	}
+
+	return st.Details()
 }
 
 // Code maps a domain code to its wire status — the inverse of FromError's table.

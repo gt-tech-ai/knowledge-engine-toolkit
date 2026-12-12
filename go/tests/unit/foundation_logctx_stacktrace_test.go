@@ -145,3 +145,49 @@ func TestStacktraceHandler_BelowThresholdNoStack(t *testing.T) {
 	_, ok := stackAttrValue(&currentStackCaptureHandler.rec)
 	assert.False(t, ok, "info-level record should NOT carry a stacktrace attribute")
 }
+
+// TestStacktraceHandler_OmitsStackForClientFaults tests that a record whose error is a
+// client fault carries no stack, while a failure keeps one.
+//
+// Why this test is important:
+//   - the handler attaches a stack to every error-level record; a rejected field or a
+//     missing record logged through it would bury real failures in stack traces.
+//
+// What it tests:
+//   - an error-level record carrying an INVALID_INPUT or NOT_FOUND AppError gets no
+//     stacktrace attribute, under both the plain and the SchemaV2 handler;
+//   - an INTERNAL AppError keeps its origin stack, and a record with no AppError keeps
+//     the captured stack.
+func TestStacktraceHandler_OmitsStackForClientFaults(t *testing.T) {
+	t.Parallel()
+
+	constructors := map[string]func(slog.Handler, slog.Level) slog.Handler{
+		"plain":    logctx.NewStacktraceHandler,
+		"schemaV2": logctx.NewSchemaV2StacktraceHandler,
+	}
+
+	for name, newHandler := range constructors {
+		stackFor := func(err error) bool {
+			capture := new(stackCaptureHandler)
+			rec := slog.NewRecord(time.Now(), slog.LevelError, "refused", 0)
+
+			if err != nil {
+				rec.Add(textError, err)
+			}
+
+			require.NoError(
+				t,
+				newHandler(capture, slog.LevelError).Handle(t.Context(), rec),
+			)
+
+			_, found := stackAttrValue(&capture.rec)
+
+			return found
+		}
+
+		assert.False(t, stackFor(apperr.InvalidInput("bad field")), name)
+		assert.False(t, stackFor(apperr.NotFound("no such record")), name)
+		assert.True(t, stackFor(apperr.Internal("boom")), name)
+		assert.True(t, stackFor(nil), name)
+	}
+}

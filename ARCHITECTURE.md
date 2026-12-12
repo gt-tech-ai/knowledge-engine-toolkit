@@ -282,7 +282,14 @@ collaborator or zero timeout skips its layer; recovery needs none.
   under the model the provider reports. A semantic-cache hit, flagged through
   `core/interfaces/semantic_cache.served_from_cache()`, is one zero-token usage with
   `cache_hit=True` on the plain step. The Redis usage stream carries these as `step`,
-  `latency_ms`, `cache_hit` and, when set, `pricing_model`, `reason`, `binding` and `route_*`.
+  `latency_ms`, `cache_hit` and, when set, `pricing_model`, `price_basis` (`list`, `contract` or
+  `shadow`: the basis of the price that costed the call), `reason`, `binding` and `route_*`.
+  A refusal names the budget that refused: `QuotaExceededError.details` carries `binding`
+  (`<level>:<id>:<period>`) and, for a daily or monthly budget, `resets_at` (RFC 3339 UTC: the
+  next midnight, or the next reset day at 00:00; a rolling-30-day budget has none, as spend
+  frees day by day). The Redis ledger computes the reset where the limit and its `reset_day`
+  are known (`BudgetDecision.resets_at`); `controllers/grpc/errors.status_trailers` puts both
+  in `ErrorInfo.metadata` (never the org id), and a request-rate refusal carries neither.
   Recording never raises. Metrics: `ai_tokens_total{org,workspace,model,type}`,
   `ai_cost_usd_total{org,workspace,model}`.
 - **Python — Redis token ledger.** `clients/token_ledger/redis.RedisTokenLedger` is the hot path
@@ -300,7 +307,15 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `<level>:<id>:rpm`; `clients/decorators/quota_gate.admit_or_raise` is the once-per-query gate a
   server calls before any model call (it applies the `BudgetPolicy`, counts the outcome and records
   the refusal). `record_refusal` appends a zero-token `refusal` entry without touching a counter.
-  Everything fails open on a Redis error. `usage(scope, period)` totals the scope's deepest node.
+  **Stale limits fail closed.** Beside the limits the owner writes a marker hash per org,
+  `<prefix>:m:{org}`, with one field per capped limit (`<level>:<id>:<period>`, the org node's id
+  `-`) whose value is its enforcement; it outlives the limits hash. `check_budget` reads it in the
+  same pipeline: a marked limit with no limits hash is **stale** and answers `limits_stale` (the
+  marked level and binding, no reset). `BudgetPolicy` refuses a stale `hard` limit whatever
+  `on_ledger_error` says (the cap exists, only its size is unknown) and serves a stale `soft` or
+  `shadow` one; both count `ai_budget_limits_stale_total{org,outcome}`. An exhausted limit at the
+  same or a stricter level still wins as `budget_exhausted`.
+  Everything else fails open on a Redis error. `usage(scope, period)` totals the scope's deepest node.
   The key layout replaced the earlier per-window counters (`TokenLedgerConfig.window` is gone):
   counters start from zero at the first deploy, and the durable ledger's owner rebuilds them.
 - **Python — audit proxy.** `clients/decorators/audit_proxy.AuditProxy` runs the input
@@ -744,6 +759,26 @@ client). The HTTP kind fails closed:
 The stub is the deliberate exception: it measures nothing and answers zero, so the graph boots
 without a metrics server.
 
+### Versioned documents (`foundation/docstore`)
+
+`foundation/docstore` versions any structured document over the content-addressed stores
+(`NodeStore` and `RefStore`, built by `stores/cas`; they arrive through `New(nodes, refs,
+registry)`, and the `stub` kind keeps nothing, so read-back needs a real kind). A `Kind` encodes
+a document into a tree of the node shape the ChartSpec encoding already uses (`kind`, `fields`,
+`children`, `lists`, plus `keys` for a list of keyed child nodes), hashed under the kind's
+domain (`<name>/v<version>`). `NewProtoKind(name, version, prototype, SplitField…)` builds a kind
+for any protobuf message; `ChartSpecKind()` keeps the ChartSpec node and root hashes unchanged.
+A `Save` writes the nodes and a `commit/v1` commit (root, parents, author, message, a caller-given
+time, metadata), then moves the `draft` ref by compare-and-swap from the parent the editor started
+from; a lost race is `CONFLICT` carrying the current head (`DetailHead`). `Publish` moves
+`published` (or a ref the kind declares) only forward to a descendant of the commit: a
+non-descendant is `FAILED_PRECONDITION`, an undeclared ref `INVALID_INPUT`. Commits name parents by
+hash, so `VerifyChain` finds an edited ancestor (`INTERNAL`; a missing one `NOT_FOUND`). `Diff`
+compares two commits' roots, descending only where hashes differ, one read call per level (the
+`NodeStore` has no batch read, so its `Get`s run concurrently, at most 16 at a time), and
+names keyed paths (`message_type[name=Widget].field`). `History` pages first-parent commits newest
+first; `PathHistory` pages the commits that changed one path, one document walk per commit.
+
 ## Configuration
 
 Config selects; the composition root injects. Go `foundation/config` (Viper) layers `base.yaml` →
@@ -872,6 +907,26 @@ floor), which retrying cannot change. Policies that
 are not facts of a code stay hand-written beside their use: the retry policy, the principal
 interceptor's status for an unresolvable caller, and the command-line exit codes.
 
+**How a code logs** is a fact of the code too: the taxonomy's optional `log_level` (`info` or
+`warn`; absent is error) renders Go `apperr.LogLevel(code) Severity` / `LogsStack(code)` and
+Python `LOG_LEVEL`. A client fault (`NOT_FOUND`, `INVALID_INPUT`, `CONFLICT`, `CANCELED`,
+`RESOURCE_EXHAUSTED`, `FAILED_PRECONDITION` at info; `UNAUTHORIZED`, `FORBIDDEN` at warn) logs no
+stack through either zap's `AppError` marshalling or the slog `stacktrace` handler (Python's v2
+schema follows `LOG_LEVEL` the same way), and the Connect access log logs a request at its
+code's level.
+
+**Field errors reach the caller as pointers.** An error that names the field it rejects carries
+`apperr.DetailField` (a proto field path); `apperr.UserFacing` marks its message safe to show.
+`transport/rpc.ToConnectError` attaches it as a `google.rpc.BadRequest` violation (the message
+when user-facing, else the code's safe message), `clients/rpc/wire.FromError` lifts a downstream
+violation back into the two details, and `foundation/jsonapi.TransformError` turns each violation
+into one JSON:API error whose `source.pointer` is `/data/attributes/<lowerCamel path>` (the
+route's `RouteEntry.BodyField` prefix dropped; kept under `body: "*"`), documented in the OpenAPI
+`JsonApiError` schema. A request body the JSON:API middleware cannot bind answers 400
+`invalid_argument` with "the request could not be read"; the decoder's own message goes only to
+the logger given with `transport/jsonapi.WithLogger`, and every such failure counts
+`jsonapi_binding_failures_total` (`WithMetrics`).
+
 ## Logging
 
 A logger emits one of two schemas. **v1**, the original output, is the default, so a consumer
@@ -888,7 +943,7 @@ every Go and Python service emits once it opts in:
 | `trace_id`, `span_id` | inside a span | the OTel trace correlation |
 | `error` | a logged error | the error's message as a string (`"<message>: <cause>"`), never a nested object |
 | `error_code` | a logged error | the `AppError`'s code; an uncoded error is `UNKNOWN` |
-| `stacktrace` | error level | the logged error's origin stack, else the call site's stack |
+| `stacktrace` | error level, unless the logged error's code logs below error | the logged error's origin stack, else the call site's stack |
 
 PII redaction skips the v2 fields as it skips the structural ones. A duration is a call site's
 own `duration_seconds` field; the schema adds none, but v2 renames the legacy keys so one query
@@ -919,6 +974,9 @@ bound with `With` / `bind` too; v1 keeps the legacy keys.
   code, rebinding a key replaces its value, and at most `logger.MaxContextAttrs` (16) keys are kept.
   Python's counterpart is `foundation.logger.context.log_context(**fields)` (structlog context
   variables, scoped to a `with` block, merged by the structlog kind only).
+- **Lean library lines.** Python's `configure_logging` holds noisy libraries (AWS, HTTP, gRPC,
+  and `opensearch` / `opensearchpy.trace`, which log every request and request body) at WARNING
+  whatever the app level; an error whose code logs below error (above) carries no stack.
 - **Parity gap.** The Go `stdlib` kind does not emit `git_sha`; the `zap` kind and Python do.
   Python's `log_context` has no key cap.
 
@@ -1794,7 +1852,7 @@ None of the packages above has a Python mirror yet, and `techai-webutils` is unc
 `clients/codebase`, `clients/{git,helm,kubectl,docker,terraform,process,session,toolchain}`,
 `clients/aws/*`, `clients/client` (`Output`, `SplitNUL`, `Call`), `foundation/{codebase,yamlq,okf,
 stepcache,report,gen,scaffold,impact,pins,dataset,schemagen}`, `services/{probe,toolrun}`,
-`execution/{ops,runs}` and `transport/{cobra,mcp,cron}`. Go has no op-service tier: an operation
+`execution/{ops,runs}`, `foundation/docstore` and `transport/{cobra,mcp,cron}`. Go has no op-service tier: an operation
 runs through `execution/ops`. Python keeps `core/interfaces/op_service.py`.
 
 The connector family and the integration contracts are Go-only too: `core/interfaces`
@@ -1824,7 +1882,17 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   with per-case results and baseline regressions; `report_eval_telemetry`, the one place a
   report becomes the `eval_score` histogram `{model, prompt_version, grader, mode}` and,
   per baselined grader, the `eval_score_drift` gauge `{model, prompt_version, grader}`,
-  fail-open). Go's `foundation/dataset` (the YAML data loader) is unrelated.
+  fail-open). **Ungraded cases.** A grader that cannot grade a case (the `code` checks
+  `exact_match` and `citation_*` without their `expected` key; the `llm_judge` reference
+  rubric without `reference_answer`, which never calls the model) returns
+  `GradeResult.abstain(...)` (`graded=False`, score 0.0, not passed). `composite` renormalizes
+  its weights over graded children (all ungraded: ungraded); `ThresholdEvaluator` combines
+  graded grades only (`EvalResult.graded`); `run_eval` rates over graded cases, so
+  `EvalReport.pass_rate` and `mean_score` are `float | None` (`None`: no case graded) beside
+  `EvalReport.graded`; ungraded grades are counted in `eval_ungraded_total` instead of
+  `eval_score`, online samples count `outcome=ungraded` and leave the EWMA alone, and the
+  gate reads a `None` pass rate as the failure "offline parity: no graded cases". Go's
+  `foundation/dataset` (the YAML data loader) is unrelated.
 - **Eval-gated promotion:** `core/interfaces/eval_gate.py` (`EvalGate.check(candidate) ->
   GateDecision{passed, offline_pass_rate, online_pass_rate, threshold, reason}`,
   `OnlinePassRateSource.pass_rate(candidate, window)`, `OfflineEvalRun`) and
@@ -1882,7 +1950,7 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   plans) and `core/interfaces/routing.py` (`RouteClassifier`, `CandidateRanker`, `RoutePlanner`,
   `RoutingPolicyStore`, `RouteDecisionSink`). `clients/model_gateway/routed` holds the
   boot-validated catalog (each endpoint's `LlmConfig`, `fallback_model` stripped; a model
-  marked `distilled` must name the `evaluation` run that measured its quality, ADR-0096 A1), the
+  marked `distilled` must name the `evaluation` run that measured its quality), the
   deterministic filter, the `config` policy store, `RefreshingPolicyStore` (a synchronous
   store over a snapshot an injected async loader refreshes on an interval; workspace, then
   tenant, then a fallback store; a failed refresh keeps the last snapshot and counts
@@ -1906,7 +1974,29 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   call in bounded background tasks and is never served. `clients/model_gateway/routed/settings`
   holds typed, frozen pydantic models of the catalog (`CatalogModelSetting`), routes (`RouteSetting`) and stage fields (`RoutedStagesSetting`,
   whose `routed_config` assembles a `RoutedConfig`), so a consumer's settings load refuses a bad
-  entry naming its path. `clients/embedding/memo.MemoizedEmbedding`
+  entry naming its path.
+  **Tiers.** `routed.tiers` maps a capability name to the ordered ids that serve it
+  (`TierSetting`: `models`, `priced_only`); a route names a `tier` instead of a
+  `default_model` (the tier's first id is the route's default, the rest precede the route's
+  own `preferred`). `parse_tiers` checks a routable tier's ids against the catalog and a
+  `priced_only` tier's (an embedder: priced, never routed) against the price table, drops the
+  ids a consumer `withheld` (a direct provider with no key; a tier left empty fails the boot),
+  and refuses an unmapped tier, a route naming a `priced_only` tier, or a route setting both
+  `tier` and `default_model`. A route still on `default_model` works and logs one deprecation
+  per load; a routable tier no route names logs one warning.
+  **Served-model rule.** `routed/served.py` maps each endpoint's provider kind and model id to
+  the catalog id it serves (Bedrock region, date and version suffixes dropped; `stub`
+  exempt); a catalog entry whose endpoint runs another model, or whose id cannot be read,
+  fails the settings load and the gateway boot with `INVALID_INPUT` naming both. The routed
+  decision fact carries `endpoint_model` (the endpoint's own model id), `price_basis` and the
+  sink's configured `environment`.
+  **Step-bound routes.** A route with `step_bound: true` is the task class of the step of
+  the same name (a rewrite, a title, a compression): `route_classifier_from_config` wraps
+  the chosen classifier kind in `StepBoundClassifier`, which answers that step with its own
+  route at confidence 1.0 and never calls the wrapped classifier (a learned kind queues no
+  teacher job for it). Both planners honour it: the `overlord` does not ask the remote
+  planner about a step-bound step, the `local` planner answers it. It is not an admin's model pin
+  (`RoutingPolicy.pins`), which names a model and skips the plan. `clients/embedding/memo.MemoizedEmbedding`
   embeds a text once per request, so the classifier and the semantic cache share one call.
 - **Routing — adaptive execution.** A `Plan` carries directives as well as endpoints
   (`reasoning_level`, `context_strategy`, `tools`, `max_cost_usd`, `max_latency_ms`,
@@ -1946,7 +2036,7 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   once; a failed or breaker-open endpoint invalidates its org. Errors are misses. Metrics:
   `routed_escalations_total{stage,reason}`, `routed_check_total{verdict}`,
   `routed_plan_cache_total{result}`.
-- **Routing — learned classifiers (ADR-0096 A2).** `Classification` carries complexity,
+- **Routing — learned classifiers.** `Classification` carries complexity,
   the five predicted needs (`PlanRequirements`), the top-1 vs top-2 `margin`, a `shadow`
   verdict, `teacher_pending` and the answering `classifier`; `RouteRequirements` gains the
   `json`, `vision`, `long_context` and `reasoning` needs (`requirements_hash` adds one only

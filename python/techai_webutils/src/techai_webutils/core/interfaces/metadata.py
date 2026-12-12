@@ -25,7 +25,7 @@ class MetadataExtractor(Protocol):
 
         Args:
             parsed: The parsed document.
-            extracted_at: The extraction time, as an ISO-8601 string stamped on the
+            extracted_at: The extraction time, as an ISO 8601 string stamped on the
                 result.
 
         Returns:

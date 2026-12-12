@@ -131,7 +131,7 @@ _BASE = ParseQuality(
 def test_regressions_apply_the_adr_rule(
     change: dict[str, float | None], worse: list[str]
 ) -> None:
-    """Test the regression rule of ADR-0171 decision 6, signal by signal.
+    """Test the parse-quality regression rule, signal by signal.
 
     **Why this test is important:**
       - The rule is the gate: too loose and a parser change that hurts real files

@@ -318,6 +318,12 @@ func fromRPCServerFaultCases() []fromRPCCase {
 			codes.Unimplemented,
 			apperr.CodeInvalidInput,
 		),
+		fromRPCRow(
+			"OutOfRange",
+			connect.CodeOutOfRange,
+			codes.OutOfRange,
+			apperr.CodeInvalidInput,
+		),
 		fromRPCRow("DataLoss", connect.CodeDataLoss, codes.DataLoss, apperr.CodeUnknown),
 	}
 }

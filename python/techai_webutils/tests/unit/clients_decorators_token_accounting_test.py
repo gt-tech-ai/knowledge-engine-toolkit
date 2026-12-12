@@ -23,12 +23,14 @@ from techai_webutils.core.interfaces.llm import (
     LLMResponse,
     StreamUsage,
 )
+from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
 from techai_webutils.core.interfaces.model_gateway import (
     RouteDecision,
     set_route_decision,
 )
 from techai_webutils.core.interfaces.semantic_cache import set_served_from_cache
 from techai_webutils.core.interfaces.token_ledger import (
+    LIMITS_STALE_REASON,
     BudgetDecision,
     CallKind,
     RouteRecord,
@@ -36,7 +38,7 @@ from techai_webutils.core.interfaces.token_ledger import (
     UsageRecord,
     UsageScope,
 )
-from techai_webutils.foundation.tokens.cost import ModelPrice, PriceTable
+from techai_webutils.foundation.tokens.cost import ModelPrice, PriceBasis, PriceTable
 from techai_webutils.foundation.tokens.policy import BudgetPolicy, Enforcement
 
 if TYPE_CHECKING:
@@ -48,7 +50,12 @@ _SCOPE = UsageScope(org_id="org-1", workspace_id="ws-1", user_id="u-1")
 _PRICES = PriceTable(
     prices={
         "sonnet": ModelPrice(Decimal("0.003"), Decimal("0.015"), Decimal("0.0001")),
-        "anthropic/haiku": ModelPrice(Decimal("0.001"), Decimal("0.005"), Decimal(0)),
+        "anthropic/haiku": ModelPrice(
+            Decimal("0.001"),
+            Decimal("0.005"),
+            Decimal(0),
+            basis=PriceBasis.SHADOW,
+        ),
     },
     version="v1",
 )
@@ -193,7 +200,7 @@ async def test_records_usage_after_success_from_llm_response() -> None:
     **What it tests:**
       - the response is returned unchanged
       - exactly one ``UsageRecord`` with the scope, model, call kind, step, tokens, cost
-        and pricing version
+        pricing version and price basis
     """
     inner, ledger = _llm(), _ledger()
 
@@ -211,6 +218,7 @@ async def test_records_usage_after_success_from_llm_response() -> None:
         pricing_version="v1",
         trace_id="",
         step="generate",
+        price_basis="list",
     )
 
 
@@ -281,9 +289,11 @@ async def test_shadow_mode_serves_and_records_but_never_rejects() -> None:
     """
     inner, ledger = _llm(), _ledger(_SPENT)
     counters: dict[str, MagicMock] = {}
-    metrics = MagicMock()
+    metrics = MagicMock(spec=MetricsProvider)
     metrics.counter = MagicMock(
-        side_effect=lambda name, *_a: counters.setdefault(name, MagicMock())
+        side_effect=lambda name, *_a: counters.setdefault(
+            name, MagicMock(spec=MetricCounter)
+        )
     )
     proxy = cast(
         "LLMProvider",
@@ -558,9 +568,11 @@ async def test_hard_refusal_is_counted_and_recorded_before_it_raises() -> None:
     ledger = _ledger(decision)
     ledger.record_refusal = AsyncMock(side_effect=RuntimeError("redis down"))
     counters: dict[str, MagicMock] = {}
-    metrics = MagicMock()
+    metrics = MagicMock(spec=MetricsProvider)
     metrics.counter = MagicMock(
-        side_effect=lambda name, *_a: counters.setdefault(name, MagicMock())
+        side_effect=lambda name, *_a: counters.setdefault(
+            name, MagicMock(spec=MetricCounter)
+        )
     )
     proxy = TokenAccountingProxy(
         inner,
@@ -605,6 +617,8 @@ async def test_gateway_route_is_recorded_and_the_catalog_id_prices_the_call() ->
         decider, reason, confidence, escalation, task class and served model
       - the cost uses the price of the catalog id (``pricing_model``), not ``model``
       - a decision left by an earlier call is not attributed to a call no gateway served
+      - the record's ``price_basis`` is the basis of the price that costed the call:
+        ``shadow`` for the catalog id, ``list`` for a plain call
     """
     inner, ledger = _llm(), _ledger()
 
@@ -654,11 +668,13 @@ async def test_gateway_route_is_recorded_and_the_catalog_id_prices_the_call() ->
     )
     assert (record.model, record.pricing_model) == ("sonnet", "anthropic/haiku")
     assert record.cost_usd == Decimal("0.000110")
+    assert record.price_basis == "shadow"
 
     plain, plain_ledger = _llm(), _ledger()
     _ = await _proxy(plain, plain_ledger).complete(_MESSAGES)
     assert _recorded(plain_ledger).route is None
     assert not _recorded(plain_ledger).pricing_model
+    assert _recorded(plain_ledger).price_basis == "list"
 
 
 def test_call_kind_values_are_the_stream_operation_names() -> None:
@@ -676,3 +692,118 @@ def test_call_kind_values_are_the_stream_operation_names() -> None:
         "embed",
         "refusal",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_carries_the_binding_and_the_reset_it_was_given() -> None:
+    """Test that the error names the budget that refused and, when it has one, its reset.
+
+    **Why this test is important:**
+      - The binding and reset are decided in the ledger; dropping them at the raise
+        leaves every caller with a refusal that names neither.
+
+    **What it tests:**
+      - a refusal by a monthly workspace budget carries ``binding`` and ``resets_at``
+        (RFC 3339 UTC, ``Z``) in the error's details; the message and reason are unchanged
+      - a refusal by a rolling-30-day team budget carries its binding and no reset
+    """
+    monthly = dataclasses.replace(
+        _SPENT,
+        binding="workspace:ws-1:monthly",
+        resets_at=datetime(2026, 11, 1, tzinfo=UTC),
+    )
+    rolling = dataclasses.replace(_SPENT, binding="team:t1:rolling_30d")
+
+    async def refused(decision: BudgetDecision) -> QuotaExceededError:
+        """Make a call the ledger refuses with ``decision`` and return the error.
+
+        Args:
+            decision: The ledger's refusal.
+
+        Returns:
+            The raised error.
+
+        """
+        proxy = _proxy(_llm(), _ledger(decision))
+        with pytest.raises(QuotaExceededError) as caught:
+            _ = await proxy.complete(_MESSAGES)
+        return caught.value
+
+    first, second = await refused(monthly), await refused(rolling)
+
+    assert first.details == {
+        "org_id": "org-1",
+        "reason": "budget_exhausted",
+        "binding": "workspace:ws-1:monthly",
+        "resets_at": "2026-11-01T00:00:00Z",
+    }
+    assert second.details["binding"] == "team:t1:rolling_30d"
+    assert "resets_at" not in second.details
+
+
+@pytest.mark.asyncio
+async def test_a_stale_hard_budget_is_refused_and_counted_apart_from_exhaustion() -> None:
+    """Test that a stale hard budget refuses with its own error, count and reason.
+
+    **Why this test is important:**
+      - "Limits not refreshed" and "budget spent" send an operator to different places
+        (the limits refresher versus the budget's owner); folding one into the other
+        hides a stopped refresher behind the spend dashboards.
+
+    **What it tests:**
+      - the call is refused before the inner call with reason ``limits_stale``, the
+        marked binding, and no ``resets_at`` (nothing resets a stale limit)
+      - the message says the limits were not refreshed for that scope
+      - ``ai_budget_limits_stale_total`` rises with ``outcome="refused"`` and
+        ``ai_budget_would_exceed_total`` does not; a soft stale budget is served and
+        counted ``served``
+    """
+    inner = _llm()
+    stale = BudgetDecision(
+        allowed=False,
+        reason=LIMITS_STALE_REASON,
+        remaining_tokens=None,
+        remaining_cost_usd=None,
+        enforcement=Enforcement.HARD,
+        binding="workspace:ws-1:monthly",
+    )
+    counters: dict[str, MagicMock] = {}
+    metrics = MagicMock(spec=MetricsProvider)
+    metrics.counter = MagicMock(
+        side_effect=lambda name, *_a: counters.setdefault(
+            name, MagicMock(spec=MetricCounter)
+        )
+    )
+
+    def proxy_for(decision: BudgetDecision, level: Enforcement) -> LLMProvider:
+        options = TokenAccountingOptions(
+            ledger=_ledger(decision),
+            scope=lambda: _SCOPE,
+            prices=_PRICES,
+            policy=BudgetPolicy(enforcement=level, per_budget=True),
+            step="generate",
+            metrics=metrics,
+            clock=lambda: _NOW,
+        )
+        return cast(
+            "LLMProvider", cast("object", TokenAccountingProxy(inner, options=options))
+        )
+
+    with pytest.raises(QuotaExceededError) as caught:
+        _ = await proxy_for(stale, Enforcement.SHADOW).complete(_MESSAGES)
+    soft = dataclasses.replace(stale, enforcement=Enforcement.SOFT)
+    _ = await proxy_for(soft, Enforcement.HARD).complete(_MESSAGES)
+
+    assert (
+        caught.value.message
+        == "AI budget limits not refreshed for workspace ws-1 (monthly)"
+    )
+    assert caught.value.details["reason"] == LIMITS_STALE_REASON
+    assert caught.value.details["binding"] == "workspace:ws-1:monthly"
+    assert "resets_at" not in caught.value.details
+    inc = cast("MagicMock", counters["ai_budget_limits_stale_total"].inc)
+    assert [c.kwargs["outcome"] for c in inc.call_args_list] == ["refused", "served"]
+    assert (
+        "ai_budget_would_exceed_total" not in counters
+        or not cast("MagicMock", counters["ai_budget_would_exceed_total"].inc).called
+    )

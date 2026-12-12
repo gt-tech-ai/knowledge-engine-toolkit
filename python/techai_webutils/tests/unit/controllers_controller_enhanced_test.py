@@ -286,7 +286,7 @@ class TestBaseControllerEnhanced:
         **Why this test is important:**
           - Internal error messages may contain database queries, stack traces, or
             credentials
-          - Leaking internal details is a security vulnerability (CWE-209)
+          - Leaking internal details is a security vulnerability (information exposure)
           - The generic message prevents information disclosure while still signaling a
             server error
 
@@ -330,7 +330,7 @@ class TestBaseControllerEnhanced:
         **Why this test is important:**
           - Go's WriteError hides the message for BOTH CodeInternal and CodeUnknown; an
             UNKNOWN-coded error has no client-safe message and may carry raw internal text
-          - Exposing it would be an information-disclosure leak (CWE-209) -- the release
+          - Exposing it would be an information-disclosure leak -- the release
             blocker this test guards against
 
         **What it tests:**

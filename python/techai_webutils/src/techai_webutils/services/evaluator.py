@@ -5,6 +5,10 @@ No ``Kind`` until a second backend exists.
 A case passes when every grader passed **and** the mean grader score reaches
 ``pass_threshold``; its score is that mean. A case with no graders fails with score
 ``0.0`` — an ungraded case must never count as a pass.
+
+A grade that left the case ungraded (``GradeResult.graded`` is ``False``) is left out of
+the AND and the mean; a case every grader left ungraded is itself not graded
+(``EvalResult.graded`` is ``False``) and counts in no rate.
 """
 
 from __future__ import annotations
@@ -54,6 +58,11 @@ class ThresholdEvaluator(Evaluator):
         )
         if not grades:
             return EvalResult(case_id=case.id, grades=(), passed=False, score=0.0)
-        score = sum(grade.score for grade in grades) / len(grades)
-        passed = all(grade.passed for grade in grades) and score >= self._pass_threshold
+        graded = [grade for grade in grades if grade.graded]
+        if not graded:
+            return EvalResult(
+                case_id=case.id, grades=grades, passed=False, score=0.0, graded=False
+            )
+        score = sum(grade.score for grade in graded) / len(graded)
+        passed = all(grade.passed for grade in graded) and score >= self._pass_threshold
         return EvalResult(case_id=case.id, grades=grades, passed=passed, score=score)

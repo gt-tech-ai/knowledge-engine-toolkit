@@ -22,6 +22,16 @@ const (
 	retryNone = "none"
 )
 
+// The log levels a row may declare; an absent level is the error level (a failure,
+// logged at error with a stack), which a row never spells out.
+const (
+	// levelInfo is an expected refusal, logged at info without a stack.
+	levelInfo = "info"
+
+	// levelWarn is a refusal worth noticing, logged at warn without a stack.
+	levelWarn = "warn"
+)
+
 // taxonomy is the decoded source file.
 type taxonomy struct {
 	// Codes are the rows, in output order.
@@ -50,6 +60,10 @@ type code struct {
 
 	// SafeMessage is the fixed client-safe message; empty means the generic one.
 	SafeMessage string `yaml:"safe_message"`
+
+	// LogLevel is the level a refusal carrying the code logs at: info, warn or error;
+	// empty means error, and an error-level code logs a stack.
+	LogLevel string `yaml:"log_level"`
 
 	// HTTP is the HTTP status.
 	HTTP int `yaml:"http"`
@@ -105,8 +119,9 @@ func grpcNumber(name string) (int, bool) {
 }
 
 // parse decodes src strictly and validates every row: a unique, well-formed code and Go
-// name, a doc, an HTTP status, a known gRPC status and retry class, and a safe message
-// wherever the row sends one in place of its own. A violation is CodeInvalidInput.
+// name, a doc, an HTTP status, a known gRPC status, retry class and log level, and a
+// safe message wherever the row sends one in place of its own. A violation is
+// CodeInvalidInput.
 func parse(src []byte) ([]code, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(src))
 	dec.KnownFields(true)
@@ -191,11 +206,23 @@ func policyProblem(errCode *code, seen map[string]bool) string {
 	case errCode.Retry != retryTransient && errCode.Retry != retryPermanent &&
 		errCode.Retry != retryNone:
 		return "retry must be transient, permanent or none"
+	case !validLogLevel(errCode.LogLevel):
+		return "log_level must be info or warn (absent means error)"
 	case errCode.FixedClientMessage && errCode.SafeMessage == "":
 		return "fixed_client_message needs a safe_message"
 	case seen["code "+errCode.Code] || seen["go "+errCode.Go]:
 		return "the code or its Go name is declared twice"
 	default:
 		return ""
+	}
+}
+
+// validLogLevel reports whether level is one a row may declare, or empty.
+func validLogLevel(level string) bool {
+	switch level {
+	case "", levelInfo, levelWarn:
+		return true
+	default:
+		return false
 	}
 }

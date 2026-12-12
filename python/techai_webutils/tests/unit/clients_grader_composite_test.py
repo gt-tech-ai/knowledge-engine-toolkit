@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, create_autospec
 import pytest
 
 from techai_webutils.clients.grader import GraderConfig, GraderKind, grader_from_config
+from techai_webutils.clients.grader.code import CheckSpec
 from techai_webutils.clients.grader.composite import CompositeGrader
 from techai_webutils.core.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.dataset import EvalCase
@@ -46,8 +47,11 @@ _OUTPUT = EvalOutput(
 )
 """An output that ranks one of the two relevant documents: recall@2 is 0.5."""
 
-_BROKEN_CASE = EvalCase(id="q-2", inputs={"query": "?"}, expected={}, metadata={})
-"""A case without relevance judgments, on which a ranking grader raises."""
+_BROKEN_CASE = EvalCase(
+    id="q-2", inputs={"query": "?"}, expected={"reference_answer": "r"}, metadata={}
+)
+"""A case with a reference answer but no relevance judgments, on which a ranking grader
+raises."""
 
 
 def _stub(aspect: str) -> GraderConfig:
@@ -293,3 +297,56 @@ def test_builder_builds_a_composite_and_caps_depth() -> None:
     with pytest.raises(AppError) as exc:
         _ = grader_from_config(_composite(level4))
     assert exc.value.code == ErrorCode.INVALID_INPUT
+
+
+def _exact(aspect: str) -> GraderConfig:
+    """Return an ``exact_match`` code child labelled ``aspect``.
+
+    Args:
+        aspect: The child's aspect.
+
+    Returns:
+        The child config; it leaves a case with no reference answer ungraded.
+
+    """
+    return GraderConfig(
+        kind=GraderKind.CODE, aspect=aspect, checks=(CheckSpec(name="exact_match"),)
+    )
+
+
+@pytest.mark.asyncio
+async def test_composite_combines_only_the_graded_children() -> None:
+    """Test that an ungraded child is left out of the score, the pass and the weights.
+
+    Why this test is important:
+        A case missing one aspect's reference must be judged on the aspects it can be
+        graded on; a 0 for the missing one would drag every such case down.
+
+    What it tests:
+        A stub (1.0, weight 1) with an ``exact_match`` child (ungraded: weight 3) scores
+        1.0 and passes, the rationale names the ungraded aspect, and the component keeps
+        ``graded=False``; when every child is ungraded the composite is not graded;
+        when only zero-weight children graded, their plain mean is the score (no
+        division by a zero weight).
+    """
+    both = grader_from_config(
+        _composite(_stub("a"), _exact("e"), weights={"a": 1.0, "e": 3.0})
+    )
+    unweighted = grader_from_config(
+        _composite(_stub("a"), _exact("e"), weights={"a": 0.0, "e": 3.0})
+    )
+    only_ungraded = grader_from_config(_composite(_exact("e1"), _exact("e2")))
+    case = EvalCase(id="q-3", inputs={"query": "?"}, expected={}, metadata={})
+
+    mixed = await both.grade(case, _OUTPUT)
+    none = await only_ungraded.grade(case, _OUTPUT)
+    zero_weight = await unweighted.grade(case, _OUTPUT)
+
+    assert (mixed.graded, mixed.passed) == (True, True)
+    assert mixed.score == pytest.approx(1.0)
+    assert "ungraded e:" in mixed.rationale
+    assert [c.graded for c in mixed.components] == [True, False]
+    assert (none.graded, none.passed, none.score) == (False, False, 0.0)
+    assert "e1:" in none.rationale
+    assert "e2:" in none.rationale
+    assert (zero_weight.graded, zero_weight.score) == (True, pytest.approx(1.0))

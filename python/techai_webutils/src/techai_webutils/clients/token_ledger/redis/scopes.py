@@ -9,7 +9,7 @@ and which days a period covers.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Literal
 
 from techai_webutils.core.interfaces.token_ledger import Period
@@ -31,6 +31,9 @@ MIN_RESET_DAY = 1
 
 MAX_RESET_DAY = 28
 """The latest reset day, so every month has it."""
+
+_DECEMBER = 12
+"""The month after which a monthly reset rolls into the next year."""
 
 COUNTER_TTL_DAYS = 32
 """Days a daily counter outlives its day (the longest window, a month from a 28th, plus
@@ -87,6 +90,34 @@ def clamp_reset_day(day: int) -> int:
 
     """
     return min(max(day, MIN_RESET_DAY), MAX_RESET_DAY)
+
+
+def next_reset(period: Period, reset_day: int, now: datetime) -> datetime | None:
+    """Return when ``period``'s spend next frees up, or ``None`` for a rolling window.
+
+    Daily resets at the next UTC midnight. Monthly resets at 00:00 UTC on the next
+    ``reset_day`` (clamped to 1-28): later this month when today is before it, else next
+    month. A rolling window frees spend one day at a time, so it has no single reset.
+
+    Args:
+        period: The budget period.
+        reset_day: The day of the month a monthly period starts on.
+        now: The current time.
+
+    Returns:
+        The reset instant (UTC), or ``None`` for ``rolling_30d``.
+
+    """
+    today = now.astimezone(UTC).date()
+    if period is Period.DAILY:
+        return datetime.combine(today + timedelta(days=1), time(), tzinfo=UTC)
+    if period is Period.ROLLING_30D:
+        return None
+    reset = clamp_reset_day(reset_day)
+    year, month = today.year, today.month
+    if today.day >= reset:
+        year, month = (year + 1, 1) if month == _DECEMBER else (year, month + 1)
+    return datetime(year, month, reset, tzinfo=UTC)
 
 
 def window_days(period: Period, reset_day: int, now: datetime) -> list[date]:

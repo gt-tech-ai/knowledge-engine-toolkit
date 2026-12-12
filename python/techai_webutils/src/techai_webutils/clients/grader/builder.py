@@ -254,7 +254,8 @@ def _llm_judge(llm: LLMProvider, prompt: JudgePrompt | None, pass_score: float) 
 
     Args:
         llm: The judge model.
-        prompt: The rubric; ``None`` keeps the embedded default.
+        prompt: The rubric; ``None`` keeps the embedded default, which grades against a
+            reference answer (a case without one is left ungraded).
         pass_score: The bar a judged score must reach.
 
     Returns:
@@ -262,11 +263,11 @@ def _llm_judge(llm: LLMProvider, prompt: JudgePrompt | None, pass_score: float) 
 
     """
     module = importlib.import_module("techai_webutils.clients.grader.llm_judge")
-    prompt_cls = cast("Callable[[], JudgePrompt]", module.JudgePrompt)
+    prompt_cls = cast("Callable[..., JudgePrompt]", module.JudgePrompt)
     grader_cls = cast(
         "Callable[[LLMProvider, JudgePrompt, float], Grader]", module.LlmJudgeGrader
     )
-    return grader_cls(llm, prompt or prompt_cls(), pass_score)
+    return grader_cls(llm, prompt or prompt_cls(needs_reference=True), pass_score)
 
 
 def _composite(

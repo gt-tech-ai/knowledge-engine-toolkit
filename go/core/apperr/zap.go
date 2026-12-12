@@ -8,9 +8,21 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
+// loggedStack is the origin stack a log line carries: StackTrace for a code that logs
+// one (LogsStack), "" for an expected client refusal, whose stack only buries the
+// failures that need one.
+func (e *AppError) loggedStack() string {
+	if !LogsStack(e.Code) {
+		return ""
+	}
+
+	return e.StackTrace()
+}
+
 // MarshalLogObject implements zapcore.ObjectMarshaler for AppError.
-// Encodes code, message, the wrapped cause, the origin stack, and details
-// (nested object). The cause and stack are what make a wrapped error
+// Encodes code, message, the wrapped cause, the origin stack (omitted for a client
+// fault, see LogsStack), and details (nested object). The cause and stack are what
+// make a wrapped error
 // diagnosable: without them, a generic "failed to query database" hides the
 // real underlying failure (e.g. a Postgres "column does not exist").
 func (e *AppError) MarshalLogObject(enc zapcore.ObjectEncoder) error {
@@ -21,7 +33,7 @@ func (e *AppError) MarshalLogObject(enc zapcore.ObjectEncoder) error {
 		enc.AddString("cause", e.Err.Error())
 	}
 
-	if stack := e.StackTrace(); stack != "" {
+	if stack := e.loggedStack(); stack != "" {
 		enc.AddString("stack", stack)
 	}
 
@@ -37,7 +49,7 @@ func (e *AppError) MarshalLogObject(enc zapcore.ObjectEncoder) error {
 
 // ZapError returns a zap.Field for structured error logging. If err is an
 // *AppError, it returns a namespace containing the error code, message, and
-// stack. Otherwise it returns a plain zap.Error field.
+// stack (none for a client fault). Otherwise it returns a plain zap.Error field.
 func ZapError(err error) zap.Field {
 	if appErr, ok := stderrors.AsType[*AppError](err); ok {
 		return zap.Object("error", appErr)
@@ -48,7 +60,7 @@ func ZapError(err error) zap.Field {
 
 // ZapFields extracts all structured zap fields from an AppError. Returns:
 // error_code, error_message, error_cause (if wrapped), error_stack (if
-// captured), and error_details (if non-empty).
+// captured and the code logs a stack, see LogsStack), and error_details (if non-empty).
 func ZapFields(err *AppError) []zap.Field {
 	fields := []zap.Field{
 		zap.String("error_code", string(err.Code)),
@@ -58,7 +70,7 @@ func ZapFields(err *AppError) []zap.Field {
 		fields = append(fields, zap.String("error_cause", err.Err.Error()))
 	}
 
-	if stack := err.StackTrace(); stack != "" {
+	if stack := err.loggedStack(); stack != "" {
 		fields = append(fields, zap.String("error_stack", stack))
 	}
 
@@ -76,7 +88,7 @@ func ZapFields(err *AppError) []zap.Field {
 
 // LogError logs a single error with structured AppError fields. Transient
 // errors (timeout, unavailable) are logged at Warn level. All other errors are
-// logged at Error level.
+// logged at Error level, without a stack when the code is a client fault.
 func LogError(logger *zap.Logger, msg string, err error) {
 	if appErr, ok := stderrors.AsType[*AppError](err); ok {
 		fields := ZapFields(appErr)

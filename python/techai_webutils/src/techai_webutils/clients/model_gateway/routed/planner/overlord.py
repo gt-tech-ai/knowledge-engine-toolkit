@@ -6,6 +6,9 @@ policy) through the injected ``RouteTransport`` with the caller's service token,
 ``timeout_ms``, one retry on ``UNAVAILABLE`` and a circuit breaker. The returned
 ``RoutingPlan``'s model and fallbacks are mapped onto the offered endpoints in order.
 
+A step whose route is ``step_bound`` is never sent: the local planner answers it
+(``local_steps``, set by ``route_planner_from_config``).
+
 The remote planner is never a dependency of the answer: a timeout, a transport error, an
 open breaker, or a plan naming a model the request didn't offer (``routing_plan_invalid``,
 defense in depth for the filter's data policy) makes the injected ``local`` planner answer
@@ -104,6 +107,7 @@ class OverlordPlanner:
         config: OverlordPlannerConfig,
         *,
         metrics: MetricsProvider | None = None,
+        local_steps: frozenset[str] | None = None,
     ) -> None:
         """Bind the transport, the local fallback, the config and the metrics.
 
@@ -112,8 +116,11 @@ class OverlordPlanner:
             fallback: The local planner used when the remote one fails.
             config: The deadline and failure policy.
             metrics: Where the failure counter is created.
+            local_steps: The steps the local planner always plans (step-bound routes);
+                the remote planner is not asked about them.
 
         """
+        self._local_steps = local_steps or frozenset()
         self._transport = transport
         self._fallback = fallback
         self._config = config
@@ -200,9 +207,11 @@ class OverlordPlanner:
             route_input: The request's size and requirements.
 
         Returns:
-            The remote plan.
+            The remote plan; the local one for a step in ``local_steps``.
 
         """
+        if ctx.step in self._local_steps:
+            return await self._fallback.plan(ctx, route_input)
         embedding = route_input.embedding
         request = PlanRequest(
             org_id=ctx.tenant_id,

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Decimal
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from techai_webutils.core.errors.errors import AppError, ErrorCode
@@ -27,6 +28,17 @@ _PER = Decimal(1000)
 """Prices are per thousand tokens."""
 
 
+class PriceBasis(StrEnum):
+    """What kind of number a model's price is."""
+
+    LIST = "list"
+    """The provider's published list price."""
+    CONTRACT = "contract"
+    """A negotiated price the deployment actually pays."""
+    SHADOW = "shadow"
+    """A notional price for a model that costs nothing to call (self-hosted)."""
+
+
 @dataclass(frozen=True, slots=True)
 class ModelPrice:
     """A model's price in US dollars per thousand tokens."""
@@ -37,6 +49,8 @@ class ModelPrice:
     """Price per 1k completion tokens."""
     embed_per_1k: Decimal
     """Price per 1k embedding tokens."""
+    basis: PriceBasis = PriceBasis.LIST
+    """What kind of number this price is; ``LIST`` unless the builder says otherwise."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,3 +126,18 @@ def estimate_cost(
         + embed_tokens * price.embed_per_1k
     ) / _PER
     return total.quantize(MICRO_DOLLAR, rounding=ROUND_HALF_EVEN)
+
+
+def price_basis_of(model: str, table: PriceTable) -> PriceBasis | None:
+    """Return the basis of ``model``'s price, or ``None`` when it has no price.
+
+    Args:
+        model: The model.
+        table: Prices each model's tokens.
+
+    Returns:
+        The price's basis, or ``None`` when ``model`` is unpriced.
+
+    """
+    price = table.prices.get(model)
+    return None if price is None else price.basis

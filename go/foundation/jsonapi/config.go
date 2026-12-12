@@ -10,6 +10,10 @@
 // into a Role, and Config.MatchRoute finds a request's RouteEntry, so a response is
 // transformed by role rather than by re-guessing method/path/data-presence. The HTTP
 // middleware that applies it lives in transport/jsonapi.
+//
+// An error carrying google.rpc.BadRequest field violations becomes one JSON:API error
+// per violation, with source.pointer naming the attribute (WithBodyField drops the
+// route's body-field prefix from the path).
 package jsonapi
 
 import (
@@ -65,6 +69,11 @@ type RouteEntry struct {
 	PaginationKey string
 	// RPC is the fully-qualified method name (for diagnostics); unused at runtime.
 	RPC string
+	// BodyField is the route's google.api.http `body`: the request field the HTTP body
+	// maps to ("policy"), "*" when the body is the whole request, "" when the route has
+	// none. TransformError uses it (WithBodyField) to drop from a field violation's path
+	// the prefix the REST caller never wrote.
+	BodyField string
 	// RequestEnvelope is true when the inbound body is JSON:API-enveloped
 	// ({data:{type,attributes}}) and must be validated + unwrapped — CREATE and
 	// UPDATE only. (Ordered last to keep the string fields packed.)

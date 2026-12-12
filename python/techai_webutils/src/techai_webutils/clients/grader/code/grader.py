@@ -54,6 +54,8 @@ class Check(Grader):
 
         """
         score, rationale = self._score(case, output)
+        if score is None:
+            return GradeResult.abstain(self._name, rationale)
         return GradeResult(self._name, score, score >= self._pass, rationale)
 
 
@@ -79,20 +81,33 @@ class CodeGrader(Grader):
 
     @override
     async def grade(self, case: EvalCase, output: EvalOutput) -> GradeResult:
-        """Return the mean of the checks' scores; pass only when every check passes.
+        """Return the mean of the graded checks' scores; pass only when each passes.
+
+        A check that left the case ungraded is left out of the mean and the pass; when
+        every check did, so does the grader.
 
         Args:
             case: The eval case.
             output: What the system produced.
 
         Returns:
-            The ``code`` verdict, its rationale naming each check's score.
+            The ``code`` verdict, its rationale naming each check's score; not graded
+            when no check graded the case.
 
         """
         results = [await check.grade(case, output) for check in self._checks]
-        score = sum(r.score for r in results) / len(results)
-        rationale = "; ".join(f"{r.grader}={r.score:.3g}: {r.rationale}" for r in results)
-        return GradeResult("code", score, all(r.passed for r in results), rationale)
+        graded = [r for r in results if r.graded]
+        if not graded:
+            reasons = "; ".join(f"{r.grader}: {r.rationale}" for r in results)
+            return GradeResult.abstain("code", reasons)
+        score = sum(r.score for r in graded) / len(graded)
+        rationale = "; ".join(
+            f"{r.grader}={r.score:.3g}: {r.rationale}"
+            if r.graded
+            else f"{r.grader}: not graded ({r.rationale})"
+            for r in results
+        )
+        return GradeResult("code", score, all(r.passed for r in graded), rationale)
 
 
 def code_grader_from_checks(specs: Sequence[CheckSpec]) -> CodeGrader:

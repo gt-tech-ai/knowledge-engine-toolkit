@@ -101,3 +101,45 @@ func TestErrcodes_RejectsInvalidTaxonomy(t *testing.T) {
 		})
 	}
 }
+
+// TestErrcodes_RendersLogLevelColumn tests that the optional log_level column reaches
+// both rendered outputs and that an unknown level is rejected.
+//
+// Why this test is important:
+//   - whether a code logs a stack, and at what level its refusal logs, is a fact of the
+//     code; a level the generator silently dropped or mistyped would make Go and
+//     Python log the same refusal at different levels.
+//
+// What it tests:
+//   - a row with log_level info renders a level into the Go codeInfo and a LOG_LEVEL
+//     entry into the Python module;
+//   - a row with an unknown level, or one spelling out the default (error), fails
+//     Render with CodeInvalidInput naming log_level.
+func TestErrcodes_RendersLogLevelColumn(t *testing.T) {
+	t.Parallel()
+
+	row := func(level string) string {
+		return "codes:\n  - {code: A, go: CodeA, doc: a, http: 400, grpc: INVALID_ARGUMENT," +
+			" retry: permanent, log_level: " + level + "}\n"
+	}
+
+	out, err := errcodes.New().Render(
+		t.Context(),
+		memoryCodebase(t, map[string]string{errcodes.SourcePath: row("info")}),
+	)
+
+	require.NoError(t, err)
+	require.Contains(t, string(out[errcodes.GoPath]), "logLevel: SeverityInfo")
+	require.Contains(t, string(out[errcodes.PythonPath]), "ErrorCode.A: 20")
+
+	for _, level := range []string{"loud", "error"} {
+		_, err = errcodes.New().Render(
+			t.Context(),
+			memoryCodebase(t, map[string]string{errcodes.SourcePath: row(level)}),
+		)
+
+		require.Error(t, err, level)
+		require.True(t, apperr.Is(err, apperr.CodeInvalidInput), err.Error())
+		require.Contains(t, err.Error(), "log_level")
+	}
+}

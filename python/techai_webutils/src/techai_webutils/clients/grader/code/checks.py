@@ -14,6 +14,9 @@ parameters are JSON lists of strings, like an eval case's list references.
 - ``citation_precision`` / ``citation_recall``: the cited ids (each counted once) against
   ``expected["expected_document_ids"]``: correct over cited, and correct over expected. A
   case expecting nothing scores 1 when nothing is cited.
+- A check that reads an ``expected`` key (``exact_match``, ``citation_*``) on a case that
+  lacks it scores ``None``: the case is not graded by that check (``GradeResult.graded``
+  is ``False``), neither failed nor scored 0.
 - ``rubric``: a **proxy**, not a semantic judge (that is the ``llm_judge`` grader): the
   mean of keyword coverage (``params["keywords"]``, case-folded) and whether the answer's
   length lies within ``params["min_chars"]`` / ``params["max_chars"]``.
@@ -36,8 +39,9 @@ if TYPE_CHECKING:
     from techai_webutils.core.interfaces.dataset import EvalCase
     from techai_webutils.core.interfaces.grader import EvalOutput
 
-    Score = tuple[float, str]
-    """A check's score in ``[0, 1]`` and its terse rationale."""
+    Score = tuple[float | None, str]
+    """A check's score in ``[0, 1]`` (``None``: the case cannot be graded by this check)
+    and its terse rationale."""
     ScoreFn = Callable[[EvalCase, EvalOutput], Score]
     """A built check: a pure function of the case and the output."""
 
@@ -129,25 +133,35 @@ def _strings(text: str, what: str) -> list[str]:
     return strings
 
 
-def _expected(case: EvalCase, key: str) -> str:
-    """Return the case's ``expected[key]``.
+def _expected(case: EvalCase, key: str) -> str | None:
+    """Return the case's ``expected[key]``, or ``None`` when the case has none.
 
     Args:
         case: The eval case.
         key: The reference key.
 
     Returns:
-        The reference value.
-
-    Raises:
-        AppError: ``INVALID_INPUT`` naming the case when it has no ``key`` (the eval set
-            is wrong, not the answer).
+        The reference value, or ``None``.
 
     """
-    if key not in case.expected:
-        msg = f"eval case {case.id!r} has no expected {key!r}"
-        raise AppError(ErrorCode.INVALID_INPUT, msg)
-    return case.expected[key]
+    return case.expected.get(key)
+
+
+def _missing(case: EvalCase, key: str) -> Score:
+    """Return the not-graded score of a case that lacks the reference ``key``.
+
+    The eval set simply carries no reference for this case, which is not the answer's
+    fault: the check leaves the case ungraded instead of scoring or failing it.
+
+    Args:
+        case: The eval case.
+        key: The reference key it lacks.
+
+    Returns:
+        ``None`` and a rationale naming the case and the key.
+
+    """
+    return None, f"eval case {case.id!r} has no expected {key!r}"
 
 
 def _required(spec: CheckSpec, key: str) -> str:
@@ -192,9 +206,10 @@ def _exact_match(_spec: CheckSpec) -> ScoreFn:
             The score and rationale.
 
         """
-        equal = _normalize(output.answer) == _normalize(
-            _expected(case, EXPECTED_REFERENCE_KEY)
-        )
+        reference = _expected(case, EXPECTED_REFERENCE_KEY)
+        if reference is None:
+            return _missing(case, EXPECTED_REFERENCE_KEY)
+        equal = _normalize(output.answer) == _normalize(reference)
         return (
             (1.0, "matches the reference")
             if equal
@@ -301,7 +316,7 @@ def _json_schema(spec: CheckSpec) -> ScoreFn:
     return build(text)
 
 
-def _citations(case: EvalCase, output: EvalOutput) -> tuple[set[str], set[str]]:
+def _citations(case: EvalCase, output: EvalOutput) -> tuple[set[str], set[str]] | None:
     """Return the distinct cited ids and the expected ids.
 
     Args:
@@ -309,10 +324,13 @@ def _citations(case: EvalCase, output: EvalOutput) -> tuple[set[str], set[str]]:
         output: The output.
 
     Returns:
-        The distinct cited ids and the expected ids.
+        The distinct cited ids and the expected ids, or ``None`` when the case expects
+        no document ids.
 
     """
     raw = _expected(case, EXPECTED_DOCUMENT_IDS_KEY)
+    if raw is None:
+        return None
     expected = _strings(raw, f"eval case {case.id!r} {EXPECTED_DOCUMENT_IDS_KEY}")
     return set(output.citations), set(expected)
 
@@ -358,7 +376,10 @@ def _citation_precision(_spec: CheckSpec) -> ScoreFn:
             The score and rationale.
 
         """
-        cited, expected = _citations(case, output)
+        ids = _citations(case, output)
+        if ids is None:
+            return _missing(case, EXPECTED_DOCUMENT_IDS_KEY)
+        cited, expected = ids
         if not cited and expected:
             return 0.0, "nothing cited"
         return _ratio(len(cited & expected), len(cited), "cited")
@@ -388,7 +409,10 @@ def _citation_recall(_spec: CheckSpec) -> ScoreFn:
             The score and rationale.
 
         """
-        cited, expected = _citations(case, output)
+        ids = _citations(case, output)
+        if ids is None:
+            return _missing(case, EXPECTED_DOCUMENT_IDS_KEY)
+        cited, expected = ids
         return _ratio(len(cited & expected), len(expected), "expected")
 
     return score

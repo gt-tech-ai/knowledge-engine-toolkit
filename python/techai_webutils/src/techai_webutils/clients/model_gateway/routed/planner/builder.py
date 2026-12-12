@@ -105,7 +105,11 @@ def route_planner_from_config(
                 ErrorCode.INVALID_INPUT, "overlord planner requires a transport"
             )
         return overlord_planner_cls(
-            cast("RouteTransport", transport), local, config, metrics=options.metrics
+            cast("RouteTransport", transport),
+            local,
+            config,
+            metrics=options.metrics,
+            local_steps=frozenset(n for n, r in options.routes.items() if r.step_bound),
         )
     msg = f"unknown route planner kind: {kind!r}"
     raise AppValueError(msg)

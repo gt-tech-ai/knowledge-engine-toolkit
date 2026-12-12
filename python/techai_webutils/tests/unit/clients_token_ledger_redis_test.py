@@ -263,14 +263,26 @@ async def test_record_refusal_failure_never_raises_and_is_counted() -> None:
     cast("MagicMock", failed.inc).assert_called_once_with()
 
 
-def _limits_then_counters(limits: dict[int, dict[bytes, bytes]]) -> MagicMock:
+_SCOPE_NODES = 4
+_PERIODS_PER_NODE = 3
+
+
+def _limits_then_counters(
+    limits: dict[int, dict[bytes, bytes]],
+    marker: dict[int, bytes] | None = None,
+    *,
+    nodes: int = _SCOPE_NODES,
+) -> MagicMock:
     """Make the next two pipelines return limits (by index), then empty counters.
 
-    The limits pipeline reads every (node, period) of ``_SCOPE`` (org, team, workspace,
-    user by daily, monthly, rolling); the counters pipeline answers zeros.
+    The limits pipeline reads every (node, period) of the scope (org, team, workspace,
+    user by daily, monthly, rolling) and then the org's stale-limits marker for the same
+    bindings; the counters pipeline answers zeros.
 
     Args:
         limits: The limits hash by position in that order; the rest are empty.
+        marker: The marker field's value by the same position; the rest are absent.
+        nodes: How many scope nodes the call has.
 
     Returns:
         The pipeline mock.
@@ -279,16 +291,17 @@ def _limits_then_counters(limits: dict[int, dict[bytes, bytes]]) -> MagicMock:
     pipe = MagicMock(spec=Pipeline)
     pipe.__aenter__ = AsyncMock(return_value=pipe)
     pipe.__aexit__ = AsyncMock(return_value=None)
+    size = nodes * _PERIODS_PER_NODE
     pipe.execute = AsyncMock(
         side_effect=[
-            [limits.get(i, {}) for i in range(_SCOPE_LIMIT_HASHES)],
+            [limits.get(i, {}) for i in range(size)]
+            + [[(marker or {}).get(i) for i in range(size)]],
             [[b"0", b"0", b"0", b"0"]] * _MONTH_DAYS_SO_FAR,
         ]
     )
     return pipe
 
 
-_SCOPE_LIMIT_HASHES = 12
 _MONTH_DAYS_SO_FAR = 9
 """Days from the 1st through ``_NOW``'s 9th: the counter rows one monthly limit reads."""
 _WORKSPACE_MONTHLY = 7
@@ -417,3 +430,166 @@ async def test_admit_fails_open_on_redis_error() -> None:
         remaining_tokens=None,
         remaining_cost_usd=None,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_carries_the_reset_of_the_budget_that_refused() -> None:
+    """Test that an exhausted limit's decision says when that budget frees up.
+
+    **Why this test is important:**
+      - The refusal shown to a user must name when to come back; only the ledger knows
+        the limit's period and reset day.
+
+    **What it tests:**
+      - an exhausted monthly workspace limit refuses with binding
+        ``workspace:w-1:monthly`` and ``resets_at`` the first of the next month, UTC
+      - a decision that allows the call carries no reset
+    """
+    client, _ = _client()
+    ledger = RedisTokenLedger(
+        client, TokenLedgerConfig(kind=TokenLedgerKind.REDIS), clock=lambda: _NOW
+    )
+    cast("MagicMock", client.pipeline).return_value = _limits_then_counters({
+        _WORKSPACE_MONTHLY: {b"tokens": b"0", b"enforcement": b"hard"}
+    })
+    refused = await ledger.check_budget(_SCOPE)
+    cast("MagicMock", client.pipeline).return_value = _limits_then_counters({
+        _WORKSPACE_MONTHLY: {b"tokens": b"1000"}
+    })
+    allowed = await ledger.check_budget(_SCOPE)
+
+    assert (refused.allowed, refused.binding) == (False, "workspace:w-1:monthly")
+    assert refused.resets_at == datetime(2026, 11, 1, tzinfo=UTC)
+    assert allowed.allowed
+    assert allowed.resets_at is None
+
+
+_TEAM_MONTHLY = 4
+"""Position of team-monthly among the limits hashes read for ``_SCOPE``."""
+
+
+async def _check_with_marker(
+    limits: dict[int, dict[bytes, bytes]],
+    marker: dict[int, bytes],
+    scope: UsageScope = _SCOPE,
+    nodes: int = _SCOPE_NODES,
+) -> tuple[BudgetDecision, MagicMock]:
+    """Check ``scope``'s budget against ``limits`` and the stale-limits ``marker``.
+
+    Args:
+        limits: The limits hash by position.
+        marker: The marker field's value by position.
+        scope: Who the call is charged to.
+        nodes: How many scope nodes ``scope`` has.
+
+    Returns:
+        The decision and the pipeline that read the limits.
+
+    """
+    client, _ = _client()
+    pipe = _limits_then_counters(limits, marker, nodes=nodes)
+    cast("MagicMock", client.pipeline).return_value = pipe
+    ledger = RedisTokenLedger(
+        client, TokenLedgerConfig(kind=TokenLedgerKind.REDIS), clock=lambda: _NOW
+    )
+    return await ledger.check_budget(scope), pipe
+
+
+@pytest.mark.asyncio
+async def test_a_marked_binding_without_its_limits_hash_is_stale() -> None:
+    """Test that a marker field whose limits hash is gone reads as a stale binding.
+
+    **Why this test is important:**
+      - The refresher that writes limits has stopped or lost the hash; without the marker
+        the ledger answers ``no_limit`` and a hard budget silently stops binding.
+
+    **What it tests:**
+      - the marker ``token_ledger:m:org-1`` is read in the same pipeline as the limits
+        (one round trip), by one ``HMGET`` of every node and period binding
+      - ``team:t-1:monthly=hard`` with no limits hash refuses with reason
+        ``limits_stale``, binding ``team:t-1:monthly`` and enforcement ``hard``;
+        ``soft`` carries ``soft``
+      - no marker answers ``no_limit`` as before; a marker beside its limits hash
+        evaluates the hash normally
+    """
+    hard, pipe = await _check_with_marker({}, {_TEAM_MONTHLY: b"hard"})
+    soft, _ = await _check_with_marker({}, {_TEAM_MONTHLY: b"soft"})
+    none, _ = await _check_with_marker({}, {})
+    fresh, _ = await _check_with_marker(
+        {_TEAM_MONTHLY: {b"tokens": b"1000"}}, {_TEAM_MONTHLY: b"hard"}
+    )
+
+    hmget = cast("MagicMock", pipe.hmget)
+    assert hmget.call_count == 1
+    key, *fields = cast("list[str]", list(hmget.call_args.args))
+    assert key == "token_ledger:m:org-1"
+    assert len(fields) == _SCOPE_NODES * _PERIODS_PER_NODE
+    assert fields[_TEAM_MONTHLY] == "team:t-1:monthly"
+    assert (hard.allowed, hard.reason, hard.binding, hard.enforcement) == (
+        False,
+        "limits_stale",
+        "team:t-1:monthly",
+        Enforcement.HARD,
+    )
+    assert (soft.reason, soft.enforcement) == ("limits_stale", Enforcement.SOFT)
+    assert (none.allowed, none.reason) == (True, "no_limit")
+    assert (fresh.allowed, fresh.reason) == (True, "within_budget")
+
+
+@pytest.mark.asyncio
+async def test_stale_check_reads_only_the_nodes_the_scope_has() -> None:
+    """Test that a scope with no team asks for no team field and fabricates none.
+
+    **Why this test is important:**
+      - A call with no admitting team charges no team; reading or inventing a team field
+        would refuse it for a budget that is not its own.
+
+    **What it tests:**
+      - an org + user scope reads six marker fields, none for a team or workspace
+      - a stale org-level field still refuses that scope
+    """
+    scope = UsageScope(org_id="org-1", user_id="u-1")
+
+    decision, pipe = await _check_with_marker({}, {2: b"hard"}, scope, nodes=2)
+
+    fields = cast("list[str]", list(cast("MagicMock", pipe.hmget).call_args.args))[1:]
+    assert fields == [
+        "org:-:daily",
+        "org:-:monthly",
+        "org:-:rolling_30d",
+        "user:u-1:daily",
+        "user:u-1:monthly",
+        "user:u-1:rolling_30d",
+    ]
+    assert (decision.reason, decision.binding) == ("limits_stale", "org:-:rolling_30d")
+
+
+@pytest.mark.asyncio
+async def test_an_exhausted_limit_at_least_as_strict_as_a_stale_one_wins() -> None:
+    """Test the precedence between a real refusal and a stale marker.
+
+    **Why this test is important:**
+      - A budget that is verifiably spent must be reported as spent, with its reset, not
+        hidden behind a stale marker of the same or lower strictness.
+
+    **What it tests:**
+      - an exhausted hard workspace limit beats a stale soft team field
+        (``budget_exhausted``); a stale hard field beats an exhausted soft limit
+      - a stale field beside a readable limit with room keeps that limit's remaining
+        allowance on the stale decision (the cost-aware ranker reads it)
+    """
+    spent_hard = {_WORKSPACE_MONTHLY: {b"tokens": b"0", b"enforcement": b"hard"}}
+    spent_soft = {_WORKSPACE_MONTHLY: {b"tokens": b"0", b"enforcement": b"soft"}}
+
+    exhausted, _ = await _check_with_marker(spent_hard, {_TEAM_MONTHLY: b"soft"})
+    stale, _ = await _check_with_marker(spent_soft, {_TEAM_MONTHLY: b"hard"})
+    roomy, _ = await _check_with_marker(
+        {_WORKSPACE_MONTHLY: {b"tokens": b"1000"}}, {_TEAM_MONTHLY: b"soft"}
+    )
+
+    assert (exhausted.reason, exhausted.binding) == (
+        "budget_exhausted",
+        "workspace:w-1:monthly",
+    )
+    assert (stale.reason, stale.binding) == ("limits_stale", "team:t-1:monthly")
+    assert (roomy.reason, roomy.remaining_tokens) == ("limits_stale", 1000)

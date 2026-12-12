@@ -12,8 +12,9 @@
    ``teacher_pending``.
 4. **The teacher never delays ``classify``.** Jobs go on a bounded queue drained by
    ``max_concurrency`` workers; a full queue drops the job (``dropped``), each call has
-   its own timeout, and at most ``max_calls_per_minute`` calls start per minute (the
-   rest are dropped). The query text lives only in the queued job and goes with it.
+   its own timeout (a timeout is one warning line and the outcome ``timeout``), and at
+   most ``max_calls_per_minute`` calls start per minute (the rest are dropped). The query
+   text lives only in the queued job and goes with it.
 5. **The label** is written as the conversation's class hint (``RoutePlanCache`` under
    ``ConversationHintKey``, the cache's own TTL) and published to the
    ``RoutingSampleSink`` with the embedding and the prompt version — never the text.
@@ -162,7 +163,7 @@ class _Meters:
 
         Args:
             trigger: Why the teacher ran.
-            outcome: ``labelled``, ``dropped`` or ``failed``.
+            outcome: ``labelled``, ``dropped``, ``timeout`` or ``failed``.
 
         """
         if self.jobs is not None:
@@ -313,11 +314,22 @@ class TieredRouteClassifier:
         return True
 
     async def _work(self) -> None:
-        """Run queued teacher jobs until cancelled."""
+        """Run queued teacher jobs until cancelled.
+
+        A teacher call past its timeout is one warning line and a ``timeout`` outcome, no
+        traceback; any other failure logs its traceback and counts ``failed``.
+        """
         while True:
             job = await self._queue.get()
             try:
                 await self._teach(job)
+            except TimeoutError:
+                logger.warning(
+                    "teacher job timed out",
+                    timeout_s=self._settings.timeout_s,
+                    trigger=job.trigger,
+                )
+                self._meters.job(job.trigger, "timeout")
             except Exception:
                 logger.exception("teacher job failed")
                 self._meters.job(job.trigger, "failed")

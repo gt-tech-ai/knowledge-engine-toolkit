@@ -495,8 +495,10 @@ func getSchemas(oas map[string]any) map[string]any {
 // present, while "detail" (the human-readable message) is omitted when the upstream error
 // carries none. "meta" is optional too: it is present only when the upstream error
 // carries a google.rpc.ErrorInfo, and then meta.errorInfo holds its reason, domain and
-// metadata (errorInfoMetaSchema). "errors" itself is required: JSON:API models it as an
-// array, and the transformer always writes exactly one element.
+// metadata (errorInfoMetaSchema). "source" is optional as well: for a field violation
+// it holds the JSON Pointer of the refused field in the request document
+// (errorSourceSchema), and the transformer then writes one error per violation.
+// "errors" itself is required: JSON:API models it as an array.
 func addJSONAPISchemas(schemas map[string]any) {
 	schemas["JsonApiError"] = map[string]any{
 		keyType:     typeObject,
@@ -514,7 +516,8 @@ func addJSONAPISchemas(schemas map[string]any) {
 				keyType:    keyString,
 				keyExample: "user not found",
 			},
-			keyMeta: errorInfoMetaSchema(),
+			keyMeta:   errorInfoMetaSchema(),
+			keySource: errorSourceSchema(),
 		},
 	}
 
@@ -527,6 +530,21 @@ func addJSONAPISchemas(schemas map[string]any) {
 				textItems: map[string]any{
 					keyRef: "#/components/schemas/JsonApiError",
 				},
+			},
+		},
+	}
+}
+
+// errorSourceSchema returns the schema of a JSON:API error's "source" member: an object
+// whose pointer is the JSON Pointer of the field a request was refused for, as
+// TransformError derives it from a google.rpc.BadRequest field violation.
+func errorSourceSchema() map[string]any {
+	return map[string]any{
+		keyType: typeObject,
+		keyProperties: map[string]any{
+			keyPointer: map[string]any{
+				keyType:    keyString,
+				keyExample: "/data/attributes/allowedModels",
 			},
 		},
 	}

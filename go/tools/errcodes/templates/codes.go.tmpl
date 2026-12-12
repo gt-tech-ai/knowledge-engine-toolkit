@@ -38,6 +38,11 @@ func infoOf(code ErrorCode) (codeInfo, bool) {
 {{- if .SafeMessage}}
 			safeMessage: {{printf "%q" .SafeMessage}},
 {{- end}}
+{{- if eq .LogLevel "info"}}
+			logLevel: SeverityInfo,
+{{- else if eq .LogLevel "warn"}}
+			logLevel: SeverityWarn,
+{{- end}}
 {{- if .HideMessage}}
 			hideMessage: true,
 {{- end}}

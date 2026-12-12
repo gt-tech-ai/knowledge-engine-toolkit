@@ -27,5 +27,5 @@ class DocumentMetadata:
     """Dominant language as an ISO 639-1 code (e.g. ``"en"``), or ``"und"`` when
     undetectable."""
     extracted_at: str
-    """Extraction timestamp as an ISO-8601 UTC string, injected by the caller's clock (not
+    """Extraction timestamp as an ISO 8601 UTC string, injected by the caller's clock (not
     read here)."""

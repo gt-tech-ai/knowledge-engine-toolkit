@@ -20,7 +20,12 @@ const (
 	suffixMeta = "Meta"
 	// keyErrorInfo is the error meta member carrying a google.rpc.ErrorInfo; it equals
 	// foundation/jsonapi.MetaErrorInfo, which this package cannot import (same layer).
-	keyErrorInfo  = "errorInfo"
+	keyErrorInfo = "errorInfo"
+	// keySource and keyPointer are the error members locating a failure in the request;
+	// they equal foundation/jsonapi.MemberSource and MemberPointer (same layer, so not
+	// imported).
+	keySource     = "source"
+	keyPointer    = "pointer"
 	keyProperties = "properties"
 	keyString     = "string"
 	keyType       = "type"

@@ -91,7 +91,7 @@ func ApplyMinCell(
 // chart shows, so two different rows never join to the same text.
 const rowSeparator = "\x00"
 
-// Complement applies complementary suppression (ADR-0095 A1) and returns the cells in
+// Complement applies complementary suppression and returns the cells in
 // a new slice, leaving cells unchanged. A row is the cells whose Key agrees on every
 // element but the last, so the caller orders Key with the column last: a one-element
 // Key puts the whole pane in one row, and a zero-length Key is a row of its own. In a

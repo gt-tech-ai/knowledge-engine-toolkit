@@ -458,6 +458,32 @@ func TestZapFieldsMarshalLogObject(t *testing.T) {
 	assert.Contains(t, ctx, "error_message", "expected error_message in logged context")
 }
 
+// TestUserFacing_MarksErrorKeepingDetails tests that UserFacing marks an error as one
+// whose message is safe to show a caller, without dropping its other details.
+//
+// Why this test is important:
+//   - an edge hides an error's message unless the error says it is meant for the caller;
+//     a marker that dropped the field detail would send a violation with no field.
+//
+// What it tests:
+//   - an error carrying DetailField reads back DetailField and DetailUserFacing "true"
+//     after UserFacing, and the original error is unchanged.
+func TestUserFacing_MarksErrorKeepingDetails(t *testing.T) {
+	t.Parallel()
+
+	original := apperr.WithDetails(
+		apperr.InvalidInput("name is empty"),
+		map[string]string{apperr.DetailField: "policy.name"},
+	)
+
+	marked := apperr.UserFacing(original)
+
+	assert.Equal(t, "policy.name", marked.Details[apperr.DetailField])
+	assert.Equal(t, "true", marked.Details[apperr.DetailUserFacing])
+	assert.NotContains(t, original.Details, apperr.DetailUserFacing)
+	assert.Equal(t, original.Message, marked.Message)
+}
+
 const (
 	// itemsPage is an element of a []int in TestPage_HasMore_SinglePage.
 	itemsPage = 3

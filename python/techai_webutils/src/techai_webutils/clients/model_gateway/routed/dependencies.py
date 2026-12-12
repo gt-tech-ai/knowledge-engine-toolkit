@@ -102,6 +102,9 @@ class RoutedGatewayConfigDependencies:
     priced_ids: frozenset[str] | None
     """The ``priced_ids`` value of ``RoutedGateway``."""
 
+    withheld_ids: frozenset[str] = frozenset()
+    """The ``withheld_ids`` value of ``ModelGatewayDependencies``."""
+
     embedding: EmbeddingProvider | None = None
     """The ``embedding`` value of ``RoutedGateway``."""
 

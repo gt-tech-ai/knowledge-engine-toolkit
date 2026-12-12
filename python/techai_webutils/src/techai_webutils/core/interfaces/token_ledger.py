@@ -111,7 +111,8 @@ class RouteRecord:
     task_class: str = ""
     """The task class the classifier chose (``lookup``, ``synthesis``, …)."""
     served_model: str = ""
-    """The catalog id (``provider/model``) of the model that served."""
+    """The catalog id (``provider/model``) of the model that served; the endpoint's own
+    model id is ``endpoint_model`` on the route decision."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -150,6 +151,9 @@ class UsageRecord:
     pricing_model: str = ""
     """The price-table key the cost was computed under when it differs from ``model``
     (the gateway's catalog id for the call); empty when ``model`` was the key."""
+    price_basis: str = ""
+    """The basis of the price that costed the call (``list``, ``contract`` or
+    ``shadow``); empty when the model had no price."""
     reason: str = ""
     """A refusal's machine reason (``budget_exhausted``, ``quota_exceeded``, …)."""
     binding: str = ""
@@ -171,6 +175,12 @@ LEDGER_UNAVAILABLE_REASON = "ledger_unavailable_fail_open"
 """The ``BudgetDecision.reason`` of a backend that failed open: the ledger couldn't
 answer, so the budget is unknown (an enforcement policy may still fail closed on it)."""
 
+LIMITS_STALE_REASON = "limits_stale"
+"""The ``BudgetDecision.reason`` of a check whose budget is marked as capped but whose
+limits hash is gone (its refresher stopped): the cap is known to exist, its size is not.
+The decision's ``enforcement`` is the marked level and ``binding`` the marked limit; only
+a ``hard`` one refuses the call."""
+
 
 @dataclass(frozen=True, slots=True)
 class BudgetDecision:
@@ -191,6 +201,10 @@ class BudgetDecision:
     binding: str = ""
     """The limit that decided, ``<level>:<id>:<period>`` (``workspace:w1:monthly``); empty
     when the backend does not name it or nothing limited the call."""
+    resets_at: datetime | None = None
+    """When the refusing budget frees up (UTC): the next day or the next reset day.
+    ``None`` for a decision that allows the call, and for a rolling window (spend frees
+    up day by day)."""
 
 
 _BINDING_PARTS = 3

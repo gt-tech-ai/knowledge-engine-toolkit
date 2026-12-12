@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, final, override
 
+from techai_webutils.clients.grader.llm_judge.prompt import REFERENCE_KEY
 from techai_webutils.core.errors import AppError
 from techai_webutils.core.interfaces.grader import Grader, GradeResult
 from techai_webutils.core.interfaces.llm import LLMConfig
@@ -70,9 +71,15 @@ class LlmJudgeGrader(Grader):
 
         Returns:
             The judged score, pass/fail against the bar and the judge's reason; a failing
-            grade when the call fails with a coded error or the reply cannot be parsed.
+            grade when the call fails with a coded error or the reply cannot be parsed;
+            a not-graded verdict, without calling the model, when the rubric needs a
+            reference the case lacks.
 
         """
+        if self._prompt.needs_reference and REFERENCE_KEY not in case.expected:
+            return GradeResult.abstain(
+                NAME, f"eval case {case.id!r} has no expected {REFERENCE_KEY!r}"
+            )
         messages = self._prompt.render(case, output)
         try:
             call = LLMConfig(temperature=0.0, max_tokens=_VERDICT_TOKENS)

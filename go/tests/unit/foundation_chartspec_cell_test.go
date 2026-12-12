@@ -287,7 +287,7 @@ func cellComplementCases() []cellComplementCase {
 // Why this test is important:
 //   - A row total is public whenever the other cells of the row are; one hidden cell
 //     beside visible ones is then just the total minus the rest, so the floor would
-//     protect nothing (ADR-0095 A1)
+//     protect nothing, which is why complementary suppression hides a second cell
 //
 // What it tests:
 //   - in the smb row (promoter 6, detractor 2, passive 8) under a floor of 5 the

@@ -71,7 +71,7 @@ class CatalogEndpointRef:
     """Whether calls leave the deployment's own cloud account."""
     distilled: bool = False
     """Whether the model is a distilled student; the ``cost_aware`` ranker prefers it
-    while it meets the route's quality floor (ADR-0096 A1)."""
+    while it meets the route's quality floor."""
     evaluation: str = ""
     """The evaluation record (an eval run id) that measured a distilled model's quality
     prior; the catalog refuses a distilled model without one."""
@@ -115,6 +115,9 @@ class Route:
     """The lowest quality prior a candidate may have for this route."""
     description: str = ""
     """What the task class covers, in a sentence (the LLM teacher's class list)."""
+    step_bound: bool = False
+    """Whether the step of this name always plans under this route: the classifier is
+    not asked (``StepBoundClassifier``). Distinct from an admin's model pin."""
 
 
 @dataclass(frozen=True, slots=True)

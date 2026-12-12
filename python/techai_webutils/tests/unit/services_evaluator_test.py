@@ -92,3 +92,29 @@ async def test_stub_grader_always_passes() -> None:
     assert result == GradeResult(
         grader="stub", score=1.0, passed=True, rationale="stub grader"
     )
+
+
+@pytest.mark.asyncio
+async def test_threshold_evaluator_combines_only_graded_grades() -> None:
+    """Test that an ungraded grade is left out of the case's mean and pass.
+
+    **Why this test is important:**
+      - A grader without its reference must neither fail a case nor lend it a free
+        score; a case no grader could grade must count in no rate.
+
+    **What it tests:**
+      - one graded grade (0.9, passed) with one ungraded → score 0.9, passed, graded
+      - every grade ungraded → not graded, not passed, score 0.0
+    """
+    evaluator = ThresholdEvaluator(pass_threshold=0.8)
+    abstainer = MagicMock(spec=Grader)
+    abstainer.grade = AsyncMock(return_value=GradeResult.abstain("code", "no reference"))
+
+    mixed = await evaluator.evaluate(
+        _CASE, _OUTPUT, [_grader("a", 0.9, passed=True), abstainer]
+    )
+    none = await evaluator.evaluate(_CASE, _OUTPUT, [abstainer])
+
+    assert (mixed.graded, mixed.passed, mixed.score) == (True, True, pytest.approx(0.9))
+    assert [g.grader for g in mixed.grades] == ["a", "code"]
+    assert (none.graded, none.passed, none.score) == (False, False, 0.0)

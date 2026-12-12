@@ -1,4 +1,4 @@
-"""Value types of the learned route classifiers (ADR-0096 Amendment A2).
+"""Value types of the learned route classifiers.
 
 The ``distilled`` student classifies the request's query embedding with a small head
 loaded from a router artifact; the ``llm`` teacher labels the queries the student is

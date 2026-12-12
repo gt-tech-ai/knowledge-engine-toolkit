@@ -29,7 +29,10 @@ zero-token ``refusal`` entry carrying the step, the machine reason and the bindi
 Recording never raises into the caller. Metrics:
 ``ai_tokens_total{org,workspace,model,type}``, ``ai_cost_usd_total{org,workspace,model}``,
 ``ai_budget_would_exceed_total{org,outcome,reason}`` (``served`` in shadow mode,
-``refused`` before ``QuotaExceededError``).
+``refused`` before ``QuotaExceededError``) and
+``ai_budget_limits_stale_total{org,outcome}`` (a budget marked as capped whose limits
+expired: ``served`` under ``soft`` / ``shadow``, ``refused`` under ``hard``, whatever
+the ledger-error policy says).
 Every other attribute passes through untouched.
 """
 
@@ -55,13 +58,14 @@ from techai_webutils.core.interfaces.semantic_cache import (
 )
 from techai_webutils.core.interfaces.token_ledger import (
     LEDGER_UNAVAILABLE_REASON,
+    LIMITS_STALE_REASON,
     CallKind,
     RouteRecord,
     UsageRecord,
     describe_binding,
 )
 from techai_webutils.foundation.logger.logger import get_logger
-from techai_webutils.foundation.tokens.cost import estimate_cost
+from techai_webutils.foundation.tokens.cost import estimate_cost, price_basis_of
 from techai_webutils.foundation.tokens.policy import BudgetPolicy, decide
 
 if TYPE_CHECKING:
@@ -89,6 +93,21 @@ def _utcnow() -> datetime:
 
     """
     return datetime.now(UTC)
+
+
+def _rfc3339(value: datetime | None) -> str:
+    """Return ``value`` as an RFC 3339 UTC timestamp with ``Z``; empty for ``None``.
+
+    Args:
+        value: The instant, or ``None``.
+
+    Returns:
+        The timestamp, or an empty string when there is none.
+
+    """
+    if value is None:
+        return ""
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _trace_id() -> str:
@@ -182,6 +201,7 @@ def usage_from_llm(
         latency_ms=options.latency_ms,
         route=options.route,
         pricing_model=priced_as if priced_as != model else "",
+        price_basis=price_basis_of(priced_as, prices) or "",
     )
 
 
@@ -290,6 +310,11 @@ class TokenAccountingProxy:
                 ),
                 ("ai_budget_check_failed_total", "Budget checks that failed open.", []),
                 (
+                    "ai_budget_limits_stale_total",
+                    "Calls whose marked budget had no limits: served or refused.",
+                    ["org", "outcome"],
+                ),
+                (
                     "ai_usage_unpriced_total",
                     "Usages recorded for an unpriced model.",
                     ["model"],
@@ -363,6 +388,13 @@ class TokenAccountingProxy:
         ):
             self._count("ai_budget_check_failed_total")
         verdict = decide(self._policy, decision, error)
+        stale = verdict.reason == LIMITS_STALE_REASON
+        if stale:
+            self._count(
+                "ai_budget_limits_stale_total",
+                org=scope.org_id,
+                outcome="served" if verdict.serve else "refused",
+            )
         if verdict.serve:
             if verdict.would_exceed:
                 self._count(
@@ -372,16 +404,29 @@ class TokenAccountingProxy:
                     reason=verdict.reason,
                 )
             return scope
-        self._count(
-            "ai_budget_would_exceed_total",
-            org=scope.org_id,
-            outcome="refused",
-            reason=verdict.reason,
-        )
+        if not stale:
+            self._count(
+                "ai_budget_would_exceed_total",
+                org=scope.org_id,
+                outcome="refused",
+                reason=verdict.reason,
+            )
         binding = decision.binding if decision is not None else ""
+        resets_at = decision.resets_at if decision is not None else None
         await self._record_refusal(scope, verdict.reason, binding)
-        msg = f"AI budget exhausted for {describe_binding(binding, scope.org_id)}"
-        raise QuotaExceededError(msg, org_id=scope.org_id, reason=verdict.reason)
+        where = describe_binding(binding, scope.org_id)
+        msg = (
+            f"AI budget limits not refreshed for {where}"
+            if stale
+            else f"AI budget exhausted for {where}"
+        )
+        raise QuotaExceededError(
+            msg,
+            org_id=scope.org_id,
+            reason=verdict.reason,
+            binding=binding,
+            resets_at=_rfc3339(resets_at),
+        )
 
     async def _record_refusal(self, scope: UsageScope, reason: str, binding: str) -> None:
         """Record the refused call on the ledger; log a failure, never raise it.

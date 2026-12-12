@@ -13,7 +13,7 @@ quality comparison below reads the same per-class score.
   request is ``FORBIDDEN``, never an over-cap call.
 - **Quality floor:** a candidate below the route's ``quality_floor`` is rejected as
   ``quality_floor`` unless the policy sets ``degrade_on_budget``.
-- **Distilled first:** a distilled endpoint (an evaluated student, ADR-0096 A1) that meets
+- **Distilled first:** a distilled endpoint (an evaluated student) that meets
   the route's quality floor ranks ahead of every other kept candidate, whatever the
   objective; one kept below the floor (``degrade_on_budget``) gets no preference.
 - **Budget bias:** when the tenant has used ``near_budget_ratio`` of its cost budget (the

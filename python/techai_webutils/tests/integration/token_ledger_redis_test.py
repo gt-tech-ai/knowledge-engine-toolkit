@@ -21,6 +21,7 @@ from techai_webutils.clients.token_ledger import (
     token_ledger_from_config,
 )
 from techai_webutils.core.interfaces.token_ledger import (
+    Enforcement,
     RouteRecord,
     UsageRecord,
     UsageScope,
@@ -242,7 +243,8 @@ async def test_route_and_refusal_entries_carry_their_fields(
         entries; a refusal that wrote a counter would also eat the budget it reports.
 
     **What it tests:**
-      - a record with a route appends ``route_*`` and ``pricing_model`` fields
+      - a record with a route appends ``route_*``, ``pricing_model`` and ``price_basis``
+        fields; a record without a basis writes no ``price_basis`` field
       - ``record_refusal`` appends one zero-token ``operation=refusal`` entry with the
         step, reason and binding, and leaves no counter hash behind
 
@@ -267,6 +269,7 @@ async def test_route_and_refusal_entries_carry_their_fields(
         output_tokens=1,
         ts=ts,
         pricing_model="anthropic/haiku",
+        price_basis="shadow",
         route=RouteRecord(
             decider="overlord",
             reason="classified",
@@ -290,9 +293,12 @@ async def test_route_and_refusal_entries_carry_their_fields(
     assert entries is not None
     first, refusal = (cast("dict[str, str]", fields) for _, fields in entries)
     assert {
-        k: v for k, v in first.items() if k.startswith("route_") or k == "pricing_model"
+        k: v
+        for k, v in first.items()
+        if k.startswith("route_") or k in {"pricing_model", "price_basis"}
     } == {
         "pricing_model": "anthropic/haiku",
+        "price_basis": "shadow",
         "route_decider": "overlord",
         "route_reason": "classified",
         "route_confidence": "0.5",
@@ -300,6 +306,7 @@ async def test_route_and_refusal_entries_carry_their_fields(
         "route_task_class": "synthesis",
         "route_served_model": "anthropic/haiku",
     }
+    assert "price_basis" not in refusal
     assert (refusal["operation"], refusal["step"], refusal["model"]) == (
         "refusal",
         "generate",
@@ -311,3 +318,56 @@ async def test_route_and_refusal_entries_carry_their_fields(
     )
     assert (refusal["input_tokens"], refusal["cost_usd"]) == ("0", "0")
     assert await redis_client.keys(f"{prefix}:org-1:*") == []
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_marker_field_without_its_limits_hash_is_stale_on_a_real_redis(
+    redis_client: Redis,
+) -> None:
+    """Test the stale-limits marker contract against a real server, at the default prefix.
+
+    **Why this test is important:**
+      - The marker is a contract with the limits' owner, who writes it in Redis under a
+        literal key and field; only a real server proves the ledger reads exactly that,
+        in the same pipeline as the limits, and that a key spelled differently is inert.
+
+    **What it tests:**
+      - the hash ``token_ledger:m:org1`` with field ``team:t1:monthly`` = ``hard`` and no
+        limits hash refuses the team's call: ``limits_stale``, binding
+        ``team:t1:monthly``, enforcement ``hard``
+      - once the limits hash ``token_ledger:l:org1:team:t1:monthly`` exists, the same
+        call is judged by it (``within_budget``)
+      - an org with no marker is ``no_limit``, and stays so when the same field sits
+        under a near-miss key: a cluster hash tag (``token_ledger:m:{org1}``) or another
+        org's marker (``token_ledger:m:org2``)
+
+    Args:
+        redis_client: A ``decode_responses`` async client on the session's Redis.
+
+    """
+    ledger = token_ledger_from_config(
+        TokenLedgerConfig(kind=TokenLedgerKind.REDIS), redis=redis_client
+    )
+    scope = UsageScope(org_id="org1", team_id="t1")
+    marker, limits = "token_ledger:m:org1", "token_ledger:l:org1:team:t1:monthly"
+    near_misses = ("token_ledger:m:{org1}", "token_ledger:m:org2")
+    try:
+        for key in near_misses:
+            _ = await redis_client.hset(key, "team:t1:monthly", "hard")
+        none = await ledger.check_budget(scope)
+        _ = await redis_client.hset(marker, "team:t1:monthly", "hard")
+        stale = await ledger.check_budget(scope)
+        _ = await redis_client.hset(limits, mapping={"tokens": "1000"})
+        fresh = await ledger.check_budget(scope)
+    finally:
+        _ = await redis_client.delete(marker, limits, *near_misses)
+
+    assert (none.allowed, none.reason) == (True, "no_limit")
+    assert (stale.allowed, stale.reason, stale.binding, stale.enforcement) == (
+        False,
+        "limits_stale",
+        "team:t1:monthly",
+        Enforcement.HARD,
+    )
+    assert (fresh.allowed, fresh.reason) == (True, "within_budget")

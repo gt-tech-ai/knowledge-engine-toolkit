@@ -165,6 +165,33 @@ class TestStructuredLogger:
         assert "timestamp" in data
 
     @staticmethod
+    def test_configure_logging_pins_opensearch_above_debug() -> None:
+        """Test that the OpenSearch client's request-body loggers write nothing at DEBUG.
+
+        **Why this test is important:**
+          - ``opensearch`` logs every request, and ``opensearchpy.trace`` every request
+            body as a curl line, at DEBUG: with the app at DEBUG a bulk index writes its
+            whole payload (document text included) to the log, flooding it and leaking
+            content.
+
+        **What it tests:**
+          - at app level DEBUG, a DEBUG record on ``opensearch`` and on
+            ``opensearchpy.trace`` reaches no output, while a WARNING on ``opensearch``
+            still does
+        """
+        output = StringIO()
+        _ = configure_logging(level="DEBUG", stream=output)
+
+        logging.getLogger("opensearch").debug("POST /idx/_bulk body-debug")
+        logging.getLogger("opensearchpy.trace").debug("curl -XPOST body-trace")
+        logging.getLogger("opensearch").warning("cluster-warning")
+
+        written = output.getvalue()
+        assert "body-debug" not in written
+        assert "body-trace" not in written
+        assert "cluster-warning" in written
+
+    @staticmethod
     def test_configure_logging_silences_noisy_libraries() -> None:
         """Test that configure_logging holds noisy AWS/HTTP libraries at WARNING.
 
@@ -417,6 +444,35 @@ class TestLogSchemaV2:
         assert line["error_code"] == "TIMEOUT"
         assert "bedrock call" in str(line["stacktrace"])
         assert "exception" not in line
+
+    @staticmethod
+    def test_configure_logging_v2_client_fault_logs_no_stacktrace() -> None:
+        """A v2 error line for a client-fault code carries no stacktrace, as in Go.
+
+        **Why this test is important:**
+          - A caller's bad input is not a defect to debug; a stack on every rejected
+            request floods the log store and buries the stacks that matter, and the
+            Go loggers already leave it out by the code's log level.
+
+        **What it tests:**
+          - An ``INVALID_INPUT`` error logged at error level has its error fields and
+            no stacktrace; an ``INTERNAL`` one logged the same way keeps its stack.
+
+        """
+        output = StringIO()
+        _ = configure_logging(level="INFO", stream=output, schema=LogSchema(name="v2"))
+        log = get_logger("test")
+        log.error("rejected", error=AppError(ErrorCode.INVALID_INPUT, "bad field"))
+        log.error("broke", error=AppError(ErrorCode.INTERNAL, "bad state"))
+        lean, loud = (
+            cast("dict[str, object]", json.loads(raw))
+            for raw in output.getvalue().strip().split("\n")[-2:]
+        )
+
+        assert (lean["error"], lean["error_code"]) == ("bad field", "INVALID_INPUT")
+        assert "stacktrace" not in lean
+        assert loud["error_code"] == "INTERNAL"
+        assert loud["stacktrace"]
 
     @staticmethod
     def test_configure_logging_v2_stdlib_line_shares_schema() -> None:

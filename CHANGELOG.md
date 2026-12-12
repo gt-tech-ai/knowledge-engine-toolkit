@@ -4,6 +4,105 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.101] - 2026-12-12
+
+### Added
+
+- Go and Python: the error taxonomy's `log_level` column (`info`, `warn`; absent is error),
+  rendered as Go `apperr.LogLevel` / `apperr.LogsStack` (`apperr.Severity`) and Python
+  `LOG_LEVEL`.
+- Go: field errors. `apperr.DetailField`, `apperr.DetailUserFacing` and `apperr.UserFacing`;
+  `ToConnectError` attaches a `google.rpc.BadRequest` violation and `wire.FromError` lifts it;
+  `jsonapi.TransformError(status, body, opts...)` with `WithBodyField` answers one JSON:API error
+  per violation with `source.pointer`; `RouteEntry.BodyField` comes from the route-table
+  builder; the OpenAPI error schema gains `source`. `transport/jsonapi.Middleware` takes
+  `WithLogger` and `WithMetrics` (`jsonapi_binding_failures_total`).
+- Go: `foundation/docstore`, a versioned document layer over the content-addressed stores: a
+  `Kind` per document type (`NewProtoKind` for any protobuf message, `ChartSpecKind` over the
+  existing ChartSpec hashes), `Save` (a `commit/v1` commit and a compare-and-swap draft ref;
+  a lost race is `CONFLICT` with the head), forward-only `Publish`, `Get`, `VerifyChain`,
+  `Diff` and paged `History` / `PathHistory`. No Python mirror.
+- Python (`techai-webutils` 0.23.0): a price carries a `basis` (`list`, `contract`,
+  `shadow`; default `list`), read with `price_basis_of`. A `UsageRecord` and its Redis
+  usage-stream entry carry `price_basis` of the price that costed the call (omitted when
+  the model is unpriced).
+- Python: routed capability tiers. `routed.tiers` maps a tier to its ordered ids
+  (`priced_only: true` for models that are priced but never routed, such as embedders); a
+  route names a `tier`. `ModelGatewayDependencies.withheld_ids` drops ids a consumer
+  withheld from every tier.
+- Python: the served-model rule. A catalog entry whose endpoint serves another model, or
+  whose id cannot be read, fails the settings load and the gateway boot with
+  `INVALID_INPUT`. `stub` endpoints are exempt.
+- Python: the routed decision fact carries `endpoint_model`, `price_basis` and, from the
+  sink's new `environment` key, `environment`.
+
+- Python: graders can leave a case ungraded. `GradeResult.graded` / `EvalResult.graded` and
+  `GradeResult.abstain`; `exact_match`, `citation_precision` and `citation_recall` on a case
+  without their `expected` key, and the built-in `llm_judge` reference rubric on a case
+  without `reference_answer` (the model is never called), abstain instead of raising or
+  scoring. `JudgePrompt.needs_reference` marks a rubric that needs the reference.
+  `EvalReport.graded` counts the graded cases; `eval_ungraded_total` counts ungraded grades.
+
+- Python: a budget refusal names its budget. `QuotaExceededError` takes `binding` and
+  `resets_at`; `BudgetDecision.resets_at` and `scopes.next_reset` compute the reset (the next
+  UTC midnight, or the next reset day; none for a rolling-30-day budget); the gRPC
+  `status_trailers` add both to `ErrorInfo.metadata` and never the org id.
+
+- Python: the stale-limits marker. The Redis hash `<prefix>:m:<org>` (for example
+  `token_ledger:m:org1`) names each capped limit as a field `<level>:<id>:<period>` (for
+  example `team:t1:monthly`; `-` for the org node) with its enforcement as the value. A
+  marked limit whose limits hash is gone is stale: the decision's reason is `limits_stale`
+  (`LIMITS_STALE_REASON`), and `ai_budget_limits_stale_total{org,outcome}` counts it. The
+  decision keeps the readable limits' `remaining_tokens` / `remaining_cost_usd`.
+
+- Python: step-bound routes. A route with `step_bound: true` (`Route.step_bound`,
+  `RouteSetting.step_bound`) is planned for the step of the same name whatever the
+  classifier would say: `route_classifier_from_config` wraps the chosen kind in
+  `StepBoundClassifier`, which never calls the wrapped classifier for that step, and the
+  `overlord` planner answers it from the local planner without asking the remote one. Absent,
+  the flag is false and nothing changes.
+
+### Changed
+
+- Repository: a unit guard (`TestTools_SourceCitesNoRecordIDs`) keeps decision-record ids
+  out of Go and Python source, and ticket and story ids out of their comments; the comments
+  that cited records now state the rule.
+
+- Go: client faults log lean. An error whose code logs at info or warn writes no stack (zap and
+  slog), and the Connect access log logs each request at its code's level: `INVALID_ARGUMENT`,
+  `OUT_OF_RANGE`, `CANCELED`, `UNIMPLEMENTED` at info, `UNAUTHENTICATED` /
+  `PERMISSION_DENIED` at warn, server faults at error. `wire.FromError` now codes a downstream
+  `OUT_OF_RANGE` as `INVALID_INPUT` (it was `UNKNOWN`). Dashboards keyed on warn-level request
+  failures need their level widened.
+- Go: a request body the JSON:API middleware cannot bind answers fixed text ("the request could
+  not be read") instead of the decoder's message, which is logged only through `WithLogger`; a
+  consumer that passes no logger sees only `jsonapi_binding_failures_total`.
+
+- Python: client faults log lean under the v2 log schema too: an error line whose logged
+  error's code logs below error (`LOG_LEVEL`, such as `INVALID_INPUT`) carries no `stacktrace`.
+- Python: `configure_logging` pins the `opensearch` and `opensearchpy.trace` loggers at
+  WARNING, so a DEBUG app no longer writes every OpenSearch request and request body (document
+  text included). A tiered-classifier teacher call past its timeout logs one warning
+  (`teacher job timed out`, with the timeout and trigger) and counts the outcome `timeout`,
+  where it logged a traceback and counted `failed`.
+
+- Python: `EvalReport.pass_rate` and `EvalReport.mean_score` are `float | None`, `None`
+  meaning no case was graded (an empty dataset included). Readers that compare `pass_rate`
+  must treat `None` as a failed gate or skip it, never use `>=`; the eval gate now fails
+  with "offline parity: no graded cases". Graders return `graded=False` where they used to
+  raise or score on a missing reference, so readers that average scores must skip ungraded
+  results. Rates, means, per-grader means and regressions are over graded cases only.
+
+- Python: a hard budget fails closed when its marked limits expire. A stale `hard` limit
+  refuses the call with `QuotaExceededError` (reason `limits_stale`, the binding, no
+  `resets_at`) whatever `on_ledger_error` is; a stale `soft` or `shadow` limit is served and
+  counted. An org with no marker is unchanged.
+
+### Deprecated
+
+- Python: a route naming `default_model` without a `tier` works for this release and logs
+  one warning per load; name a tier instead. It is removed in a later release.
+
 ## [0.0.100] - 2026-12-11
 
 ### Fixed

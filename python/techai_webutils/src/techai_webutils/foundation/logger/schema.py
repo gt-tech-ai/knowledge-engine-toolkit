@@ -4,8 +4,10 @@ v1 is the original output and the default. v2 is the unified field set the Go za
 stdlib loggers emit under ``logger.SchemaV2`` (ARCHITECTURE.md#logging): a millisecond
 UTC timestamp, a ``dir/file.py:line`` caller, ``service`` and ``env`` on every line, a
 logged error flattened to its message beside its ``error_code``, a ``stacktrace``
-string at error level, and the legacy keys renamed (``duration`` and ``elapsed_seconds``
-to ``duration_seconds``, ``grpc_port`` to ``port``).
+string at error level unless the logged error's code logs below error (a client
+fault, ``LOG_LEVEL``, as Go's ``apperr.LogsStack``), and the legacy keys renamed
+(``duration`` and ``elapsed_seconds`` to ``duration_seconds``, ``grpc_port`` to
+``port``).
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from typing import TYPE_CHECKING, Final, cast
 
 import structlog
 
-from techai_webutils.core.errors.codes import ErrorCode
+from techai_webutils.core.errors.codes import LOG_LEVEL, ErrorCode
 from techai_webutils.core.errors.errors import AppError, InvalidInputError
 
 if TYPE_CHECKING:
@@ -55,6 +57,9 @@ SCHEMA_V2_KEYS: Final = frozenset({
 
 _ERROR_LEVELS: Final = frozenset({"error", "critical", "exception"})
 """Level names that carry a stacktrace under v2."""
+
+_LEAN_KEY: Final = "_error_lean"
+"""Internal marker: the logged error is a client fault, so the line carries no stack."""
 
 _IGNORED_FRAMES: Final = (
     f"{Path(structlog.__file__).parent}",
@@ -238,7 +243,8 @@ def _flatten_error(
     The exception is the one under ``error``, else the one ``exc_info`` names (a
     ``logger.exception`` call or a stdlib record), whose ``exc_info`` is consumed so
     no nested "exception" object is rendered. An uncoded exception gets
-    ``UNKNOWN``, as Go's ``apperr.Code`` gives it.
+    ``UNKNOWN``, as Go's ``apperr.Code`` gives it. A code whose ``LOG_LEVEL`` is below
+    error marks the line lean, so ``_add_stacktrace`` stamps no stack on it.
 
     Args:
         _logger: Ignored (structlog's logger).
@@ -257,6 +263,8 @@ def _flatten_error(
     event_dict[ERROR_KEY] = error_message(err)
     code = err.code if isinstance(err, AppError) else ErrorCode.UNKNOWN
     event_dict[ERROR_CODE_KEY] = code.value
+    if LOG_LEVEL.get(code, logging.ERROR) < logging.ERROR:
+        event_dict[_LEAN_KEY] = True
     if err.__traceback__ is not None:
         event_dict["_error_traceback"] = "".join(traceback.format_exception(err))
     return event_dict
@@ -323,7 +331,8 @@ def _add_stacktrace(
     """Stamp a stacktrace string on an error-level line.
 
     It is the logged error's own traceback when it has one, else the call site's
-    stack, matching the Go loggers' origin-stack-first rule.
+    stack, matching the Go loggers' origin-stack-first rule. A line whose error is a
+    client fault (marked lean by ``_flatten_error``) gets none.
 
     Args:
         _logger: Ignored (structlog's logger).
@@ -335,7 +344,8 @@ def _add_stacktrace(
 
     """
     origin = cast("object", event_dict.pop("_error_traceback", None))
-    if method_name not in _ERROR_LEVELS:
+    lean = cast("object", event_dict.pop(_LEAN_KEY, False))
+    if method_name not in _ERROR_LEVELS or lean is True:
         return event_dict
     if isinstance(origin, str):
         event_dict[STACKTRACE_KEY] = origin

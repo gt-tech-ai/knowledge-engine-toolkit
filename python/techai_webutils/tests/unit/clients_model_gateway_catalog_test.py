@@ -9,11 +9,13 @@ import copy
 from typing import TYPE_CHECKING, cast
 
 import pytest
+from structlog.testing import capture_logs
 
 from techai_webutils.clients.llm.builder import LlmKind
 from techai_webutils.clients.model_gateway.routed.catalog import (
     ModelCatalog,
     parse_routes,
+    parse_tiers,
 )
 from techai_webutils.core.errors import AppError, ErrorCode
 from tests.json_path import dig
@@ -217,7 +219,7 @@ def test_catalog_refuses_distilled_endpoint_without_evaluation(
 
     **Why this test is important:**
       - A distilled model's quality prior is what lets the ``cost_aware`` ranker prefer
-        it (ADR-0096 A1); a prior no evaluation measured would route real traffic to an
+        it; a prior no evaluation measured would route real traffic to an
         untested student model.
 
     **What it tests:**
@@ -251,3 +253,254 @@ def test_catalog_refuses_distilled_endpoint_without_evaluation(
         False,
         "",
     )
+
+
+def _served_entry(catalog_id: str, kind: str, model: str) -> dict[str, object]:
+    """Return a one-endpoint catalog whose endpoint runs ``model`` on ``kind``.
+
+    Args:
+        catalog_id: The catalog id the entry sits under.
+        kind: The endpoint's provider kind.
+        model: The model the endpoint runs.
+
+    Returns:
+        The raw catalog.
+
+    """
+    return {
+        catalog_id: {
+            "capabilities": _CAPS,
+            "quality": 0.5,
+            "ttft_ms": 100,
+            "endpoints": [{"name": "local", "llm": {"kind": kind, "model": model}}],
+        }
+    }
+
+
+def test_catalog_refuses_an_endpoint_that_serves_another_model() -> None:
+    """Test the served-model rule at the gateway boot: a lying entry stops the load.
+
+    **Why this test is important:**
+      - A catalog id that names one model while its endpoint runs another would bill,
+        route and report the wrong model with no error anywhere.
+
+    **What it tests:**
+      - an honest ollama entry loads
+      - an entry ``ollama/qwen2.5:7b`` served by ``llama3.2:1b`` and an unreadable
+        Bedrock id each raise ``INVALID_INPUT`` naming the catalog id and the endpoint
+    """
+    honest = _served_entry("ollama/qwen2.5:7b", "ollama", "qwen2.5:7b")
+    assert ModelCatalog.from_mapping(honest, priced_ids=None).model_ids == {
+        "ollama/qwen2.5:7b"
+    }
+
+    for lie in (
+        _served_entry("ollama/qwen2.5:7b", "ollama", "llama3.2:1b"),
+        _served_entry("anthropic/x", "bedrock", "arn:aws:bedrock:us-east-1:1:profile/p"),
+    ):
+        with pytest.raises(AppError, match=r"catalog model .*endpoint local") as caught:
+            _ = ModelCatalog.from_mapping(lie, priced_ids=None)
+        assert caught.value.code is ErrorCode.INVALID_INPUT
+
+
+def _tier(*models: str, priced_only: bool = False) -> dict[str, object]:
+    """Return a raw tier of ``models``.
+
+    Args:
+        *models: The catalog or priced ids.
+        priced_only: Whether the tier is priced but never routed.
+
+    Returns:
+        The raw tier.
+
+    """
+    return {"models": list(models), "priced_only": priced_only}
+
+
+def test_a_route_naming_a_tier_plans_onto_its_models(
+    catalog_raw: dict[str, object],
+) -> None:
+    """Test that a tier resolves to its ordered catalog ids and a route inherits them.
+
+    **Why this test is important:**
+      - A tier is how a deployment maps a capability to the models that serve it; the
+        route must plan onto exactly the models the tier lists, in order.
+
+    **What it tests:**
+      - the tier's first model is the route's default and the rest its preferred models,
+        followed by the route's own preferences, without duplicates
+
+    Args:
+        catalog_raw: A catalog: Sonnet, Haiku, a small model.
+
+    """
+    catalog = ModelCatalog.from_mapping(catalog_raw, priced_ids=None)
+    tiers = parse_tiers(
+        {"quality": _tier("anthropic/sonnet", "anthropic/haiku")}, catalog
+    )
+
+    routes = parse_routes(
+        {"generate": {"tier": "quality", "preferred": ["meta/small", "anthropic/haiku"]}},
+        catalog,
+        tiers,
+    )
+
+    assert routes["generate"].default_model == "anthropic/sonnet"
+    assert routes["generate"].preferred == ("anthropic/haiku", "meta/small")
+
+
+@pytest.mark.parametrize(
+    ("tiers", "routes", "message"),
+    [
+        ({}, {"generate": {"tier": "quality"}}, "tier 'quality' is not mapped"),
+        (
+            {"quality": _tier("openai/none")},
+            {},
+            "tier quality names models not in the catalog",
+        ),
+        (
+            {"quality": _tier("anthropic/sonnet")},
+            {"generate": {"tier": "quality", "default_model": "anthropic/haiku"}},
+            "sets both tier and default_model",
+        ),
+        (
+            {"embed": _tier("priced/embedder", priced_only=True)},
+            {"generate": {"tier": "embed"}},
+            "tier embed is priced only",
+        ),
+    ],
+    ids=["unmapped", "outside-catalog", "tier-and-default", "priced-only-routed"],
+)
+def test_tier_defects_fail_the_load_naming_the_tier(
+    catalog_raw: dict[str, object],
+    tiers: dict[str, object],
+    routes: dict[str, object],
+    message: str,
+) -> None:
+    """Test that every tier defect is an ``INVALID_INPUT`` that names the tier.
+
+    **Why this test is important:**
+      - A typo in a tier must stop the boot, not route a call to the wrong model.
+
+    **What it tests:**
+      - an unmapped tier, an id outside the catalog, a route setting both ``tier`` and
+        ``default_model``, and a route naming a ``priced_only`` tier
+
+    Args:
+        catalog_raw: A catalog.
+        tiers: The raw tiers.
+        routes: The raw routes.
+        message: A fragment of the expected message.
+
+    """
+    catalog = ModelCatalog.from_mapping(catalog_raw, priced_ids=None)
+
+    with pytest.raises(AppError, match=message) as caught:
+        _ = parse_routes(routes, catalog, parse_tiers(tiers, catalog))
+    assert caught.value.code is ErrorCode.INVALID_INPUT
+
+
+def test_withheld_ids_leave_a_tier_but_an_empty_tier_fails(
+    catalog_raw: dict[str, object],
+) -> None:
+    """Test that a withheld id is dropped from a tier and a tier left empty fails.
+
+    **Why this test is important:**
+      - A direct-provider model the consumer withheld (no key) must not fail the boot,
+        but a tier with nothing left would serve nothing.
+
+    **What it tests:**
+      - one withheld id and one survivor loads with the survivor
+      - every id withheld raises ``INVALID_INPUT``; a tier listing no model says so
+        rather than blaming withheld ids
+
+    Args:
+        catalog_raw: A catalog.
+
+    """
+    catalog = ModelCatalog.from_mapping(catalog_raw, priced_ids=None)
+    raw = {"quality": _tier("openai/withheld", "anthropic/sonnet")}
+
+    tiers = parse_tiers(raw, catalog, withheld=frozenset({"openai/withheld"}))
+
+    assert tiers["quality"].models == ("anthropic/sonnet",)
+    with pytest.raises(AppError, match="tier quality has no model left"):
+        _ = parse_tiers(
+            {"quality": _tier("openai/withheld")},
+            catalog,
+            withheld=frozenset({"openai/withheld"}),
+        )
+    with pytest.raises(AppError, match=r"tier quality has no models$"):
+        _ = parse_tiers({"quality": _tier()}, catalog)
+
+
+def test_a_priced_only_tier_is_checked_against_prices_not_the_catalog(
+    catalog_raw: dict[str, object],
+) -> None:
+    """Test that a ``priced_only`` tier needs prices, not catalog entries.
+
+    **Why this test is important:**
+      - Embedders are priced but never routed; they must load without a catalog entry,
+        and an unpriced one must still fail.
+
+    **What it tests:**
+      - a priced id outside the catalog loads; an unpriced one raises ``INVALID_INPUT``
+
+    Args:
+        catalog_raw: A catalog.
+
+    """
+    catalog = ModelCatalog.from_mapping(catalog_raw, priced_ids=None)
+    raw = {"embed": _tier("ollama/nomic-embed-text", priced_only=True)}
+
+    tiers = parse_tiers(raw, catalog, priced_ids=frozenset({"ollama/nomic-embed-text"}))
+
+    assert tiers["embed"].priced_only
+    with pytest.raises(AppError, match="have no price"):
+        _ = parse_tiers(raw, catalog, priced_ids=frozenset({"other"}))
+
+
+def test_routes_warn_once_about_default_model_routes_and_unreferenced_tiers(
+    catalog_raw: dict[str, object],
+) -> None:
+    """Test the load-time warnings: ``default_model`` deprecation and a dead tier.
+
+    **Why this test is important:**
+      - ``default_model`` routes keep working for one release and must say so once; a
+        tier no route names is almost always a typo and must be visible at load.
+
+    **What it tests:**
+      - one warning lists every route still on ``default_model``
+      - one warning names a routable tier no route uses; a clean load logs neither
+
+    Args:
+        catalog_raw: A catalog.
+
+    """
+    catalog = ModelCatalog.from_mapping(catalog_raw, priced_ids=None)
+    tiers = parse_tiers(
+        {"quality": _tier("anthropic/sonnet"), "spare": _tier("anthropic/haiku")},
+        catalog,
+    )
+
+    with capture_logs() as logs:
+        _ = parse_routes(
+            {
+                "generate": {"tier": "quality"},
+                "rewrite": {"default_model": "anthropic/haiku"},
+                "title": {"default_model": "anthropic/haiku"},
+            },
+            catalog,
+            tiers,
+        )
+
+    warnings = [e for e in logs if e["log_level"] == "warning"]
+    assert [(e["event"], e.get("routes"), e.get("tiers")) for e in warnings] == [
+        ("routes name default_model; name a tier", ["rewrite", "title"], None),
+        ("routable tiers no route names", None, ["spare"]),
+    ]
+    with capture_logs() as clean:
+        _ = parse_routes(
+            {"generate": {"tier": "quality"}}, catalog, {"quality": tiers["quality"]}
+        )
+    assert clean == []

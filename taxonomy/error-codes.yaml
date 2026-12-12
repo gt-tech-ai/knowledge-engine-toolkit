@@ -14,6 +14,8 @@
 #   retry                 transient (a retry may succeed), permanent (it never will) or none
 #   safe_message          the fixed client-safe message an RPC edge sends; empty means the
 #                         language's generic internal message
+#   log_level             info or warn: the level a refusal logs at, without a stack; absent
+#                         means error, with a stack (an unexpected failure)
 #   hide_message          the REST edge hides the error's own message
 #   fixed_client_message  the Python gRPC edge replaces the error's own message with
 #                         safe_message (the other non-internal codes send their own message)
@@ -40,6 +42,7 @@ codes:
     http: 404
     grpc: NOT_FOUND
     retry: permanent
+    log_level: info
     safe_message: resource not found
 
   - code: UNAUTHORIZED
@@ -48,6 +51,7 @@ codes:
     http: 401
     grpc: UNAUTHENTICATED
     retry: permanent
+    log_level: warn
     safe_message: unauthenticated
 
   - code: FORBIDDEN
@@ -56,6 +60,7 @@ codes:
     http: 403
     grpc: PERMISSION_DENIED
     retry: permanent
+    log_level: warn
     safe_message: permission denied
 
   - code: INVALID_INPUT
@@ -64,6 +69,7 @@ codes:
     http: 400
     grpc: INVALID_ARGUMENT
     retry: permanent
+    log_level: info
     safe_message: invalid input
 
   - code: CONFLICT
@@ -72,6 +78,7 @@ codes:
     http: 409
     grpc: ALREADY_EXISTS
     retry: permanent
+    log_level: info
     safe_message: resource already exists
 
   - code: TIMEOUT
@@ -88,6 +95,7 @@ codes:
     http: 500
     grpc: CANCELLED
     retry: none
+    log_level: info
     safe_message: request canceled
     fixed_client_message: true
 
@@ -131,6 +139,7 @@ codes:
     http: 429
     grpc: RESOURCE_EXHAUSTED
     retry: none
+    log_level: info
     safe_message: resource exhausted
     fixed_client_message: true
 
@@ -144,4 +153,5 @@ codes:
     http: 400
     grpc: FAILED_PRECONDITION
     retry: none
+    log_level: info
     safe_message: failed precondition

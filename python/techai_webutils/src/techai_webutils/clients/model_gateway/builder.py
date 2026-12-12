@@ -80,6 +80,11 @@ class ModelGatewayDependencies:
     (``routed``).
     """
 
+    withheld_ids: frozenset[str] = frozenset()
+    """Catalog ids the consumer dropped, such as a direct provider with no key; the
+    gateway removes them from every tier, and a tier left empty fails the boot
+    (``routed``)."""
+
     embedding: EmbeddingProvider | None = None
     """The embedder the ``embedding`` classifier reads (``routed``; pass the per-request
     memo).
@@ -156,6 +161,7 @@ def new_model_gateway_from_config(
                 provider_factory=options.provider_factory,
                 context_provider=options.context_provider,
                 priced_ids=options.priced_ids,
+                withheld_ids=options.withheld_ids,
                 embedding=options.embedding,
                 ledger=options.ledger,
                 prices=options.prices,

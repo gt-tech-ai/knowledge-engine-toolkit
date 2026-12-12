@@ -233,6 +233,29 @@ func WithDetails(err *AppError, details map[string]string) *AppError {
 	return &copied
 }
 
+// The detail keys edges read.
+const (
+	// DetailField is the detail key naming the request field an error is about, as a
+	// dotted path of proto field names ("policy.allowed_models").
+	DetailField = "field"
+
+	// DetailUserFacing is the detail key that marks an error's message as written for
+	// the caller; an edge sends it where it would otherwise send the code's fixed safe
+	// message. UserFacing sets it to "true".
+	DetailUserFacing = "user_facing"
+)
+
+// UserFacing returns a copy of err marked as one whose message is safe to show the
+// caller (DetailUserFacing "true"), keeping its other details.
+func UserFacing(err *AppError) *AppError {
+	details := make(map[string]string, len(err.Details)+1)
+	maps.Copy(details, err.Details)
+
+	details[DetailUserFacing] = "true"
+
+	return WithDetails(err, details)
+}
+
 // Helper functions for creating common errors.
 
 // Internal creates an internal error.

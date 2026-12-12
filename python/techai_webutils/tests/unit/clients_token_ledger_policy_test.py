@@ -9,6 +9,7 @@ import pytest
 
 from techai_webutils.core.interfaces.token_ledger import (
     LEDGER_UNAVAILABLE_REASON,
+    LIMITS_STALE_REASON,
     BudgetDecision,
 )
 from techai_webutils.core.interfaces.token_ledger import Enforcement as CoreEnforcement
@@ -257,3 +258,49 @@ def _with(decision: BudgetDecision, level: Enforcement | None) -> BudgetDecision
 
     """
     return dataclasses.replace(decision, enforcement=level)
+
+
+@pytest.mark.parametrize("on_ledger_error", [None, *OnLedgerError])
+@pytest.mark.parametrize("policy_level", list(Enforcement))
+@pytest.mark.parametrize("budget_level", [None, *Enforcement])
+@pytest.mark.parametrize("per_budget", [True, False])
+def test_a_stale_budget_refuses_only_at_hard_whatever_the_ledger_error_policy_says(
+    policy_level: Enforcement,
+    budget_level: Enforcement | None,
+    on_ledger_error: OnLedgerError | None,
+    *,
+    per_budget: bool,
+) -> None:
+    """Test that a stale budget refuses at ``hard`` and nowhere else.
+
+    **Why this test is important:**
+      - A budget marked as capped whose limits expired is a cap that exists but cannot be
+        read: ``on_ledger_error=allow`` is about an unreachable ledger, and must not turn
+        a known hard cap into free spend.
+
+    **What it tests:**
+      - the verdict serves exactly when the effective level (the budget's under
+        ``per_budget`` when it has one, else the policy's) is not ``hard``
+      - the verdict never claims ``would_exceed`` and carries the reason ``limits_stale``
+      - ``on_ledger_error`` changes nothing
+
+    Args:
+        policy_level: The policy's level.
+        budget_level: The stale budget's marked level.
+        on_ledger_error: The policy's ledger-error override.
+        per_budget: Whether each budget sets its level.
+
+    """
+    policy = BudgetPolicy(
+        enforcement=policy_level, on_ledger_error=on_ledger_error, per_budget=per_budget
+    )
+    effective = budget_level if per_budget and budget_level is not None else policy_level
+    stale = dataclasses.replace(
+        _EXHAUSTED, reason=LIMITS_STALE_REASON, enforcement=budget_level
+    )
+
+    assert decide(policy, stale, None) == Verdict(
+        serve=effective is not Enforcement.HARD,
+        would_exceed=False,
+        reason=LIMITS_STALE_REASON,
+    )

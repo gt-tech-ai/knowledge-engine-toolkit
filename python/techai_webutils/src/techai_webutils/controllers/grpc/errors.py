@@ -64,8 +64,9 @@ def status_trailers(
     A ``QuotaExceededError`` becomes one ``google.rpc.Status`` (``code`` and ``message``,
     which must match the call's own status, or a Go caller rejects the details) holding
     an ``ErrorInfo{reason, domain=QUOTA_ERROR_DOMAIN}``. The reason is a machine code
-    already safe for the caller; no other detail (the org id) is sent. Any other error
-    carries nothing.
+    already safe for the caller, and a budget refusal adds the ``binding`` that refused
+    and its ``resets_at`` to ``ErrorInfo.metadata`` when it has them; no other detail (the
+    org id) is sent. Any other error carries nothing.
 
     Args:
         err: The handler's exception.
@@ -79,6 +80,9 @@ def status_trailers(
     if not isinstance(err, QuotaExceededError):
         return ()
     info = ErrorInfo(reason=str(err.details.get("reason", "")), domain=QUOTA_ERROR_DOMAIN)
+    for key in ("binding", "resets_at"):
+        if value := err.details.get(key):
+            info.metadata[key] = str(value)
     packed = AnyProto()
     _ = packed.Pack(info)
     status = Status(code=code.value[0], message=message, details=[packed])

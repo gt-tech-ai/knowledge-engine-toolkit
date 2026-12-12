@@ -32,6 +32,8 @@ class EvalResult:
     """Whether the case passed overall (the evaluator's aggregation)."""
     score: float
     """The aggregate score in ``[0.0, 1.0]``."""
+    graded: bool = True
+    """``False`` when every grader left the case ungraded: it is in no rate or mean."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,16 +42,18 @@ class EvalReport:
 
     dataset_version: str
     """The ``Dataset.version()`` the run measured."""
-    pass_rate: float
-    """The fraction of cases that passed."""
-    mean_score: float
-    """The mean aggregate score across cases."""
+    pass_rate: float | None
+    """The fraction of graded cases that passed; ``None`` when no case was graded."""
+    mean_score: float | None
+    """The mean aggregate score across graded cases; ``None`` when none was graded."""
     per_grader: Mapping[str, float]
     """The mean score per grader name."""
     regressions: tuple[str, ...]
     """Ids of cases that passed in the baseline and fail now."""
     results: tuple[EvalResult, ...] = ()
     """Every case's result, in dataset order; what a baseline is compared on."""
+    graded: int = 0
+    """How many cases were graded; the rates and means are over these."""
 
 
 class Evaluator(ABC):

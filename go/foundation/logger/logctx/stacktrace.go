@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 )
 
 // maxStackDepth is the most frames a captured stack holds.
@@ -20,7 +22,8 @@ const StacktraceKey = "stacktrace"
 // stacktraceHandler wraps an slog.Handler and attaches a "stacktrace" attribute
 // to every record at or above a threshold level (typically Error). This ensures
 // the structured logger always emits a full stack trace for errors, matching the
-// behaviour of the panic-recovery handlers.
+// behaviour of the panic-recovery handlers, except for a record whose error is a
+// client fault (apperr.LogsStack), which carries none.
 type stacktraceHandler struct {
 	// inner is the delegate handler that receives records after the stack
 	// attribute has (or has not) been appended.
@@ -62,15 +65,17 @@ func (h *stacktraceHandler) Enabled(ctx context.Context, level slog.Level) bool 
 
 // Handle attaches the attributes WithAttrs bound to ctx to every record, and a
 // stack trace to records at or above the configured level, before forwarding them
-// to the wrapped handler. It prefers an origin stack carried by a logged error and
-// falls back to capturing the current stack.
+// to the wrapped handler. A record whose error is a client fault (an AppError whose
+// code does not log a stack, apperr.LogsStack) gets no stack at any level. It prefers
+// an origin stack carried by a logged error and falls back to capturing the current
+// stack.
 func (h *stacktraceHandler) Handle(ctx context.Context, record slog.Record) error {
 	if bound := Attrs(ctx); len(bound) > 0 {
 		record = record.Clone()
 		record.AddAttrs(bound...)
 	}
 
-	if record.Level < h.level {
+	if record.Level < h.level || clientFault(&record) {
 		return h.inner.Handle(ctx, h.shape(&record))
 	}
 
@@ -88,12 +93,39 @@ func (h *stacktraceHandler) Handle(ctx context.Context, record slog.Record) erro
 	return h.inner.Handle(ctx, secondR)
 }
 
+// clientFault reports whether the record carries an AppError whose code logs no stack
+// (apperr.LogsStack): an expected refusal, whose stack would only bury real failures.
+// A record with no AppError is not a client fault.
+func clientFault(r *slog.Record) bool {
+	fault := false
+
+	r.Attrs(func(a slog.Attr) bool {
+		err, isErr := a.Value.Resolve().Any().(error)
+		if !isErr {
+			return true
+		}
+
+		var appErr *apperr.AppError
+
+		if apperr.As(err, &appErr) {
+			fault = !apperr.LogsStack(appErr.Code)
+
+			return false
+		}
+
+		return true
+	})
+
+	return fault
+}
+
 // stackTracer is implemented by errors that carry an origin stack trace
-// (notably core/apperr.AppError). It is matched structurally so this package
-// stays free of a dependency on the errors package.
+// (notably core/apperr.AppError). It is matched structurally, so any error type with
+// a StackTrace method contributes its stack, not only an AppError.
 //
 // SDK seam — mirrors pkg/errors' unexported stackTracer interface (StackTrace() string),
-// matched structurally to stay dependency-free, so it cannot compose with a core port.
+// matched structurally so third-party errors qualify, so it cannot compose with a core
+// port.
 type stackTracer interface {
 	// StackTrace returns the captured stack from where the error originated.
 	StackTrace() string

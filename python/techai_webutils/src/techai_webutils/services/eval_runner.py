@@ -9,9 +9,11 @@ concurrently inside the evaluator.
 
 ``report_eval_telemetry`` reports a finished run, from this one place (aiops does not
 repeat it): every grade as an ``eval_score`` histogram observation labelled ``model``,
-``prompt_version``, ``grader`` and ``mode``, and, for each grader with a baseline
-distribution, the injected ``DriftDetector``'s statistic as the ``eval_score_drift``
-gauge labelled ``model``, ``prompt_version`` and ``grader``. Labels never carry case text.
+``prompt_version``, ``grader`` and ``mode`` (an ungraded grade is counted in
+``eval_ungraded_total`` under the same labels instead), and, for each grader with a
+baseline distribution, the injected ``DriftDetector``'s statistic as the
+``eval_score_drift`` gauge labelled ``model``, ``prompt_version`` and ``grader``. Labels
+never carry case text.
 Telemetry is advisory: a metrics or detector failure is logged and the report is returned
 unchanged (the gauge is then not set).
 """
@@ -41,6 +43,8 @@ logger = get_logger(__name__)
 
 SCORE_METRIC = "eval_score"
 """The histogram of grader scores, one observation per grade."""
+UNGRADED_METRIC = "eval_ungraded_total"
+"""The counter of grades that left a case ungraded; they are not in ``eval_score``."""
 DRIFT_METRIC = "eval_score_drift"
 """The gauge holding each baselined grader's latest drift statistic."""
 _SCORE_BUCKETS = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
@@ -86,7 +90,8 @@ async def run_eval(
             in it and fail now are the regressions.
 
     Returns:
-        The report; an empty dataset gives zero rates and no results.
+        The report. The rates and means are over the graded cases only; a run with none
+        graded (an empty dataset included) has ``None`` for both and ``graded`` 0.
 
     Raises:
         InvalidInputError: When ``baseline`` was measured on another dataset version;
@@ -104,13 +109,15 @@ async def run_eval(
         await evaluator.evaluate(case, await system(case), graders)
         async for case in dataset.cases()
     ]
+    graded = [result for result in results if result.graded]
     return EvalReport(
         dataset_version=version,
-        pass_rate=_mean([1.0 if result.passed else 0.0 for result in results]),
-        mean_score=_mean([result.score for result in results]),
-        per_grader=_per_grader(results),
-        regressions=_regressions(results, baseline),
+        pass_rate=_mean([1.0 if result.passed else 0.0 for result in graded]),
+        mean_score=_mean([result.score for result in graded]),
+        per_grader=_per_grader(graded),
+        regressions=_regressions(graded, baseline),
         results=tuple(results),
+        graded=len(graded),
     )
 
 
@@ -163,10 +170,18 @@ def _observe_scores(
         ["model", "prompt_version", "grader", "mode"],
         _SCORE_BUCKETS,
     )
+    ungraded = telemetry.metrics.counter(
+        UNGRADED_METRIC,
+        "Grades that left a case ungraded (the case lacks the grader's reference)",
+        ["model", "prompt_version", "grader", "mode"],
+    )
     labels = _labels(telemetry)
     scores: defaultdict[str, list[float]] = defaultdict(list)
     for result in results:
         for grade in result.grades:
+            if not grade.graded:
+                ungraded.inc(1.0, grader=grade.grader, mode=telemetry.mode, **labels)
+                continue
             histogram.observe(
                 grade.score, grader=grade.grader, mode=telemetry.mode, **labels
             )
@@ -200,24 +215,24 @@ def _set_drift(scores: Mapping[str, Sequence[float]], telemetry: EvalTelemetry) 
         gauge.set(drift.statistic, grader=grader, **labels)
 
 
-def _mean(values: Sequence[float]) -> float:
-    """Average ``values``, or ``0.0`` when there are none.
+def _mean(values: Sequence[float]) -> float | None:
+    """Average ``values``, or ``None`` when there are none.
 
     Args:
         values: The values.
 
     Returns:
-        Their mean.
+        Their mean, or ``None`` for no values.
 
     """
-    return fmean(values) if values else 0.0
+    return fmean(values) if values else None
 
 
 def _per_grader(results: Sequence[EvalResult]) -> dict[str, float]:
     """Average each grader's score across every case it graded.
 
     Args:
-        results: The run's results.
+        results: The run's graded results.
 
     Returns:
         The mean score by grader name.
@@ -226,7 +241,8 @@ def _per_grader(results: Sequence[EvalResult]) -> dict[str, float]:
     scores: defaultdict[str, list[float]] = defaultdict(list)
     for result in results:
         for grade in result.grades:
-            scores[grade.grader].append(grade.score)
+            if grade.graded:
+                scores[grade.grader].append(grade.score)
     return {name: fmean(values) for name, values in scores.items()}
 
 
@@ -236,7 +252,7 @@ def _regressions(
     """List the cases that passed in ``baseline`` and fail now.
 
     Args:
-        results: The run's results.
+        results: The run's graded results.
         baseline: The earlier report, or ``None``.
 
     Returns:
@@ -245,7 +261,9 @@ def _regressions(
     """
     if baseline is None:
         return ()
-    passed_before = {result.case_id for result in baseline.results if result.passed}
+    passed_before = {
+        result.case_id for result in baseline.results if result.graded and result.passed
+    }
     return tuple(
         result.case_id
         for result in results

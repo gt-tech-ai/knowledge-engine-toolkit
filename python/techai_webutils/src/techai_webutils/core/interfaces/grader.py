@@ -45,6 +45,27 @@ class GradeResult:
     components: tuple[GradeResult, ...] = ()
     """The child verdicts a ``composite`` grader combined, in config order; empty for
     every other kind."""
+    graded: bool = True
+    """``False`` when the grader could not grade the case (it lacks the reference the
+    grader needs): the case is left out of rates and means instead of scoring 0."""
+
+    @classmethod
+    def abstain(cls, grader: str, rationale: str) -> GradeResult:
+        """Return the verdict of a grader that could not grade the case.
+
+        The score is 0.0 and the grade does not pass, but ``graded`` is ``False``, so
+        aggregators skip it. It is a different thing from a system abstaining (see
+        ``clients/grader/abstention``): here the grader abstains, not the answer.
+
+        Args:
+            grader: The grader's name.
+            rationale: Why it could not grade (names the missing reference).
+
+        Returns:
+            A not-graded verdict.
+
+        """
+        return cls(grader, 0.0, passed=False, rationale=rationale, graded=False)
 
 
 class Grader(ABC):

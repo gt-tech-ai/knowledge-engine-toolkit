@@ -1,11 +1,15 @@
 // Package rpc provides Connect RPC utilities for bidirectional mapping between
-// domain AppErrors and Connect/gRPC status codes.
+// domain AppErrors and Connect/gRPC status codes. An error about a request field
+// (apperr.DetailField) also travels as a google.rpc.BadRequest field violation, and
+// wire.FromError (FromRPCError) lifts one back, so a proxying service passes it on.
 package rpc
 
 import (
 	"context"
 
 	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectproto"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/rpc/wire"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
@@ -34,13 +38,55 @@ func Sanitize(err error) (code connect.Code, message string) {
 // returned to the client carries only a sanitized message. This prevents
 // leaking stack traces, SQL errors, or other implementation details to API
 // consumers.
+//
+// An error carrying apperr.DetailField also attaches a google.rpc.BadRequest field
+// violation naming that field, so the caller learns which field was refused. Its
+// description is the error's own message only when the error is marked
+// apperr.DetailUserFacing (apperr.UserFacing); otherwise it is the code's fixed safe
+// message, the same text the error itself is sent with.
 func ToConnectError(ctx context.Context, err error) error {
 	// Record the real error for the request logger before sanitizing it.
 	apperr.Capture(ctx, err)
 
 	code, msg := Sanitize(err)
+	sent := connect.NewError(code, msg)
 
-	return connect.NewError(code, msg)
+	detail := violationDetail(err)
+	if detail == nil {
+		return sent
+	}
+
+	return sent.WithDetail(detail)
+}
+
+// violationDetail builds the google.rpc.BadRequest detail for an error carrying
+// apperr.DetailField, or nil when it carries none. A detail that cannot be encoded is
+// left off: the sanitized error is still the answer.
+func violationDetail(err error) *connect.ErrorDetail {
+	var appErr *apperr.AppError
+
+	if !apperr.As(err, &appErr) || appErr.Details[apperr.DetailField] == "" {
+		return nil
+	}
+
+	description := wire.SafeMessage(appErr.Code)
+	if appErr.Details[apperr.DetailUserFacing] == "true" {
+		description = appErr.Message
+	}
+
+	detail, encodeErr := connectproto.NewErrorDetail(&errdetails.BadRequest{
+		FieldViolations: []*errdetails.BadRequest_FieldViolation{{
+			Field:            appErr.Details[apperr.DetailField],
+			Description:      description,
+			Reason:           "",
+			LocalizedMessage: nil,
+		}},
+	})
+	if encodeErr != nil {
+		return nil
+	}
+
+	return detail
 }
 
 // FromRPCError maps a Connect or gRPC status error to a domain AppError, keeping the

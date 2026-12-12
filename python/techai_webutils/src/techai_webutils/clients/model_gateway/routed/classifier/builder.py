@@ -2,6 +2,8 @@
 
 ``stub`` and ``embedding`` need no learning; ``distilled``, ``llm`` and ``tiered`` are
 built by ``classifier.learned`` (imported lazily) over ``RouteLearningDependencies``.
+When any given route is ``step_bound``, the chosen kind is wrapped in a
+``StepBoundClassifier`` so those steps plan under their own route.
 """
 
 from __future__ import annotations
@@ -10,6 +12,9 @@ import importlib
 from enum import StrEnum
 from typing import TYPE_CHECKING, TypedDict, Unpack, cast
 
+from techai_webutils.clients.model_gateway.routed.classifier.step_bound import (
+    StepBoundClassifier,
+)
 from techai_webutils.clients.model_gateway.routed.classifier.stub import (
     StubRouteClassifier,
 )
@@ -83,7 +88,39 @@ def route_classifier_from_config(
         **options: ``routes``, ``embedding`` and ``learning``, as each kind needs.
 
     Returns:
-        The classifier ``raw["kind"]`` selects (``stub`` by default).
+        The classifier ``raw["kind"]`` selects (``stub`` by default), wrapped in a
+        ``StepBoundClassifier`` when a given route is ``step_bound``.
+
+    A callee raises ``AppValueError`` (``INVALID_INPUT``) for an unknown kind and
+    ``AppError`` (``INVALID_INPUT``) for ``embedding`` without routes or an embedder, or
+    a learned kind without the collaborators it needs.
+
+    """
+    classifier = _kind_classifier(
+        raw, route_names=route_names, default_route=default_route, **options
+    )
+    routes = options.get("routes") or {}
+    bound = frozenset(name for name, route in routes.items() if route.step_bound)
+    return StepBoundClassifier(classifier, bound) if bound else classifier
+
+
+def _kind_classifier(
+    raw: Mapping[str, object],
+    *,
+    route_names: frozenset[str],
+    default_route: str,
+    **options: Unpack[RouteClassifierOptions],
+) -> RouteClassifier:
+    """Build the classifier of the kind ``raw["kind"]`` selects, unwrapped.
+
+    Args:
+        raw: The classifier config.
+        route_names: The configured routes' names.
+        default_route: The route a step with no route of its own uses.
+        **options: ``routes``, ``embedding`` and ``learning``, as each kind needs.
+
+    Returns:
+        The classifier of that kind.
 
     Raises:
         AppValueError: ``INVALID_INPUT`` for an unknown kind.

@@ -347,7 +347,11 @@ def test_passthrough_and_routed_never_stack_fallback(
     endpoint: dict[str, object] = dict(
         cast("dict[str, object]", dig(sonnet, "endpoints", 0))
     )
-    endpoint["llm"] = {"kind": "bedrock", "model": "m", "fallback_model": "f"}
+    endpoint["llm"] = {
+        "kind": "bedrock",
+        "model": "anthropic.sonnet",
+        "fallback_model": "f",
+    }
     sonnet["endpoints"] = [endpoint]
     raw["anthropic/sonnet"] = sonnet
 
@@ -355,7 +359,9 @@ def test_passthrough_and_routed_never_stack_fallback(
         "anthropic/sonnet@use1"
     ]
 
-    assert config == LlmConfig(kind=LlmKind.BEDROCK, model="m", fallback_model="")
+    assert config == LlmConfig(
+        kind=LlmKind.BEDROCK, model="anthropic.sonnet", fallback_model=""
+    )
 
 
 _OUTCOMES = st.lists(

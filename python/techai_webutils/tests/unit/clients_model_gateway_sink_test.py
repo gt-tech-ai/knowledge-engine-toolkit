@@ -52,6 +52,8 @@ def test_analytics_sink_publishes_a_route_decisions_fact() -> None:
     **What it tests:**
       - one fact for cube ``route_decisions``, org ``org-1``, with the route, model,
         decider and shadow flag as dims and attempts, tokens and cost as measures
+      - a decision with no ``endpoint_model``, ``price_basis`` or ``environment`` carries
+        none of those dims
       - the ``noop`` default publishes nothing; an unknown kind is ``INVALID_INPUT``
     """
     facts = MagicMock(spec=FactPublisher)
@@ -80,6 +82,9 @@ def test_analytics_sink_publishes_a_route_decisions_fact() -> None:
     )
     assert cast("dict[str, object]", published.dims)["model_id"] == "anthropic/sonnet"
     assert cast("dict[str, object]", published.dims)["shadow"] == "false"
+    assert not {"endpoint_model", "price_basis", "environment"} & set(
+        cast("dict[str, object]", published.dims)
+    )
     assert cast("dict[str, object]", published.measures)["tokens"] == pytest.approx(12.0)
     cast("MagicMock", cast("MagicMock", facts.publish).assert_called_once)()
     with pytest.raises(AppError) as caught:
@@ -148,6 +153,9 @@ async def test_decision_carries_actual_tokens_and_cost(
       - after a ``complete`` the decision has ``tokens`` = input + output, ``actual_cost``
         from the price table and an ``estimated_cost``
       - the decision is handed to the sink with the request's context
+      - the decision and its fact name the model the endpoint ran (``endpoint_model``),
+        the basis of the price that costed it (``price_basis``) and the configured
+        ``environment``
 
     Args:
         catalog_raw: A catalog: Sonnet (two regions), Haiku.
@@ -159,7 +167,9 @@ async def test_decision_carries_actual_tokens_and_cost(
         GatewayConfig(
             kind=GatewayKind.ROUTED,
             routed=RoutedConfig(
-                catalog=catalog_raw, routes=routes_raw, sink={"kind": "analytics"}
+                catalog=catalog_raw,
+                routes=routes_raw,
+                sink={"kind": "analytics", "environment": "dev"},
             ),
         ),
         options=ModelGatewayDependencies(
@@ -190,6 +200,13 @@ async def test_decision_carries_actual_tokens_and_cost(
         )[0]
     )
     assert cast("dict[str, object]", fact.dims)["workspace"] == "ws-1"
+    assert (decision.endpoint_model, decision.price_basis) == ("sonnet-use1", "list")
+    dims = cast("dict[str, object]", fact.dims)
+    assert (dims["endpoint_model"], dims["price_basis"], dims["environment"]) == (
+        "sonnet-use1",
+        "list",
+        "dev",
+    )
 
 
 @pytest.mark.asyncio
