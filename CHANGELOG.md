@@ -8,6 +8,15 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Go and Python: the error taxonomy's `log_level` column (`info`, `warn`; absent is error),
+  rendered as Go `apperr.LogLevel` / `apperr.LogsStack` (`apperr.Severity`) and Python
+  `LOG_LEVEL`.
+- Go: field errors. `apperr.DetailField`, `apperr.DetailUserFacing` and `apperr.UserFacing`;
+  `ToConnectError` attaches a `google.rpc.BadRequest` violation and `wire.FromError` lifts it;
+  `jsonapi.TransformError(status, body, opts...)` with `WithBodyField` answers one JSON:API error
+  per violation with `source.pointer`; `RouteEntry.BodyField` comes from the route-table
+  builder; the OpenAPI error schema gains `source`. `transport/jsonapi.Middleware` takes
+  `WithLogger` and `WithMetrics` (`jsonapi_binding_failures_total`).
 - Go: `foundation/docstore`, a versioned document layer over the content-addressed stores: a
   `Kind` per document type (`NewProtoKind` for any protobuf message, `ChartSpecKind` over the
   existing ChartSpec hashes), `Save` (a `commit/v1` commit and a compare-and-swap draft ref;
@@ -53,6 +62,21 @@ All notable changes to this project are recorded here. The format follows
   the flag is false and nothing changes.
 
 ### Changed
+
+- Go: client faults log lean. An error whose code logs at info or warn writes no stack (zap and
+  slog), and the Connect access log logs each request at its code's level: `INVALID_ARGUMENT`,
+  `CANCELED`, `UNIMPLEMENTED` at info, `UNAUTHENTICATED` / `PERMISSION_DENIED` at warn,
+  `OUT_OF_RANGE` and server faults at error. Dashboards keyed on warn-level request failures
+  need their level widened.
+- Go: a request body the JSON:API middleware cannot bind answers fixed text ("the request could
+  not be read") instead of the decoder's message, which is logged only through `WithLogger`; a
+  consumer that passes no logger sees only `jsonapi_binding_failures_total`.
+
+- Python: `configure_logging` pins the `opensearch` and `opensearchpy.trace` loggers at
+  WARNING, so a DEBUG app no longer writes every OpenSearch request and request body (document
+  text included). A tiered-classifier teacher call past its timeout logs one warning
+  (`teacher job timed out`, with the timeout and trigger) and counts the outcome `timeout`,
+  where it logged a traceback and counted `failed`.
 
 - Python: `EvalReport.pass_rate` and `EvalReport.mean_score` are `float | None`, `None`
   meaning no case was graded (an empty dataset included). Readers that compare `pass_rate`

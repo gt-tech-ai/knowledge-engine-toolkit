@@ -165,6 +165,33 @@ class TestStructuredLogger:
         assert "timestamp" in data
 
     @staticmethod
+    def test_configure_logging_pins_opensearch_above_debug() -> None:
+        """Test that the OpenSearch client's request-body loggers write nothing at DEBUG.
+
+        **Why this test is important:**
+          - ``opensearch`` logs every request, and ``opensearchpy.trace`` every request
+            body as a curl line, at DEBUG: with the app at DEBUG a bulk index writes its
+            whole payload (document text included) to the log, flooding it and leaking
+            content.
+
+        **What it tests:**
+          - at app level DEBUG, a DEBUG record on ``opensearch`` and on
+            ``opensearchpy.trace`` reaches no output, while a WARNING on ``opensearch``
+            still does
+        """
+        output = StringIO()
+        _ = configure_logging(level="DEBUG", stream=output)
+
+        logging.getLogger("opensearch").debug("POST /idx/_bulk body-debug")
+        logging.getLogger("opensearchpy.trace").debug("curl -XPOST body-trace")
+        logging.getLogger("opensearch").warning("cluster-warning")
+
+        written = output.getvalue()
+        assert "body-debug" not in written
+        assert "body-trace" not in written
+        assert "cluster-warning" in written
+
+    @staticmethod
     def test_configure_logging_silences_noisy_libraries() -> None:
         """Test that configure_logging holds noisy AWS/HTTP libraries at WARNING.
 

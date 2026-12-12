@@ -59,6 +59,13 @@ SAFE_MESSAGE: Final[Mapping[ErrorCode, str]] = MappingProxyType({
 })
 """Each code's fixed client-safe message; any other sends the generic internal message."""
 
+LOG_LEVEL: Final[Mapping[ErrorCode, int]] = MappingProxyType({
+{{- range .}}
+    ErrorCode.{{.Code}}: {{if eq .LogLevel "info"}}20{{else if eq .LogLevel "warn"}}30{{else}}40{{end}},  # {{if eq .LogLevel "info"}}INFO{{else if eq .LogLevel "warn"}}WARNING{{else}}ERROR{{end}}
+{{- end}}
+})
+"""Each code's log level (a ``logging`` level number); ERROR also means a logged stack."""
+
 HIDDEN_MESSAGE: Final[frozenset[ErrorCode]] = frozenset({
 {{- range .}}{{if .HideMessage}}
     ErrorCode.{{.Code}},

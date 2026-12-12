@@ -179,6 +179,25 @@ SAFE_MESSAGE: Final[Mapping[ErrorCode, str]] = MappingProxyType({
 })
 """Each code's fixed client-safe message; any other sends the generic internal message."""
 
+LOG_LEVEL: Final[Mapping[ErrorCode, int]] = MappingProxyType({
+    ErrorCode.UNKNOWN: 40,  # ERROR
+    ErrorCode.INTERNAL: 40,  # ERROR
+    ErrorCode.NOT_FOUND: 20,  # INFO
+    ErrorCode.UNAUTHORIZED: 30,  # WARNING
+    ErrorCode.FORBIDDEN: 30,  # WARNING
+    ErrorCode.INVALID_INPUT: 20,  # INFO
+    ErrorCode.CONFLICT: 20,  # INFO
+    ErrorCode.TIMEOUT: 40,  # ERROR
+    ErrorCode.CANCELED: 20,  # INFO
+    ErrorCode.UNAVAILABLE: 40,  # ERROR
+    ErrorCode.INGESTION_ERROR: 40,  # ERROR
+    ErrorCode.QUALITY_FAILED: 40,  # ERROR
+    ErrorCode.UPSTREAM: 40,  # ERROR
+    ErrorCode.RESOURCE_EXHAUSTED: 20,  # INFO
+    ErrorCode.FAILED_PRECONDITION: 20,  # INFO
+})
+"""Each code's log level (a ``logging`` level number); ERROR also means a logged stack."""
+
 HIDDEN_MESSAGE: Final[frozenset[ErrorCode]] = frozenset({
     ErrorCode.UNKNOWN,
     ErrorCode.INTERNAL,

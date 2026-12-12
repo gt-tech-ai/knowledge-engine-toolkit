@@ -5,12 +5,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	codec "github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/jsonapi"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/mocks"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/transport/jsonapi"
 )
 
@@ -72,7 +76,8 @@ func TestMiddleware_LargeBodyPassthrough(t *testing.T) {
 //     the live Vanguard transcoder emits (a string "unknown" would silently never match).
 //
 // What it tests:
-//   - inner 500 + {"code":2} → the middleware responds 400.
+//   - inner 500 + {"code":2} → the middleware responds 400 with code invalid_argument and
+//     the fixed detail, none of Vanguard's decode text.
 //   - inner 500 + {"code":13} → the middleware responds 500 (unchanged).
 func TestMiddleware_ReclassifiesVanguardBindingError(t *testing.T) {
 	t.Parallel()
@@ -97,7 +102,11 @@ func TestMiddleware_ReclassifiesVanguardBindingError(t *testing.T) {
 				w.WriteHeader(http.StatusInternalServerError)
 
 				_, _ = w.Write(
-					fmt.Appendf(nil, `{"code":%d,"message":"boom"}`, testCase.code),
+					fmt.Appendf(
+						nil,
+						`{"code":%d,"message":"proto: decode error at byte 3"}`,
+						testCase.code,
+					),
 				)
 			})
 			handler := jsonapi.Middleware(inner, docRoutes())
@@ -112,8 +121,115 @@ func TestMiddleware_ReclassifiesVanguardBindingError(t *testing.T) {
 			handler.ServeHTTP(rec, req)
 
 			assert.Equal(t, testCase.want, rec.Result().StatusCode)
+
+			if testCase.want == http.StatusBadRequest {
+				errObj := firstErrorObject(t, rec.Body.Bytes())
+				assert.Equal(t, "invalid_argument", errObj["code"])
+				assert.Equal(t, "the request could not be read", errObj["detail"])
+				assert.NotContains(t, rec.Body.String(), "proto:")
+				assert.NotContains(t, rec.Body.String(), "decode")
+			}
 		})
 	}
+}
+
+// TestMiddleware_BindingFailureIsLoggedAndCounted tests that a request-binding failure
+// logs the original message through the injected logger and counts a failure, with or
+// without a logger.
+//
+// Why this test is important:
+//   - The message Vanguard writes for a binding failure carries parser internals the
+//     caller must not see, so the edge answers fixed text; the original has to reach an
+//     operator through the logger, and an edge wired without one still has to show that
+//     requests are being refused, or a spike in malformed requests is invisible.
+//
+// What it tests:
+//   - with WithLogger, the logger receives one line at the level the taxonomy gives
+//     INVALID_INPUT, carrying the method, the path template and an AppError holding the
+//     original message;
+//   - with only WithMetrics, nothing is logged;
+//   - in both cases jsonapi_binding_failures_total counts exactly one failure.
+func TestMiddleware_BindingFailureIsLoggedAndCounted(t *testing.T) {
+	t.Parallel()
+
+	for _, withLogger := range []bool{true, false} {
+		ctrl := gomock.NewController(t)
+		failures := mocks.NewMockCounter(ctrl)
+		failures.EXPECT().Inc().Times(1)
+
+		metrics := mocks.NewMockMetrics(ctrl)
+		metrics.EXPECT().
+			Counter("jsonapi_binding_failures_total", gomock.Any()).
+			Return(failures)
+
+		opts := []jsonapi.Option{jsonapi.WithMetrics(metrics)}
+
+		if withLogger {
+			logger := mocks.NewMockLogger(ctrl)
+			logger.EXPECT().WithContext(gomock.Any()).Return(logger)
+			logger.EXPECT().Info(
+				"request could not be read",
+				"method", http.MethodGet,
+				"path", textAPIV1Documents,
+				"error", gomock.Cond(func(err error) bool {
+					return apperr.Is(err, apperr.CodeInvalidInput) &&
+						strings.Contains(err.Error(), "proto: decode error")
+				}),
+			).Times(1)
+
+			opts = append(opts, jsonapi.WithLogger(logger))
+		}
+
+		inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+
+			_, _ = w.Write([]byte(`{"code":2,"message":"proto: decode error at byte 3"}`))
+		})
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(
+			t.Context(), http.MethodGet, textAPIV1Documents, http.NoBody,
+		)
+		jsonapi.Middleware(inner, docRoutes(), opts...).ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusBadRequest, rec.Result().StatusCode)
+	}
+}
+
+// TestMiddleware_ErrorPointerFollowsRouteBodyField tests that a handler's field violation
+// is addressed relative to the route's body field.
+//
+// Why this test is important:
+//   - The violation names a field of the request message, but the caller wrote that
+//     field's content as the resource's attributes; the middleware is the one place that
+//     knows the matched route, so it must hand the route's body field to the codec.
+//
+// What it tests:
+//   - on a route whose body field is "document", a 400 carrying a BadRequest violation on
+//     "document.title" is answered with source.pointer /data/attributes/title.
+func TestMiddleware_ErrorPointerFollowsRouteBodyField(t *testing.T) {
+	t.Parallel()
+
+	cfg := docRoutes()
+	for i := range cfg.Routes {
+		cfg.Routes[i].BodyField = "document"
+	}
+
+	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+
+		_, _ = w.Write([]byte(`{"code":3,"message":"invalid input","details":[` +
+			`{"@type":"type.googleapis.com/google.rpc.BadRequest","fieldViolations":[` +
+			`{"field":"document.title","description":"too long"}]}]}`))
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(
+		t.Context(), http.MethodGet, textAPIV1Documents, http.NoBody,
+	)
+	jsonapi.Middleware(inner, cfg).ServeHTTP(rec, req)
+
+	errObj := firstErrorObject(t, rec.Body.Bytes())
+	source := asType[map[string]any](t, errObj["source"])
+	assert.Equal(t, "/data/attributes/title", source["pointer"])
 }
 
 // TestMiddleware_UnparseableBodyPassthrough tests that a non-JSON success body on a

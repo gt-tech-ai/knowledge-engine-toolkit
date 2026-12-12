@@ -12,6 +12,7 @@ from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from structlog.testing import capture_logs
 
 from techai_webutils.clients.model_gateway.routed.classifier import (
     route_classifier_from_config,
@@ -289,6 +290,79 @@ async def test_classify_never_waits_for_the_teacher_and_drops_when_full() -> Non
     counters["routed_teacher_jobs_total"].assert_any_call(
         trigger="low_confidence", outcome="dropped"
     )
+
+
+@pytest.mark.asyncio
+async def test_teacher_timeout_logs_a_warning_without_a_traceback() -> None:
+    """Test that a slow teacher is one warning line, not a stack trace per job.
+
+    **Why this test is important:**
+      - A teacher that times out is an expected, counted outcome; logging its traceback at
+        error for every job buries the real failures and makes a slow model look like a
+        crash.
+
+    **What it tests:**
+      - a teacher call past ``timeout_s`` logs one ``teacher job timed out`` warning with
+        the timeout and the trigger and no ``exc_info``, and counts the job ``timeout``
+      - the worker keeps draining: the next job still runs
+      - any other exception still logs ``teacher job failed`` with its traceback
+    """
+
+    async def slow(*_args: object, **_kwargs: object) -> LLMResponse:
+        """Answer long after the teacher's timeout.
+
+        Args:
+            *_args: The completion's arguments (unused).
+            **_kwargs: The completion's keyword arguments (unused).
+
+        Returns:
+            A reply the timeout never lets through.
+
+        """
+        await asyncio.sleep(1)
+        return LLMResponse(
+            content=_LABEL,
+            model="m",
+            input_tokens=0,
+            output_tokens=0,
+            finish_reason="stop",
+        )
+
+    tiered, _, _, _, _, counters = await _rig(
+        TieredSettings(max_concurrency=1, timeout_s=0.01, audit_rate=0.0),
+        reply=AsyncMock(side_effect=slow),
+    )
+    with capture_logs() as timed_out:
+        _ = await tiered.classify(_CTX, _QUERY, embedding=_EMBEDDING)
+        await tiered.drain()
+        _ = await tiered.classify(_CTX, _QUERY, embedding=_EMBEDDING)
+        await tiered.drain()
+    await tiered.aclose()
+
+    broken, _, _, _, _, _ = await _rig(
+        TieredSettings(max_concurrency=1, audit_rate=0.0),
+        reply=AsyncMock(side_effect=RuntimeError("boom")),
+    )
+    with capture_logs() as failed:
+        _ = await broken.classify(_CTX, _QUERY, embedding=_EMBEDDING)
+        await broken.drain()
+    await broken.aclose()
+
+    assert [(e["log_level"], e["event"]) for e in timed_out] == [
+        ("warning", "teacher job timed out")
+    ] * 2
+    assert all(
+        e["timeout_s"] == pytest.approx(0.01) and e["trigger"] == "low_confidence"
+        for e in timed_out
+    )
+    assert not any("exc_info" in e for e in timed_out)
+    assert counters["routed_teacher_jobs_total"].call_args_list[-1].kwargs == {
+        "trigger": "low_confidence",
+        "outcome": "timeout",
+    }
+    assert [(e["log_level"], e["event"], e.get("exc_info")) for e in failed] == [
+        ("error", "teacher job failed", True)
+    ]
 
 
 @pytest.mark.asyncio

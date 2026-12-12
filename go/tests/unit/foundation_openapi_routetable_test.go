@@ -20,6 +20,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/api/annotations"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
@@ -328,6 +330,7 @@ func testRouteTableEmitsEntryPerHTTPRPCAliasRows() []openapi.RouteEntry {
 		}),
 		{
 			Method:          textPost,
+			BodyField:       "",
 			PathTemplate:    textAPIV1Documents,
 			Role:            openapi.RoleCreate,
 			ResourceType:    textDocuments,
@@ -360,6 +363,7 @@ func testRouteTableEmitsEntryPerHTTPRPCDocumentRows() []openapi.RouteEntry {
 		}),
 		{
 			Method:          textPatch,
+			BodyField:       "",
 			PathTemplate:    textAPIV1DocumentsDocument,
 			Role:            openapi.RoleUpdate,
 			ResourceType:    textDocuments,
@@ -710,7 +714,9 @@ func TestRouteTable_WritesRuntimeTablePerService(t *testing.T) {
 		openapi.WriteRuntimeRouteTable(fsys.NewOSFS(), routes, outDir, runtimeImport),
 	)
 
-	gen, err := os.ReadFile(filepath.Clean(filepath.Join(outDir, "testsvc", "routes.go")))
+	gen, err := os.ReadFile(
+		filepath.Clean(filepath.Join(outDir, routeService, routesFile)),
+	)
 	require.NoError(t, err)
 
 	src := string(gen)
@@ -729,11 +735,89 @@ func TestRouteTable_WritesRuntimeTablePerService(t *testing.T) {
 	// it; parse here to lock that in as observable behavior).
 	_, parseErr := parser.ParseFile(
 		token.NewFileSet(),
-		"routes.go",
+		routesFile,
 		gen,
 		parser.AllErrors,
 	)
 	require.NoError(t, parseErr, "generated routes.go must be valid Go")
+}
+
+const (
+	// routeService is the service name of the synthetic route-table descriptors.
+	routeService = "testsvc"
+
+	// routesFile is the name of the generated runtime route table.
+	routesFile = "routes.go"
+)
+
+// TestRouteTable_CarriesRequestBodyField tests that the route table records the
+// google.api.http `body` of each binding and the runtime table emits it.
+//
+// Why this test is important:
+//   - A field violation's path is relative to the request message, but a REST caller
+//     sends the body field's content as the resource's attributes; without the route's
+//     body field the edge cannot tell which prefix of the path the caller never wrote.
+//
+// What it tests:
+//   - a rule with body "document" yields RouteEntry.BodyField "document" and a rule with
+//     body "*" yields "*"; a rule with no body yields "";
+//   - the emitted routes.go carries `BodyField: "document"` and `BodyField: "*"`.
+func TestRouteTable_CarriesRequestBodyField(t *testing.T) {
+	t.Parallel()
+
+	setter := fixtures.NewJSONAPISetter(t, fixtures.JSONAPIAnnotations(t))
+	methods := docMethods(&setter)
+
+	for _, method := range methods {
+		ext := proto.GetExtension(method.GetOptions(), annotations.E_Http)
+		rule, isRule := ext.(*annotations.HttpRule)
+		require.True(t, isRule)
+
+		switch {
+		case rule.GetPost() != "":
+			rule.Body = "document"
+		case rule.GetPatch() != "":
+			rule.Body = "*"
+		default:
+			require.Empty(t, rule.GetBody())
+		}
+	}
+
+	routes, err := openapi.BuildRouteTable(
+		fixtures.BuildRouteFDS(
+			t,
+			setter.FileOptsWithService(),
+			docMessages(&setter),
+			methods,
+		),
+		nil,
+	)
+	require.NoError(t, err)
+
+	got := map[string]string{}
+	for _, entry := range routes[routeService] {
+		got[entry.RPC] = entry.BodyField
+	}
+
+	assert.Equal(t, "document", got["test.v1.TestService.CreateDocument"])
+	assert.Equal(t, "*", got["test.v1.TestService.UpdateDocument"])
+	assert.Empty(t, got["test.v1.TestService.ListDocuments"])
+
+	const runtimePkg = "example.com/rt/jsonapi"
+
+	outDir := t.TempDir()
+	require.NoError(
+		t,
+		openapi.WriteRuntimeRouteTable(fsys.NewOSFS(), routes, outDir, runtimePkg),
+	)
+
+	gen, err := os.ReadFile(
+		filepath.Clean(filepath.Join(outDir, routeService, routesFile)),
+	)
+	require.NoError(t, err)
+
+	assert.Contains(t, string(gen), `BodyField: "document"`)
+	assert.Contains(t, string(gen), `BodyField: "*"`)
 }
 
 // TestOpenAPI_ResourcelessGetOneIsMetaOnly tests that a GET_ONE whose response

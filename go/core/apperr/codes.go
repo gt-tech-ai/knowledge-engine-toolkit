@@ -117,6 +117,7 @@ func infoOf(code ErrorCode) (codeInfo, bool) {
 			grpc:        5, // NOT_FOUND
 			retry:       retryPermanent,
 			safeMessage: "resource not found",
+			logLevel:    SeverityInfo,
 		}, true
 	case CodeUnauthorized:
 		return codeInfo{
@@ -124,6 +125,7 @@ func infoOf(code ErrorCode) (codeInfo, bool) {
 			grpc:        16, // UNAUTHENTICATED
 			retry:       retryPermanent,
 			safeMessage: "unauthenticated",
+			logLevel:    SeverityWarn,
 		}, true
 	case CodeForbidden:
 		return codeInfo{
@@ -131,6 +133,7 @@ func infoOf(code ErrorCode) (codeInfo, bool) {
 			grpc:        7, // PERMISSION_DENIED
 			retry:       retryPermanent,
 			safeMessage: "permission denied",
+			logLevel:    SeverityWarn,
 		}, true
 	case CodeInvalidInput:
 		return codeInfo{
@@ -138,6 +141,7 @@ func infoOf(code ErrorCode) (codeInfo, bool) {
 			grpc:        3, // INVALID_ARGUMENT
 			retry:       retryPermanent,
 			safeMessage: "invalid input",
+			logLevel:    SeverityInfo,
 		}, true
 	case CodeConflict:
 		return codeInfo{
@@ -145,6 +149,7 @@ func infoOf(code ErrorCode) (codeInfo, bool) {
 			grpc:        6, // ALREADY_EXISTS
 			retry:       retryPermanent,
 			safeMessage: "resource already exists",
+			logLevel:    SeverityInfo,
 		}, true
 	case CodeTimeout:
 		return codeInfo{
@@ -159,6 +164,7 @@ func infoOf(code ErrorCode) (codeInfo, bool) {
 			grpc:        1, // CANCELLED
 			retry:       retryNone,
 			safeMessage: "request canceled",
+			logLevel:    SeverityInfo,
 		}, true
 	case CodeUnavailable:
 		return codeInfo{
@@ -192,6 +198,7 @@ func infoOf(code ErrorCode) (codeInfo, bool) {
 			grpc:        8, // RESOURCE_EXHAUSTED
 			retry:       retryNone,
 			safeMessage: "resource exhausted",
+			logLevel:    SeverityInfo,
 		}, true
 	case CodeFailedPrecondition:
 		return codeInfo{
@@ -199,6 +206,7 @@ func infoOf(code ErrorCode) (codeInfo, bool) {
 			grpc:        9, // FAILED_PRECONDITION
 			retry:       retryNone,
 			safeMessage: "failed precondition",
+			logLevel:    SeverityInfo,
 		}, true
 	default:
 		return codeInfo{}, false

@@ -187,7 +187,9 @@ func TestErrorString_WithCause(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestZapFields_NoDetails tests that ZapFields emits code, message, and an
-// origin stack for a plain AppError, and omits details when none are attached.
+// origin stack for a plain AppError of a failure code (a client fault logs no stack,
+// see TestAppErrorLog_OmitsStackForExpectedCodes), and omits details when none are
+// attached.
 //
 // Why this test is important:
 //   - Zap fields are the primary observability signal in production; emitting
@@ -200,7 +202,7 @@ func TestErrorString_WithCause(t *testing.T) {
 func TestZapFields_NoDetails(t *testing.T) {
 	t.Parallel()
 
-	err := apperr.NotFound(textNotFound)
+	err := apperr.Internal(textNotFound)
 	keys := fieldKeySet(apperr.ZapFields(err))
 
 	for _, want := range []string{"error_code", "error_message", "error_stack"} {
@@ -263,7 +265,7 @@ func TestZapFields_WithMultipleDetails(t *testing.T) {
 	t.Parallel()
 
 	err := apperr.WithDetails(
-		apperr.NotFound(textNotFound),
+		apperr.Internal(textNotFound),
 		map[string]string{"doc_id": "123", "tenant_id": "456"},
 	)
 

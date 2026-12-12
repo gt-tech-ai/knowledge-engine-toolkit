@@ -406,7 +406,9 @@ def configure_logging(
     # carries operational signal for us, so hold these libraries at WARNING regardless of
     # the app level. Note: this also silences grpc.aio's INFO connection diagnostics —
     # remember this pin is why they're quiet if you ever chase a dev-only gRPC
-    # connectivity issue.
+    # connectivity issue. opensearch-py logs every request at DEBUG ("opensearch") and
+    # every request body as a curl line ("opensearchpy.trace"): a bulk index writes its
+    # whole payload, document text included, to the log, so both are held back too.
     for noisy_logger in (
         "botocore",
         "aiobotocore",
@@ -417,6 +419,8 @@ def configure_logging(
         "httpx",
         "httpcore",
         "grpc",
+        "opensearch",
+        "opensearchpy.trace",
     ):
         logging.getLogger(noisy_logger).setLevel(logging.WARNING)
 

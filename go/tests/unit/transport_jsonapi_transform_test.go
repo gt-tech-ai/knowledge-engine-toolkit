@@ -453,6 +453,70 @@ func TestTransformError_CarriesErrorInfo(t *testing.T) {
 		firstErrorObject(t, codec.TransformError(http.StatusForbidden, bare)), textMeta)
 }
 
+// TestTransformError_CarriesFieldViolation tests that each google.rpc.BadRequest field
+// violation in a Vanguard error body becomes its own JSON:API error object whose
+// source.pointer addresses the field in the request document.
+//
+// Why this test is important:
+//   - A REST caller that PATCHes {data:{attributes:{allowedModels:[]}}} must be told
+//     which attribute was refused, in the document it sent; the violation names the
+//     proto request field ("policy.allowed_models"), which is neither camelCase nor
+//     under the envelope, so the edge has to translate it using the route's body
+//     field.
+//
+// What it tests:
+//   - with body field "policy", "policy.allowed_models" becomes
+//     /data/attributes/allowedModels;
+//   - with body field "*", the same path -> /data/attributes/policy/allowedModels;
+//   - one error object per violation, each with the violation's description as detail and
+//     the ErrorInfo still in meta.errorInfo;
+//   - a body whose BadRequest has no violations stays one error with no source.
+func TestTransformError_CarriesFieldViolation(t *testing.T) {
+	t.Parallel()
+
+	refused := []byte(`{"code":3,"message":"invalid input","details":[` +
+		`{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"BAD_FIELD",` +
+		`"domain":"api.example.com"},` +
+		`{"@type":"type.googleapis.com/google.rpc.BadRequest","fieldViolations":[` +
+		`{"field":"policy.allowed_models","description":"must not be empty"},` +
+		`{"field":"policy.name","description":"too long"}]}]}`)
+
+	errs := func(opts ...codec.ErrorOption) []any {
+		var parsed map[string]any
+
+		out := codec.TransformError(http.StatusBadRequest, refused, opts...)
+		require.NoError(t, json.Unmarshal(out, &parsed))
+
+		return asType[[]any](t, parsed[textErrors])
+	}
+	pointer := func(item any) string {
+		source := asType[map[string]any](t, asType[map[string]any](t, item)["source"])
+
+		return asType[string](t, source["pointer"])
+	}
+
+	named := errs(codec.WithBodyField("policy"))
+	require.Len(t, named, wantViolations)
+	assert.Equal(t, "/data/attributes/allowedModels", pointer(named[0]))
+	assert.Equal(t, "/data/attributes/name", pointer(named[1]))
+
+	first := asType[map[string]any](t, named[0])
+	assert.Equal(t, "must not be empty", first["detail"])
+	assert.Equal(t, "invalid_argument", first["code"])
+	assert.Contains(t, asType[map[string]any](t, first[textMeta]), codec.MetaErrorInfo)
+
+	whole := errs(codec.WithBodyField("*"))
+	assert.Equal(t, "/data/attributes/policy/allowedModels", pointer(whole[0]))
+
+	bare := firstErrorObject(t, codec.TransformError(http.StatusBadRequest,
+		[]byte(`{"code":3,"message":"bad","details":[`+
+			`{"@type":"type.googleapis.com/google.rpc.BadRequest","fieldViolations":[]}]}`)))
+	assert.NotContains(t, bare, "source")
+}
+
+// wantViolations is the number of field violations the test body carries.
+const wantViolations = 2
+
 // firstErrorObject decodes a JSON:API error document and returns its first error
 // object.
 func firstErrorObject(t *testing.T, doc []byte) map[string]any {

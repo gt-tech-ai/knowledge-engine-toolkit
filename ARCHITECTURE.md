@@ -906,6 +906,25 @@ floor), which retrying cannot change. Policies that
 are not facts of a code stay hand-written beside their use: the retry policy, the principal
 interceptor's status for an unresolvable caller, and the command-line exit codes.
 
+**How a code logs** is a fact of the code too: the taxonomy's optional `log_level` (`info` or
+`warn`; absent is error) renders Go `apperr.LogLevel(code) Severity` / `LogsStack(code)` and
+Python `LOG_LEVEL`. A client fault (`NOT_FOUND`, `INVALID_INPUT`, `CONFLICT`, `CANCELED`,
+`RESOURCE_EXHAUSTED`, `FAILED_PRECONDITION` at info; `UNAUTHORIZED`, `FORBIDDEN` at warn) logs no
+stack through either zap's `AppError` marshalling or the slog `stacktrace` handler, and the
+Connect access log logs a request at its code's level.
+
+**Field errors reach the caller as pointers.** An error that names the field it rejects carries
+`apperr.DetailField` (a proto field path); `apperr.UserFacing` marks its message safe to show.
+`transport/rpc.ToConnectError` attaches it as a `google.rpc.BadRequest` violation (the message
+when user-facing, else the code's safe message), `clients/rpc/wire.FromError` lifts a downstream
+violation back into the two details, and `foundation/jsonapi.TransformError` turns each violation
+into one JSON:API error whose `source.pointer` is `/data/attributes/<lowerCamel path>` (the
+route's `RouteEntry.BodyField` prefix dropped; kept under `body: "*"`), documented in the OpenAPI
+`JsonApiError` schema. A request body the JSON:API middleware cannot bind answers 400
+`invalid_argument` with "the request could not be read"; the decoder's own message goes only to
+the logger given with `transport/jsonapi.WithLogger`, and every such failure counts
+`jsonapi_binding_failures_total` (`WithMetrics`).
+
 ## Logging
 
 A logger emits one of two schemas. **v1**, the original output, is the default, so a consumer
@@ -953,6 +972,9 @@ bound with `With` / `bind` too; v1 keeps the legacy keys.
   code, rebinding a key replaces its value, and at most `logger.MaxContextAttrs` (16) keys are kept.
   Python's counterpart is `foundation.logger.context.log_context(**fields)` (structlog context
   variables, scoped to a `with` block, merged by the structlog kind only).
+- **Lean library lines.** Python's `configure_logging` holds noisy libraries (AWS, HTTP, gRPC,
+  and `opensearch` / `opensearchpy.trace`, which log every request and request body) at WARNING
+  whatever the app level; an error whose code logs below error (above) carries no stack.
 - **Parity gap.** The Go `stdlib` kind does not emit `git_sha`; the `zap` kind and Python do.
   Python's `log_context` has no key cap.
 

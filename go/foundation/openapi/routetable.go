@@ -53,6 +53,11 @@ type RouteEntry struct {
 	// RPC is the fully-qualified method name (e.g.
 	// "library.v1.BookService.GetBook").
 	RPC string
+	// BodyField is the binding's google.api.http `body`: the request field the HTTP
+	// body maps to ("document"), "*" when the body is the whole request, "" when the
+	// binding has no body. It tells the error edge which prefix of a field violation's
+	// path the REST caller never wrote.
+	BodyField string
 	// RequestEnvelope reports whether the operation's request body should be
 	// wrapped in the JSON:API {data: {type, attributes}} shape — true only for
 	// the CREATE and UPDATE roles.
@@ -66,6 +71,8 @@ type httpBinding struct {
 	verb string
 	// path is the google.api.http path template for this binding.
 	path string
+	// body is the rule's google.api.http body field ("" when it has none).
+	body string
 }
 
 // BuildRouteTable walks every service→method in a marshaled FileDescriptorSet and
@@ -257,15 +264,16 @@ func (m *methodRoutes) binding(b httpBinding) Binding {
 }
 
 // entry builds the RouteEntry of one classified HTTP binding.
-func (m *methodRoutes) entry(b httpBinding, role Role) RouteEntry {
+func (m *methodRoutes) entry(binding httpBinding, role Role) RouteEntry {
 	return RouteEntry{
-		Method:          strings.ToUpper(b.verb),
-		PathTemplate:    b.path,
+		Method:          strings.ToUpper(binding.verb),
+		PathTemplate:    binding.path,
 		Role:            role,
 		ResourceType:    m.resource.resourceType,
 		SingleKey:       m.resource.singleKey,
 		CollectionKey:   m.resource.collectionKey,
 		PaginationKey:   m.resource.paginationKey,
+		BodyField:       binding.body,
 		RequestEnvelope: role == RoleCreate || role == RoleUpdate,
 		RPC:             m.rpc,
 	}
@@ -388,20 +396,32 @@ func methodHTTPBindings(
 	return out, nil
 }
 
-// bindingFromRule maps a single HttpRule's verb+path oneof to an httpBinding,
+// bindingFromRule maps a single HttpRule's verb, path and body to an httpBinding,
 // erroring on a `custom` binding or a pattern-less rule.
-func bindingFromRule(rpc string, r *annotations.HttpRule) (httpBinding, error) {
-	switch httpPattern := r.GetPattern().(type) {
+func bindingFromRule(rpc string, rule *annotations.HttpRule) (httpBinding, error) {
+	binding, err := verbBinding(rpc, rule)
+	if err != nil {
+		return httpBinding{}, err
+	}
+
+	binding.body = rule.GetBody()
+
+	return binding, nil
+}
+
+// verbBinding maps a rule's verb+path oneof to an httpBinding without its body.
+func verbBinding(rpc string, rule *annotations.HttpRule) (httpBinding, error) {
+	switch httpPattern := rule.GetPattern().(type) {
 	case *annotations.HttpRule_Get:
-		return httpBinding{verb: "GET", path: httpPattern.Get}, nil
+		return httpBinding{verb: "GET", path: httpPattern.Get, body: ""}, nil
 	case *annotations.HttpRule_Put:
-		return httpBinding{verb: "PUT", path: httpPattern.Put}, nil
+		return httpBinding{verb: "PUT", path: httpPattern.Put, body: ""}, nil
 	case *annotations.HttpRule_Post:
-		return httpBinding{verb: "POST", path: httpPattern.Post}, nil
+		return httpBinding{verb: "POST", path: httpPattern.Post, body: ""}, nil
 	case *annotations.HttpRule_Patch:
-		return httpBinding{verb: "PATCH", path: httpPattern.Patch}, nil
+		return httpBinding{verb: "PATCH", path: httpPattern.Patch, body: ""}, nil
 	case *annotations.HttpRule_Delete:
-		return httpBinding{verb: "DELETE", path: httpPattern.Delete}, nil
+		return httpBinding{verb: "DELETE", path: httpPattern.Delete, body: ""}, nil
 	case *annotations.HttpRule_Custom:
 		return httpBinding{}, apperr.InvalidInput(fmt.Sprintf(
 			"RPC %q uses a custom (colon-method) http binding, which the route table does not "+
@@ -483,7 +503,8 @@ func renderRouteFile(
 		fmt.Fprintf(
 			&builder,
 			"\t{Method: %q, PathTemplate: %q, Role: %q, ResourceType: %q, SingleKey: %q, "+
-				"CollectionKey: %q, PaginationKey: %q, RequestEnvelope: %t, RPC: %q},\n",
+				"CollectionKey: %q, PaginationKey: %q, BodyField: %q, RequestEnvelope: %t, "+
+				"RPC: %q},\n",
 			routeEntry.Method,
 			routeEntry.PathTemplate,
 			string(routeEntry.Role),
@@ -491,6 +512,7 @@ func renderRouteFile(
 			routeEntry.SingleKey,
 			routeEntry.CollectionKey,
 			routeEntry.PaginationKey,
+			routeEntry.BodyField,
 			routeEntry.RequestEnvelope,
 			routeEntry.RPC,
 		)

@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/resilience/budget"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/fixtures"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/transport/connect/interceptors"
@@ -562,24 +563,82 @@ func TestLoggingInterceptor_UsesWithContext_Error(t *testing.T) {
 	assert.Len(t, *spy.ChildErrorCalls, 1)
 }
 
-// TestLoggingInterceptor_4xxCodeLogsAtWarn verifies that Connect errors with
-// client-error codes (4xx semantics) are logged at Warn, not Error.
+// TestLoggingInterceptor_ClientErrorLevel verifies that the access log level of a failed
+// request follows the taxonomy's level for its code, not the HTTP status family.
 //
 // Why this test is important:
-//   - Log-based alerting commonly fires on any level=error entry.
-//   - 4xx errors are normal client conditions (not-found, invalid-argument, etc.)
-//     and must NOT trigger a server-error alert.
-//   - Only 5xx-equivalent codes (CodeInternal, CodeUnavailable) warrant Error level.
+//   - Log-based alerting fires on level=error; an invalid field or a missing record is a
+//     normal client outcome and must not page, while an authentication or authorization
+//     refusal is worth a warning and a server fault is an error.
 //
 // What it tests:
-//   - CodeInvalidArgument -> Warn on child logger, zero Error calls on child logger.
-func TestLoggingInterceptor_4xxCodeLogsAtWarn(t *testing.T) {
+//   - CodeInvalidArgument -> Info, CodeUnauthenticated and CodePermissionDenied -> Warn,
+//     CodeInternal -> Error, each on exactly one child-logger call;
+//   - a captured AppError decides over the wire status: an INVALID_INPUT captured under
+//     an INTERNAL status logs at Info.
+func TestLoggingInterceptor_ClientErrorLevel(t *testing.T) {
 	t.Parallel()
 
-	spy := logFailedCall(connect.CodeInvalidArgument)
+	cases := []struct {
+		code connect.Code
+		want logLevelCounts
+	}{
+		{connect.CodeInvalidArgument, infoOnce()},
+		{connect.CodeUnauthenticated, warnOnce()},
+		{connect.CodePermissionDenied, warnOnce()},
+		{connect.CodeInternal, errorOnce()},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.code.String(), func(t *testing.T) {
+			t.Parallel()
 
-	assert.Len(t, *spy.ChildWarnCalls, 1)
-	assert.Empty(t, *spy.ChildErrorCalls, textExpected0Calls)
+			assert.Equal(t, testCase.want, countLevels(logFailedCall(testCase.code)))
+		})
+	}
+
+	spy := fixtures.NewSpyLogger()
+	handler := wrapUnary(interceptors.NewLoggingInterceptor(spy),
+		func(ctx context.Context, _ *testRequest) (any, error) {
+			apperr.Capture(ctx, apperr.InvalidInput("bad field"))
+
+			return nil, connect.NewError(connect.CodeInternal, "handler failed")
+		},
+	)
+
+	_, _ = handler(context.Background(), newTestRequest())
+
+	assert.Equal(t, infoOnce(), countLevels(spy))
+}
+
+// logLevelCounts is how many access lines a spy logger saw at each level.
+type logLevelCounts struct {
+	// info is the lines logged at Info.
+	info int
+
+	// warn is the lines logged at Warn.
+	warn int
+
+	// err is the lines logged at Error.
+	err int
+}
+
+// infoOnce is one access line at Info and none elsewhere.
+func infoOnce() logLevelCounts { return logLevelCounts{info: 1, warn: 0, err: 0} }
+
+// warnOnce is one access line at Warn and none elsewhere.
+func warnOnce() logLevelCounts { return logLevelCounts{info: 0, warn: 1, err: 0} }
+
+// errorOnce is one access line at Error and none elsewhere.
+func errorOnce() logLevelCounts { return logLevelCounts{info: 0, warn: 0, err: 1} }
+
+// countLevels returns the child-logger lines spy recorded per level; callers fail the
+// request, so the success line never appears.
+func countLevels(spy *fixtures.SpyLogger) logLevelCounts {
+	return logLevelCounts{
+		info: len(*spy.ChildInfoCalls),
+		warn: len(*spy.ChildWarnCalls),
+		err:  len(*spy.ChildErrorCalls),
+	}
 }
 
 // TestLoggingInterceptor_5xxCodeLogsAtError verifies that Connect errors with
@@ -601,8 +660,8 @@ func TestLoggingInterceptor_5xxCodeLogsAtError(t *testing.T) {
 	assert.Empty(t, *spy.ChildWarnCalls, textExpected0Calls)
 }
 
-// TestLoggingInterceptor_CanceledLogsAtWarn verifies that a client cancellation
-// (CodeCanceled, HTTP 499 client-closed-request) is logged at Warn, not Error.
+// TestLoggingInterceptor_CanceledLogsBelowError verifies that a client cancellation
+// (CodeCanceled, HTTP 499 client-closed-request) is logged at Info, never at Error.
 //
 // Why this test is important:
 //   - A caller that disconnects or cancels mid-request is a normal client outcome,
@@ -610,13 +669,14 @@ func TestLoggingInterceptor_5xxCodeLogsAtError(t *testing.T) {
 //     the error rate (cancelled reads would surface as error-level 500s).
 //
 // What it tests:
-//   - CodeCanceled -> Warn on the child logger, zero Error calls.
-func TestLoggingInterceptor_CanceledLogsAtWarn(t *testing.T) {
+//   - CodeCanceled -> one Info line (the level the taxonomy gives CANCELED), zero Error
+//     calls.
+func TestLoggingInterceptor_CanceledLogsBelowError(t *testing.T) {
 	t.Parallel()
 
 	spy := logFailedCall(connect.CodeCanceled)
 
-	assert.Len(t, *spy.ChildWarnCalls, 1)
+	assert.Len(t, *spy.ChildInfoCalls, 1)
 	assert.Empty(t, *spy.ChildErrorCalls, "a cancellation must not log at Error")
 }
 

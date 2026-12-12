@@ -228,13 +228,14 @@ func buildResourceObject(resource map[string]any, resourceType string) map[strin
 //
 // Output: {"errors":[{"code":"not_found","status":"404","detail":"user not found"}]}
 //
-// The member carries up to four fields: "code" (the machine-readable app error code,
+// The member carries up to five fields: "code" (the machine-readable app error code,
 // defaulting to "unknown" when the upstream body is empty, unparseable, or carries
 // an unrecognized code), "status" (the HTTP status as a string), "detail" (the
 // human-readable message) and "meta". "detail" is omitted rather than filled with a
 // placeholder when the upstream body carries no message, so a client can tell "no
 // message was sent" from "this is the message". No "title" is emitted: it was
-// derived from the status code alone and so duplicated "status".
+// derived from the status code alone and so duplicated "status". The fifth, "source",
+// is described below.
 //
 // "meta" is present only when the body's google.rpc.Status details hold a
 // google.rpc.ErrorInfo: meta[MetaErrorInfo] then carries the first one's "reason",
@@ -247,16 +248,53 @@ func buildResourceObject(resource map[string]any, resourceType string) map[strin
 // name (see normalizeErrorCode); without that every REST error would degrade to
 // "unknown", stripping the machine-readable code every caller keys on.
 //
-// The document always holds exactly one error member; JSON:API models "errors"
-// as an array, and that shape is kept even though nothing here reports more
-// than one failure at a time.
-func TransformError(statusCode int, body []byte) []byte {
-	code, detail, meta := parseErrorBody(body)
+// A google.rpc.BadRequest among the details yields one error member per field
+// violation: its "detail" is the violation's description and its "source.pointer" the
+// JSON Pointer of the field in the request document (/data/attributes/<field path in
+// lowerCamel>), minus the route's body field when WithBodyField names a field of the
+// request. Every member repeats the "code", "status" and "meta". Any other body yields
+// exactly one error member.
+func TransformError(statusCode int, body []byte, opts ...ErrorOption) []byte {
+	var options errorOptions
 
+	for _, opt := range opts {
+		opt(&options)
+	}
+
+	parsed := parseErrorBody(body)
 	statusStr := strconv.Itoa(statusCode)
+
+	members := make([]any, 0, max(1, len(parsed.violations)))
+	for _, violation := range parsed.violations {
+		member := errorMember(parsed.code, statusStr, violation.description, parsed.meta)
+
+		member[MemberSource] = map[string]any{
+			MemberPointer: pointerOf(violation.field, options.bodyField),
+		}
+		members = append(members, member)
+	}
+
+	if len(members) == 0 {
+		members = append(
+			members,
+			errorMember(parsed.code, statusStr, parsed.detail, parsed.meta),
+		)
+	}
+
+	out, err := json.Marshal(map[string]any{"errors": members})
+	if err != nil {
+		// Should not happen, but return a safe fallback.
+		return []byte(`{"errors":[{"code":"unknown","status":"` + statusStr + `"}]}`)
+	}
+
+	return out
+}
+
+// errorMember builds one JSON:API error object; detail and meta are omitted when empty.
+func errorMember(code, status, detail string, meta map[string]any) map[string]any {
 	member := map[string]any{
 		MemberCode: code,
-		"status":   statusStr,
+		"status":   status,
 	}
 
 	if detail != "" {
@@ -267,38 +305,50 @@ func TransformError(statusCode int, body []byte) []byte {
 		member["meta"] = meta
 	}
 
-	out, err := json.Marshal(map[string]any{"errors": []any{member}})
-	if err != nil {
-		// Should not happen, but return a safe fallback.
-		return []byte(`{"errors":[{"code":"unknown","status":"` + statusStr + `"}]}`)
-	}
-
-	return out
+	return member
 }
 
-// parseErrorBody reads a Connect error body's code, message and ErrorInfo meta (see
-// errorInfoMeta); anything unreadable leaves code "unknown", no detail and no meta.
-func parseErrorBody(body []byte) (code, detail string, meta map[string]any) {
-	code = "unknown"
+// parsedError is what parseErrorBody reads from a Connect error body.
+type parsedError struct {
+	// meta is the error meta of the ErrorInfo detail (see errorInfoMeta), or nil.
+	meta map[string]any
+
+	// code is the machine-readable error code; "unknown" when unreadable.
+	code string
+
+	// detail is the body's message.
+	detail string
+
+	// violations are the field violations of the BadRequest detail, if any.
+	violations []fieldViolation
+}
+
+// parseErrorBody reads a Connect error body's code, message, ErrorInfo meta (see
+// errorInfoMeta) and BadRequest field violations; anything unreadable leaves code
+// "unknown", no detail, no meta and no violations.
+func parseErrorBody(body []byte) parsedError {
+	parsed := parsedError{code: "unknown", meta: nil, detail: "", violations: nil}
 
 	if len(body) == 0 {
-		return code, "", nil
+		return parsed
 	}
 
-	var parsed map[string]any
+	var raw map[string]any
 
-	err := json.Unmarshal(body, &parsed)
+	err := json.Unmarshal(body, &raw)
 	if err != nil {
-		return code, "", nil
+		return parsed
 	}
 
-	if c := normalizeErrorCode(parsed[MemberCode]); c != "" {
-		code = c
+	if c := normalizeErrorCode(raw[MemberCode]); c != "" {
+		parsed.code = c
 	}
 
-	detail = stdx.As[string](parsed["message"])
+	parsed.detail = stdx.As[string](raw["message"])
+	parsed.meta = errorInfoMeta(raw["details"])
+	parsed.violations = badRequestViolations(raw["details"])
 
-	return code, detail, errorInfoMeta(parsed["details"])
+	return parsed
 }
 
 // MetaErrorInfo is the JSON:API error meta member carrying a google.rpc.ErrorInfo's

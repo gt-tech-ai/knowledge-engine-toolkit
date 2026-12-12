@@ -5,7 +5,10 @@
 // through unchanged. The middleware sits between the HTTP server and Vanguard,
 // rewriting response bodies into {data, meta, links, errors} and validating/unwrapping
 // the inbound {data:{type,attributes}} request envelope, by the Role of the route the
-// consumer's table (codec.Config) matches.
+// consumer's table (codec.Config) matches. A field violation in an error answer becomes a
+// JSON:API source pointer relative to the route's body field, and a request the
+// transcoder could not bind is answered with fixed text, logged through WithLogger and
+// counted through WithMetrics.
 package jsonapi
 
 import (
@@ -18,7 +21,9 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
 	codec "github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/jsonapi"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/metrics/noop"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/stdx"
 )
 
@@ -31,6 +36,71 @@ const contentTypeJSONAPI = "application/vnd.api+json"
 // than this are passed through without transformation.
 const maxBodySize = 1 << 20 // 1 MiB
 
+// memberMessage is the error-body member carrying the human-readable message.
+const memberMessage = "message"
+
+// bindingFailureMessage is the detail a caller sees for a request Vanguard could not
+// bind; the original message (parser internals) is logged, never sent.
+const bindingFailureMessage = "the request could not be read"
+
+// bindingFailuresHelp is the help text of the binding-failure counter.
+const bindingFailuresHelp = "Requests the transcoder could not bind to their message."
+
+// bindingFailuresMetric counts requests the transcoder could not bind to their message.
+const bindingFailuresMetric = "jsonapi_binding_failures_total"
+
+// options is what the Options of one Middleware select.
+type options struct {
+	// logger receives the original message of a binding failure; nil logs nothing.
+	logger interfaces.Logger
+
+	// metrics creates the binding-failure counter.
+	metrics interfaces.Metrics
+}
+
+// Option customizes Middleware.
+type Option func(*options)
+
+// WithLogger sends the original message of a request-binding failure to logger, at the
+// level apperr.LogLevel gives INVALID_INPUT, with the method, the path template and an
+// INVALID_INPUT AppError holding that message. Without it the message is dropped (the
+// caller is answered fixed text either way), and only the failure counter shows it.
+func WithLogger(logger interfaces.Logger) Option {
+	return func(o *options) { o.logger = logger }
+}
+
+// WithMetrics counts request-binding failures as jsonapi_binding_failures_total on
+// metrics; the default is the no-op metrics, so an edge wired without it still runs.
+func WithMetrics(metrics interfaces.Metrics) Option {
+	return func(o *options) { o.metrics = metrics }
+}
+
+// edge is the middleware's collaborators for one wrapped handler.
+type edge struct {
+	// inner is the wrapped handler.
+	inner http.Handler
+
+	// logger receives a binding failure's original message; nil logs nothing.
+	logger interfaces.Logger
+
+	// failures counts binding failures.
+	failures interfaces.Counter
+
+	// bodyFields maps each route (routeKey) to its body field, read from the table once
+	// at construction so a request's answers never carry request-derived text.
+	bodyFields map[string]string
+}
+
+// routeKey identifies a route of the table by its method and path template.
+func routeKey(route *codec.RouteEntry) string {
+	return route.Method + " " + route.PathTemplate
+}
+
+// bodyField is the codec option carrying route's body field.
+func (e edge) bodyField(route *codec.RouteEntry) codec.ErrorOption {
+	return codec.WithBodyField(e.bodyFields[routeKey(route)])
+}
+
 // Middleware wraps an http.Handler with JSON:API response/request
 // transformation, driven by the generated operation-keyed route table. Only REST
 // requests are transformed; Connect, gRPC, and gRPC-Web pass through unchanged.
@@ -42,10 +112,34 @@ const maxBodySize = 1 << 20 // 1 MiB
 // absent, or type-mismatched envelope); other roles pass their body through.
 // The response is then transformed by the route's codec.Role — never by guessing
 // method/path/data-presence.
+//
+// Every error answer carries the route's body field (codec.WithBodyField), so a field
+// violation's pointer is relative to the document the caller sent. A request Vanguard
+// could not bind is answered 400 invalid_argument with fixed text; its original message
+// reaches WithLogger's logger, and WithMetrics counts it
+// (jsonapi_binding_failures_total) whether or not a logger is wired.
 func Middleware(
 	inner http.Handler,
 	cfg codec.Config,
+	opts ...Option,
 ) http.Handler {
+	selected := options{logger: nil, metrics: noop.New()}
+	for _, opt := range opts {
+		opt(&selected)
+	}
+
+	bodyFields := make(map[string]string, len(cfg.Routes))
+	for i := range cfg.Routes {
+		bodyFields[routeKey(&cfg.Routes[i])] = cfg.Routes[i].BodyField
+	}
+
+	served := edge{
+		inner:      inner,
+		logger:     selected.logger,
+		failures:   selected.metrics.Counter(bindingFailuresMetric, bindingFailuresHelp),
+		bodyFields: bodyFields,
+	}
+
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		// Match first: resolve the route by (method, path) before touching the
 		// body. An unmatched path is not part of the JSON:API surface — pass it
@@ -63,18 +157,17 @@ func Middleware(
 			return
 		}
 
-		serveRoute(inner, &route, writer, request)
+		served.serveRoute(&route, writer, request)
 	})
 }
 
 // serveRoute unwraps the request, runs the inner handler and envelopes its response.
-func serveRoute(
-	inner http.Handler,
+func (e edge) serveRoute(
 	route *codec.RouteEntry,
 	writer http.ResponseWriter,
 	request *http.Request,
 ) {
-	if route.RequestEnvelope && !unwrapRequest(writer, request, route.ResourceType) {
+	if route.RequestEnvelope && !e.unwrapRequest(writer, request, route) {
 		return
 	}
 
@@ -91,20 +184,11 @@ func serveRoute(
 		status: http.StatusOK,
 		body:   bytes.Buffer{},
 	}
-	inner.ServeHTTP(currentCaptureWriter, request)
+	e.inner.ServeHTTP(currentCaptureWriter, request)
 
 	// Error responses (4xx/5xx) — includes a handler-side protovalidate 400.
 	if currentCaptureWriter.status >= http.StatusBadRequest {
-		status := reclassifyBindingError(
-			currentCaptureWriter.status,
-			currentCaptureWriter.body.Bytes(),
-		)
-
-		writeJSONAPI(
-			writer,
-			status,
-			codec.TransformError(status, currentCaptureWriter.body.Bytes()),
-		)
+		e.writeError(writer, request, route, currentCaptureWriter)
 
 		return
 	}
@@ -119,15 +203,81 @@ func serveRoute(
 	writeResource(writer, currentCaptureWriter, route, selfLink)
 }
 
+// writeError answers an inner error response as a JSON:API error document. A request
+// Vanguard could not bind (bindingFailure) becomes a 400 invalid_argument with fixed
+// text, its original message logged and counted; any other error keeps its status.
+func (e edge) writeError(
+	writer http.ResponseWriter,
+	request *http.Request,
+	route *codec.RouteEntry,
+	captured *captureWriter,
+) {
+	status, body := captured.status, captured.body.Bytes()
+
+	original, bound := bindingFailure(status, body)
+	if bound {
+		e.recordBindingFailure(request, route, original)
+
+		status = http.StatusBadRequest
+		body = fixedBindingBody()
+	}
+
+	writeJSONAPI(
+		writer,
+		status,
+		codec.TransformError(status, body, e.bodyField(route)),
+	)
+}
+
+// recordBindingFailure counts a binding failure and, when a logger is wired, logs its
+// original message once, at the level of INVALID_INPUT.
+func (e edge) recordBindingFailure(
+	request *http.Request,
+	route *codec.RouteEntry,
+	original string,
+) {
+	e.failures.Inc()
+
+	if e.logger == nil {
+		return
+	}
+
+	logAt(
+		e.logger.WithContext(request.Context()),
+		apperr.LogLevel(apperr.CodeInvalidInput),
+		"request could not be read",
+		"method", request.Method,
+		"path", route.PathTemplate,
+		"error", apperr.New(apperr.CodeInvalidInput, original),
+	)
+}
+
+// logAt logs msg and its key-value pairs on logger at the severity level.
+func logAt(logger interfaces.Logger, level apperr.Severity, msg string, pairs ...any) {
+	if level == apperr.SeverityInfo {
+		logger.Info(msg, pairs...)
+
+		return
+	}
+
+	if level == apperr.SeverityWarn {
+		logger.Warn(msg, pairs...)
+
+		return
+	}
+
+	logger.Error(msg, pairs...)
+}
+
 // unwrapRequest validates a write op's envelope (CREATE/UPDATE). A malformed, absent, or
 // type-mismatched envelope is rejected as a JSON:API 400 before the handler runs; a valid
 // envelope is unwrapped so the handler sees the flat attributes (protovalidate still runs
 // on that unwrapped message downstream — the envelope and field checks compose, neither
 // duplicated). It reports whether the request may proceed.
-func unwrapRequest(
+func (e edge) unwrapRequest(
 	writer http.ResponseWriter,
 	request *http.Request,
-	resourceType string,
+	route *codec.RouteEntry,
 ) bool {
 	// Server-request Body is always non-nil (net/http guarantees it; empty
 	// bodies read as EOF), so ReadAll is safe here.
@@ -136,14 +286,14 @@ func unwrapRequest(
 	_ = request.Body.Close()
 
 	if err != nil {
-		writeRequestError(writer, "could not read request body")
+		writeRequestError(writer, "could not read request body", e.bodyField(route))
 
 		return false
 	}
 
-	unwrapped, msg := unwrapAndValidate(body, resourceType)
+	unwrapped, msg := unwrapAndValidate(body, route.ResourceType)
 	if msg != "" {
-		writeRequestError(writer, msg)
+		writeRequestError(writer, msg, e.bodyField(route))
 
 		return false
 	}
@@ -399,38 +549,58 @@ func envelopeAttributes(data map[string]any) (object map[string]any, problem str
 	return attrs, ""
 }
 
-// reclassifyBindingError corrects the HTTP status of a Vanguard transcoding error. When
-// Vanguard cannot BIND a REST request to its target message — an unknown query/path
-// field, an unparseable value — it classifies the failure as the Connect code Unknown,
-// which maps to HTTP 500. But a request the server could not bind is the CLIENT's fault,
-// so it must be 400. Application handler errors never use Unknown (they carry apperr
-// codes → Internal (13) / NotFound (5) / InvalidArgument (3) → already 400 / …), so a 500
-// whose numeric error code is exactly Unknown is unambiguously a Vanguard request-binding
-// failure; every other status/code passes through unchanged. Vanguard writes the code as
-// a NUMBER (the google.rpc.Code enum, which connect.Code mirrors), not the string
-// "unknown".
-func reclassifyBindingError(status int, body []byte) int {
+// bindingFailure reports whether an inner error response is a Vanguard transcoding
+// failure to BIND a REST request to its target message, and returns its original
+// message. When Vanguard cannot bind a request — an unknown query/path field, an
+// unparseable value — it classifies the failure as the Connect code Unknown, which maps
+// to HTTP 500. But a request the server could not bind is the CLIENT's fault, so the edge
+// answers 400. Application handler errors never use Unknown (they carry apperr codes →
+// Internal (13) / NotFound (5) / InvalidArgument (3) → already 400 / …), so a 500 whose
+// numeric error code is exactly Unknown is unambiguously a binding failure; every other
+// status/code is not. Vanguard writes the code as a NUMBER (the google.rpc.Code enum,
+// which connect.Code mirrors), not the string "unknown".
+func bindingFailure(status int, body []byte) (message string, bound bool) {
 	if status != http.StatusInternalServerError {
-		return status
+		return "", false
 	}
 
 	var parsed struct {
-		Code int `json:"code"`
+		Message string `json:"message"`
+		Code    int    `json:"code"`
 	}
 
-	if json.Unmarshal(body, &parsed) == nil && parsed.Code == int(connect.CodeUnknown) {
-		return http.StatusBadRequest
+	if json.Unmarshal(body, &parsed) != nil || parsed.Code != int(connect.CodeUnknown) {
+		return "", false
 	}
 
-	return status
+	return parsed.Message, true
+}
+
+// fixedBindingBody is the error body a binding failure is answered with: code
+// invalid_argument and fixed text, none of the transcoder's own message.
+func fixedBindingBody() []byte {
+	body, err := json.Marshal(map[string]any{
+		codec.MemberCode: "invalid_argument",
+		memberMessage:    bindingFailureMessage,
+	})
+	if err != nil {
+		return nil
+	}
+
+	return body
 }
 
 // writeRequestError writes a JSON:API 400 error document for a bad inbound
-// request envelope, in the same shape codec.TransformError produces.
-func writeRequestError(writer http.ResponseWriter, message string) {
+// request envelope, in the same shape codec.TransformError produces; bodyField is the
+// route's body field option (codec.WithBodyField).
+func writeRequestError(
+	writer http.ResponseWriter,
+	message string,
+	bodyField codec.ErrorOption,
+) {
 	body, err := json.Marshal(map[string]any{
 		codec.MemberCode: "invalid_argument",
-		"message":        message,
+		memberMessage:    message,
 	})
 	if err != nil {
 		body = nil
@@ -440,7 +610,9 @@ func writeRequestError(writer http.ResponseWriter, message string) {
 	writer.Header().Del(textContentLength)
 	writer.WriteHeader(http.StatusBadRequest)
 
-	_, _ = writer.Write(codec.TransformError(http.StatusBadRequest, body))
+	_, _ = writer.Write(
+		codec.TransformError(http.StatusBadRequest, body, bodyField),
+	)
 }
 
 // writeMissingResourceError reports a resource response that omitted its declared
@@ -450,7 +622,7 @@ func writeRequestError(writer http.ResponseWriter, message string) {
 func writeMissingResourceError(writer http.ResponseWriter, singleKey string) {
 	body, err := json.Marshal(map[string]any{
 		codec.MemberCode: "internal",
-		"message":        "response carried no " + singleKey + " resource",
+		memberMessage:    "response carried no " + singleKey + " resource",
 	})
 	if err != nil {
 		body = nil

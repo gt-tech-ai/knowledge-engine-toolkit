@@ -238,7 +238,9 @@ const (
 // What it tests:
 //   - components.schemas.JsonApiError keeps code and status required and has a meta
 //     property whose errorInfo object carries reason and domain as strings and
-//     metadata as a string map.
+//     metadata as a string map;
+//   - it also has a source property whose pointer is a string, the JSON Pointer
+//     TransformError writes for a field violation.
 func TestOpenAPI_ErrorSchemaDescribesErrorInfoMeta(t *testing.T) {
 	t.Parallel()
 
@@ -264,4 +266,9 @@ func TestOpenAPI_ErrorSchemaDescribesErrorInfoMeta(t *testing.T) {
 	require.Equal(t, "object", metadata["type"])
 	require.Equal(t, textString,
 		openapiAsMap(t, metadata["additionalProperties"], "additionalProperties")["type"])
+
+	source := openapiAsMap(t, props[codec.MemberSource], codec.MemberSource)
+	sourceProps := openapiAsMap(t, source["properties"], textProps)
+	require.Equal(t, textString,
+		openapiAsMap(t, sourceProps[codec.MemberPointer], codec.MemberPointer)["type"])
 }

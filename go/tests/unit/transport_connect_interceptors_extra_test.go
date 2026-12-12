@@ -24,29 +24,31 @@ import (
 //
 // What it tests:
 //   - Each of the Connect code → HTTP status arms runs, and the resulting log level is
-//     Warn for the 4xx family and Error for the 5xx/unknown family.
+//     the taxonomy's level of the code the wire status maps to (Info for client faults,
+//     Warn for authentication and authorization, Error for everything else).
 func TestLoggingInterceptor_StatusCodeMapping(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		code     connect.Code
-		wantWarn bool
+		code connect.Code
+		want logLevelCounts
 	}{
-		{connect.CodeInvalidArgument, true},
-		{connect.CodeFailedPrecondition, true},
-		{connect.CodeOutOfRange, true},
-		{connect.CodeUnauthenticated, true},
-		{connect.CodePermissionDenied, true},
-		{connect.CodeNotFound, true},
-		{connect.CodeAlreadyExists, true},
-		{connect.CodeResourceExhausted, true},
-		{connect.CodeUnimplemented, false},
-		{connect.CodeUnavailable, false},
-		{connect.CodeDeadlineExceeded, false},
-		{connect.CodeInternal, false},
-		// 499 client-closed-request: the caller cancelled/disconnected — a client
-		// outcome, logged at Warn so it does not fire an Error-level alert.
-		{connect.CodeCanceled, true},
+		{connect.CodeInvalidArgument, infoOnce()},
+		{connect.CodeFailedPrecondition, infoOnce()},
+		{connect.CodeUnauthenticated, warnOnce()},
+		{connect.CodePermissionDenied, warnOnce()},
+		{connect.CodeNotFound, infoOnce()},
+		{connect.CodeAlreadyExists, infoOnce()},
+		{connect.CodeResourceExhausted, infoOnce()},
+		// An unimplemented method is the caller's error (wire maps it to invalid input).
+		{connect.CodeUnimplemented, infoOnce()},
+		{connect.CodeOutOfRange, errorOnce()},
+		{connect.CodeUnavailable, errorOnce()},
+		{connect.CodeDeadlineExceeded, errorOnce()},
+		{connect.CodeInternal, errorOnce()},
+		// 499 client-closed-request: the caller cancelled/disconnected, a client
+		// outcome that must not fire an Error-level alert.
+		{connect.CodeCanceled, infoOnce()},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.code.String(), func(t *testing.T) {
@@ -61,13 +63,7 @@ func TestLoggingInterceptor_StatusCodeMapping(t *testing.T) {
 			_, err := handler(context.Background(), newTestRequest())
 			require.Error(t, err)
 
-			if testCase.wantWarn {
-				assert.Len(t, *spy.ChildWarnCalls, 1, "4xx codes log at Warn")
-				assert.Empty(t, *spy.ChildErrorCalls, "4xx codes must not log at Error")
-			} else {
-				assert.Len(t, *spy.ChildErrorCalls, 1, "5xx/unknown codes log at Error")
-				assert.Empty(t, *spy.ChildWarnCalls, "5xx codes must not log at Warn")
-			}
+			assert.Equal(t, testCase.want, countLevels(spy))
 		})
 	}
 }

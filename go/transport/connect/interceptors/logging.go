@@ -7,34 +7,16 @@ import (
 
 	"connectrpc.com/connect/v2"
 
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/rpc/wire"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
 )
 
+// msgRequestFailed is the message of the access line of a failed request.
+const msgRequestFailed = "request failed"
+
 // statusClientClosed is the non-standard status of a request the client abandoned.
 const statusClientClosed = 499
-
-// is4xxConnectCode reports whether the Connect error code maps to an HTTP 4xx
-// status. 4xx codes represent normal client conditions and must not trip an
-// alert that fires on Error-level logs.
-func is4xxConnectCode(code connect.Code) bool {
-	switch code {
-	case connect.CodeInvalidArgument,
-		connect.CodeNotFound,
-		connect.CodeAlreadyExists,
-		connect.CodeUnauthenticated,
-		connect.CodePermissionDenied,
-		connect.CodeFailedPrecondition,
-		connect.CodeOutOfRange,
-		connect.CodeResourceExhausted,
-		// A caller that cancels/disconnects mid-request (499 client-closed-request) is a client
-		// outcome, not a server fault — log at Warn so it does not trip an Error-level alert.
-		connect.CodeCanceled:
-		return true
-	}
-
-	return false
-}
 
 // connectCodeToHTTPStatus maps a Connect error code to its HTTP status integer
 // per the Connect protocol specification. Used to populate the numeric status log
@@ -95,9 +77,12 @@ type loggingInterceptor struct {
 // logs exactly one line carrying that real error (not the sanitized client message) plus
 // the procedure, duration, and HTTP status.
 //
-// 4xx Connect codes (client errors) log at Warn with a numeric status field, so a
-// client-error alert can match them; 5xx codes log at Error (with the real
-// error_cause), so a server-error alert fires only on genuine faults.
+// A failure logs at the level its domain code declares (apperr.LogLevel): the code of the
+// captured error, else the code the Connect status maps to (clients/rpc/wire.FromError).
+// Expected client refusals log at Info, authentication and authorization refusals at
+// Warn, and everything else at Error with the real error_cause, so a server-error alert
+// fires only on genuine faults. Every failure line carries the numeric HTTP status
+// field, so a status alert can still match it.
 // Successful requests log once at Info. Health probes are not Connect RPCs, so
 // they are not logged here.
 func NewLoggingInterceptor(logger interfaces.Logger) connect.ServerInterceptor {
@@ -140,33 +125,44 @@ func (i loggingInterceptor) logAccess(
 		return
 	}
 
-	code := connect.CodeUnknown
-
-	var connectErr *connect.Error
-
-	if apperr.As(err, &connectErr) {
-		code = connectErr.Code()
-	}
-
 	// Prefer the real domain error captured by the error mapper over the sanitized client
 	// error, so the log records the true cause (expanded to error_code / error_cause by
 	// the structured logger).
 	logErr := err
+	coded := wire.FromError(err)
 
 	realErr := apperr.Captured(ctx)
 	if realErr != nil {
 		logErr = realErr
+		coded = realErr
+	}
+
+	var connectErr *connect.Error
+
+	status := http.StatusInternalServerError
+	if apperr.As(err, &connectErr) {
+		status = connectCodeToHTTPStatus(connectErr.Code())
 	}
 
 	fields := []any{
 		"procedure", procedure,
 		"duration", duration,
-		"status", connectCodeToHTTPStatus(code),
+		"status", status,
 		"error", logErr,
 	}
-	if is4xxConnectCode(code) {
-		currentLogger.Warn("request failed", fields...)
-	} else {
-		currentLogger.Error("request failed", fields...)
+
+	level := apperr.LogLevel(apperr.Code(coded))
+	if level == apperr.SeverityInfo {
+		currentLogger.Info(msgRequestFailed, fields...)
+
+		return
 	}
+
+	if level == apperr.SeverityWarn {
+		currentLogger.Warn(msgRequestFailed, fields...)
+
+		return
+	}
+
+	currentLogger.Error(msgRequestFailed, fields...)
 }
