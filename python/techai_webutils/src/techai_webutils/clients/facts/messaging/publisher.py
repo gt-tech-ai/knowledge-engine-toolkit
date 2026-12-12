@@ -9,10 +9,11 @@ sender task takes up to ten facts at a time (waiting at most ``flush_interval_s`
 a batch) and sends them with one ``publish_batch`` — one SQS ``SendMessageBatch``. The
 injected ``MessagePublisher`` carries its own retry, so this layer does not retry: a
 failed batch is dropped and counted (``reason="publish_error"``). Exiting the context
-drains the buffer within ``drain_timeout_s``; facts still buffered after it are counted
-(``reason="shutdown"``). Once closing — after ``aclose`` begins, or after the sender task
-died unexpectedly (logged with its exception) — ``publish`` drops and counts every fact
-(``reason="closed"``) instead of buffering it.
+drains the buffer within ``drain_timeout_s``; the facts it loses, the batch still in
+flight included, are counted (``reason="shutdown"``) and logged as one warning. Once
+closing — after ``aclose`` begins, or after the sender task died unexpectedly (logged
+with its exception) — ``publish`` drops and counts every fact (``reason="closed"``)
+instead of buffering it.
 """
 
 from __future__ import annotations
@@ -80,6 +81,7 @@ class MessagingFactPublisher(FactPublisher):
         self._buffer: asyncio.Queue[bytes] = asyncio.Queue(maxsize=options.max_buffer)
         self._closing = asyncio.Event()
         self._sender: asyncio.Task[None] | None = None
+        self._in_flight = 0
         self._logger = get_logger("fact_publisher")
         self._dropped: MetricCounter | None = None
         if options.metrics is not None:
@@ -197,16 +199,35 @@ class MessagingFactPublisher(FactPublisher):
         if sender.done():
             # The sender died (its done-callback logged why); nothing will drain the
             # buffer.
-            if self._buffer.qsize():
-                self._drop(self._buffer.qsize(), "shutdown")
+            self._drop_at_shutdown(self._buffer.qsize())
             return
         try:
             await asyncio.wait_for(self._buffer.join(), timeout=self._drain_timeout_s)
         except TimeoutError:
-            self._drop(self._buffer.qsize(), "shutdown")
+            self._drop_at_shutdown(self._buffer.qsize() + self._in_flight)
         _ = sender.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await sender
+
+    def _drop_at_shutdown(self, count: int) -> None:
+        """Count and log the facts a shutdown loses; nothing when none were lost.
+
+        A finished process never exposes its counter, so the warning is the trace a
+        short-lived caller (a Job, a CLI) leaves.
+
+        Args:
+            count: The facts lost: still buffered, plus any batch the cancelled sender
+                had in flight.
+
+        """
+        if count == 0:
+            return
+        self._drop(count, "shutdown")
+        self._logger.warning(
+            "facts dropped at shutdown",
+            queue=self._queue_name,
+            dropped=count,
+        )
 
     async def _next_batch(self) -> list[bytes]:
         """Wait for one fact, then gather up to ``BATCH_SIZE``.
@@ -244,6 +265,7 @@ class MessagingFactPublisher(FactPublisher):
         """
         while True:
             batch = await self._next_batch()
+            self._in_flight = len(batch)
             try:
                 await self._publisher.publish_batch(self._queue_name, batch)
             except Exception:
@@ -255,5 +277,6 @@ class MessagingFactPublisher(FactPublisher):
                     exc_info=True,
                 )
             finally:
+                self._in_flight = 0
                 for _ in batch:
                     self._buffer.task_done()

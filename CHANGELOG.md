@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.100] - 2026-12-11
+
+### Fixed
+
+- Python (`techai-webutils` 0.22.2): `MessagingFactPublisher.aclose` counts the batch the
+  sender had in flight when the drain timed out, not only the facts still buffered, and logs
+  one warning (`facts dropped at shutdown`, with the queue and the count) whenever a shutdown
+  loses facts. A short-lived process (a Job, a CLI) never exposes its
+  `gen_ai_fact_dropped_total`, so the loss left no trace.
+
 ## [0.0.99] - 2026-12-10
 
 ### Security
