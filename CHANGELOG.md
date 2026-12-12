@@ -8,6 +8,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Go: `foundation/docstore`, a versioned document layer over the content-addressed stores: a
+  `Kind` per document type (`NewProtoKind` for any protobuf message, `ChartSpecKind` over the
+  existing ChartSpec hashes), `Save` (a `commit/v1` commit and a compare-and-swap draft ref;
+  a lost race is `CONFLICT` with the head), forward-only `Publish`, `Get`, `VerifyChain`,
+  `Diff` and paged `History` / `PathHistory`. No Python mirror.
 - Python (`techai-webutils` 0.23.0): a price carries a `basis` (`list`, `contract`,
   `shadow`; default `list`), read with `price_basis_of`. A `UsageRecord` and its Redis
   usage-stream entry carry `price_basis` of the price that costed the call (omitted when

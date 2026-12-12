@@ -759,6 +759,25 @@ client). The HTTP kind fails closed:
 The stub is the deliberate exception: it measures nothing and answers zero, so the graph boots
 without a metrics server.
 
+### Versioned documents (`foundation/docstore`)
+
+`foundation/docstore` versions any structured document over the content-addressed stores
+(`NodeStore` and `RefStore`, built by `stores/cas`; they arrive through `New(nodes, refs,
+registry)`, and the `stub` kind keeps nothing, so read-back needs a real kind). A `Kind` encodes
+a document into a tree of the node shape the ChartSpec encoding already uses (`kind`, `fields`,
+`children`, `lists`, plus `keys` for a list of keyed child nodes), hashed under the kind's
+domain (`<name>/v<version>`). `NewProtoKind(name, version, prototype, SplitField…)` builds a kind
+for any protobuf message; `ChartSpecKind()` keeps the ChartSpec node and root hashes unchanged.
+A `Save` writes the nodes and a `commit/v1` commit (root, parents, author, message, a caller-given
+time, metadata), then moves the `draft` ref by compare-and-swap from the parent the editor started
+from; a lost race is `CONFLICT` carrying the current head (`DetailHead`). `Publish` moves
+`published` (or a ref the kind declares) only forward to a descendant of the commit: a
+non-descendant is `FAILED_PRECONDITION`, an undeclared ref `INVALID_INPUT`. Commits name parents by
+hash, so `VerifyChain` finds an edited ancestor (`INTERNAL`; a missing one `NOT_FOUND`). `Diff`
+compares two commits' roots, descending only where hashes differ, one batched read per level, and
+names keyed paths (`message_type[name=Widget].field`). `History` pages first-parent commits newest
+first; `PathHistory` pages the commits that changed one path, one document walk per commit.
+
 ## Configuration
 
 Config selects; the composition root injects. Go `foundation/config` (Viper) layers `base.yaml` →
@@ -1809,7 +1828,7 @@ None of the packages above has a Python mirror yet, and `techai-webutils` is unc
 `clients/codebase`, `clients/{git,helm,kubectl,docker,terraform,process,session,toolchain}`,
 `clients/aws/*`, `clients/client` (`Output`, `SplitNUL`, `Call`), `foundation/{codebase,yamlq,okf,
 stepcache,report,gen,scaffold,impact,pins,dataset,schemagen}`, `services/{probe,toolrun}`,
-`execution/{ops,runs}` and `transport/{cobra,mcp,cron}`. Go has no op-service tier: an operation
+`execution/{ops,runs}`, `foundation/docstore` and `transport/{cobra,mcp,cron}`. Go has no op-service tier: an operation
 runs through `execution/ops`. Python keeps `core/interfaces/op_service.py`.
 
 The connector family and the integration contracts are Go-only too: `core/interfaces`
