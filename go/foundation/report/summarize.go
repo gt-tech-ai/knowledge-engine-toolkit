@@ -16,41 +16,52 @@ const summaryWidth = 200
 // compiler and linter errors, pytest FAILED lines, the files a diff touches,
 // govulncheck findings, Terraform `Error:` diagnostics); when there are none it keeps
 // the first lines that are not noise (see IsNoiseLine). Each line is trimmed and capped
-// at 200 characters.
+// at 200 characters. The lines past limit are dropped; the console's failure block
+// counts them through condenseOutput.
 func ActionableLines(output []byte, limit int) []string {
-	lines := nonEmptyLines(output)
-
-	if priority := priorityLines(lines, limit); len(priority) > 0 {
-		return priority
-	}
-
-	var kept []string
-
-	for _, line := range lines {
-		if IsNoiseLine(line) {
-			continue
-		}
-
-		kept = append(kept, truncate(line))
-		if len(kept) >= limit {
-			break
-		}
-	}
+	kept, _ := condenseOutput(output, limit)
 
 	return kept
 }
 
-// priorityLines picks the lines that name a failure, up to limit, truncated.
-func priorityLines(lines []string, limit int) []string {
+// condenseOutput is ActionableLines that also counts the actionable lines it dropped
+// past limit, so a failure block can say it was cut instead of reading as complete.
+func condenseOutput(output []byte, limit int) (kept []string, dropped int) {
+	lines := nonEmptyLines(output)
+
+	if priority := priorityLines(lines); len(priority) > 0 {
+		return capLines(priority, limit)
+	}
+
+	var useful []string
+
+	for _, line := range lines {
+		if !IsNoiseLine(line) {
+			useful = append(useful, truncate(line))
+		}
+	}
+
+	return capLines(useful, limit)
+}
+
+// capLines keeps the first limit lines (none when limit is not positive) and returns
+// how many it dropped.
+func capLines(lines []string, limit int) (kept []string, dropped int) {
+	limit = max(limit, 0)
+	if len(lines) <= limit {
+		return lines, 0
+	}
+
+	return lines[:limit], len(lines) - limit
+}
+
+// priorityLines picks every line that names a failure, truncated.
+func priorityLines(lines []string) []string {
 	var priority []string
 
 	for _, line := range lines {
 		if picked, ok := priorityLine(line); ok {
 			priority = append(priority, truncate(picked))
-		}
-
-		if len(priority) >= limit {
-			break
 		}
 	}
 

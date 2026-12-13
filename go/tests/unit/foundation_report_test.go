@@ -72,6 +72,55 @@ func reportOf(t *testing.T, cfg report.Config) (out, errOut string) {
 	return buffer.String(), currentBuffer.String()
 }
 
+// cutFindings is how many file:line findings TestFoundationReport_LineMarksACut's step
+// prints: two more than the failure block shows.
+const cutFindings = 12
+
+// TestFoundationReport_LineMarksACut tests that the failure block says when it cut a
+// step's output short.
+//
+// Why this test is important:
+//   - The block shows at most ten lines of a failed step. Cut silently, a linter that
+//     reported fifty files reads as a linter that reported ten, and the operator fixes
+//     ten, reruns, and finds the rest one round at a time.
+//
+// What it tests:
+//   - A failed step whose output holds twelve findings prints the first ten, then
+//     "… 2 more lines" pointing at the JSON report, and not the eleventh finding.
+func TestFoundationReport_LineMarksACut(t *testing.T) {
+	t.Parallel()
+
+	var detail, errOut bytes.Buffer
+
+	for i := range cutFindings {
+		detail.WriteString("f" + string(rune('a'+i)) + ".go:1:1: finding\n")
+	}
+
+	obs, err := report.NewFromConfig(
+		fixtures.Build(func(row *report.Config) { row.Kind = report.KindLine }),
+		types.Streams{Out: &bytes.Buffer{}, Err: &errOut},
+	)
+	require.NoError(t, err)
+
+	step := fixtures.Build(func(row *types.StepResult) {
+		row.Name = textVet
+		row.Group = textLint
+		row.Status = types.StatusFail
+		row.Detail = detail.Bytes()
+	})
+	steps := types.StepResults{step}
+
+	obs.OnGateStart(textPreflight, []string{textLint})
+	obs.OnPhaseStart(textLint, []string{textVet})
+	obs.OnStepComplete(&step)
+	obs.OnPhaseComplete(textLint, steps, time.Second)
+	obs.OnGateComplete(textPreflight, steps, time.Second)
+
+	assert.Contains(t, errOut.String(),
+		"      fj.go:1:1: finding\n      … 2 more lines (the JSON report has them all)\n")
+	assert.NotContains(t, errOut.String(), "fk.go")
+}
+
 // TestFoundationReport_LineAndTable tests the terminal reporters NewFromConfig builds.
 //
 // Why this test is important:
