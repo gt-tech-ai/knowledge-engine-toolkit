@@ -32,6 +32,10 @@ const (
 // actionableLineLimit caps the output lines a failure block shows per step.
 const actionableLineLimit = 10
 
+// detailLine is the format of one line under a step in a failure block, indented
+// beneath the step's FAIL or WARN header.
+const detailLine = "      %s\n"
+
 // printer is the rendering state the console and its line and table reporters share:
 // one writer, one verbosity, the palette and the remediation hints.
 type printer struct {
@@ -294,7 +298,8 @@ func flaggedResults(results types.StepResults) ([]*types.StepResult, bool) {
 }
 
 // stepDetail prints one flagged step: its name, the actionable lines of its output
-// (or its error, split into clauses, when the output has none) and its hint.
+// (or its error, split into clauses, when the output has none), a muted count of the
+// actionable lines past actionableLineLimit when it cut any, and its hint.
 func (p *printer) stepDetail(stepResult *types.StepResult) {
 	label := p.pal.failure.Sprint("FAIL")
 	if stepResult.Status == types.StatusWarn {
@@ -303,18 +308,33 @@ func (p *printer) stepDetail(stepResult *types.StepResult) {
 
 	_, _ = fmt.Fprintf(p.w, "\n    %s %s\n", label, p.pal.bold.Sprint(stepResult.Name))
 
-	lines := ActionableLines(stepResult.Detail, actionableLineLimit)
+	lines, more := condenseOutput(stepResult.Detail, actionableLineLimit)
 	if len(lines) == 0 && stepResult.Error != "" {
 		lines = errorClauses(stepResult.Error)
 	}
 
 	for _, l := range lines {
-		_, _ = fmt.Fprintf(p.w, "      %s\n", l)
+		_, _ = fmt.Fprintf(p.w, detailLine, l)
+	}
+
+	if more > 0 {
+		_, _ = fmt.Fprintf(p.w, detailLine, p.pal.muted.Sprint(moreLines(more)))
 	}
 
 	if hint := p.hint(stepResult); hint != "" {
-		_, _ = fmt.Fprintf(p.w, "      %s\n", p.pal.info.Sprint(hint))
+		_, _ = fmt.Fprintf(p.w, detailLine, p.pal.info.Sprint(hint))
 	}
+}
+
+// moreLines says how many actionable lines a failure block cut, and where they are: the
+// console shows a capped summary, the JSON report carries each step's whole output.
+func moreLines(count int) string {
+	noun := "lines"
+	if count == 1 {
+		noun = "line"
+	}
+
+	return fmt.Sprintf("… %d more %s (the JSON report has them all)", count, noun)
 }
 
 // errorClauses splits an error on newlines and semicolons into truncated clauses.

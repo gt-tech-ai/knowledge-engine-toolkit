@@ -1803,8 +1803,9 @@ CLIs), so each one does not re-walk the tree or re-implement a runner.
   misses too.
 - **Reports.** `foundation/report` renders a gate's steps as lines, tables, GitHub Actions
   annotations or JSON (`report.Composite` fans out). The line reporter prints a status line
-  per phase, a failure block (each failed step's actionable output lines and a configured
-  remediation hint) and a summary; `Interactive` adds a tick per step and `Color` ANSI
+  per phase, a failure block (each failed step's first ten actionable output lines, a count
+  of the ones past ten, and a configured remediation hint; the JSON report carries the whole
+  output) and a summary; `Interactive` adds a tick per step and `Color` ANSI
   styling. `report.Console` is a CLI's whole console on one stream: verbosity levels, a
   leveled `Logger`, a command hook, coded-error formatting with exit codes
   (`report.ExitCode`), the GitHub step summary, and `Observer()`, which picks the table

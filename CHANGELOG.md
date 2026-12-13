@@ -4,6 +4,15 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.103] - 2026-12-12
+
+### Fixed
+
+- Go: the console failure block (`foundation/report`, line and table kinds) no longer cuts
+  a step's output silently. Past its ten actionable lines it prints a muted
+  `… N more lines (the JSON report has them all)`, so a linter that reported fifty files
+  no longer reads as one that reported ten. `ActionableLines` is unchanged.
+
 ## [0.0.102] - 2026-12-12
 
 ### Added
