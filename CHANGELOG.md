@@ -4,6 +4,26 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.104] - 2026-12-13
+
+### Fixed
+
+- Python: a request-quota refusal (`admit_or_raise`) now carries its `binding` and
+  `resets_at`, as a budget refusal already did, so the caller can name the scope that
+  refused (organization, team or user) instead of treating every quota refusal as the
+  workspace's rate limit. `format_resets_at` (`core/interfaces/token_ledger`) is the one
+  RFC 3339 rendering both refusals use.
+- Go and Python: a failed gRPC call's access line is logged at its failure's level, the
+  rule the Connect access log already followed: an expected refusal (`ResourceExhausted`,
+  `NotFound`, `FailedPrecondition`, …) at info, an authentication or authorization refusal
+  at warn, a fault at error. Before, every failure logged at error, so a spent quota paged
+  like an outage. Python adds `log_level_of_status` (`controllers/grpc/errors`).
+- Go: the Cassandra analytics store recovers when its cluster comes back at a new address.
+  When a lazy store's readiness probe finds the session unavailable ("no hosts available in
+  the pool"), it redials, closes the stale session and probes again; a failed redial keeps
+  the old session for the next probe. Before, the store stayed unready until its pod
+  restarted.
+
 ## [0.0.103] - 2026-12-12
 
 ### Fixed

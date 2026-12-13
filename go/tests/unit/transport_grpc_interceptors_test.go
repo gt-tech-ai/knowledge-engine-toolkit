@@ -9,12 +9,14 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	oteltrace "go.opentelemetry.io/otel/trace"
+	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/fixtures"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/mocks"
 	grpcinterceptors "github.com/gt-tech-ai/knowledge-engine-toolkit/go/transport/grpc/interceptors"
 )
 
@@ -71,6 +73,55 @@ func TestGRPCLoggingServerInterceptor_LogsError(t *testing.T) {
 		},
 	)
 	require.Error(t, err, "expected error to pass through")
+}
+
+// TestGRPCLoggingServerInterceptor_LogsFailureAtItsLevel tests that a failed RPC's
+// access line is written at the level its status's domain code declares.
+//
+// Why this test is important:
+//   - An error-log alert must fire only on faults: a spent quota or a missing row is an
+//     expected refusal, and logging it at Error pages on-call for a working system
+//
+// What it tests:
+//   - ResourceExhausted and NotFound log at Info, Unauthenticated at Warn, and Internal
+//     at Error, each once with the "gRPC request failed" message
+func TestGRPCLoggingServerInterceptor_LogsFailureAtItsLevel(t *testing.T) {
+	t.Parallel()
+
+	const msg = "gRPC request failed"
+
+	atInfo := func(l *mocks.MockLogger) { l.EXPECT().Info(msg, gomock.Any()) }
+	atWarn := func(l *mocks.MockLogger) { l.EXPECT().Warn(msg, gomock.Any()) }
+	atError := func(l *mocks.MockLogger) { l.EXPECT().Error(msg, gomock.Any()) }
+
+	for _, testCase := range []struct {
+		expect func(l *mocks.MockLogger)
+		name   string
+		code   codes.Code
+	}{
+		{name: "resource exhausted", code: codes.ResourceExhausted, expect: atInfo},
+		{name: "not found", code: codes.NotFound, expect: atInfo},
+		{name: "unauthenticated", code: codes.Unauthenticated, expect: atWarn},
+		{name: "internal", code: codes.Internal, expect: atError},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			logger := mocks.NewMockLogger(gomock.NewController(t))
+			logger.EXPECT().WithContext(gomock.Any()).Return(logger).AnyTimes()
+			testCase.expect(logger)
+
+			_, err := grpcinterceptors.LoggingServerInterceptor(logger)(
+				context.Background(),
+				nil,
+				&grpc.UnaryServerInfo{FullMethod: textTestServiceMethod, Server: nil},
+				func(_ context.Context, _ any) (any, error) {
+					return nil, status.Error(testCase.code, textBoom)
+				},
+			)
+			require.Error(t, err, "expected error to pass through")
+		})
+	}
 }
 
 // TestGRPCMetricsServerInterceptor_RecordsMetrics tests that the server

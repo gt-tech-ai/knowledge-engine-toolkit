@@ -247,8 +247,9 @@ class QuotaExceededError(AppError):
         """Initialize with a message, the organization and a machine reason.
 
         The organization is the one whose quota is spent. ``binding`` and ``resets_at``
-        are stored in ``details`` only when given, so a refusal that has neither (the
-        request-rate gate) keeps exactly its two keys.
+        are stored in ``details`` only when given, so a refusal that has neither (a
+        per-workspace rate limit, which names no configured limit) keeps exactly its two
+        keys.
 
         Args:
             message: What the caller tried to spend.

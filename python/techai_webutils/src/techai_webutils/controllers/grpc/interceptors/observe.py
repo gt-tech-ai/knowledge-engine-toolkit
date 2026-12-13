@@ -9,6 +9,7 @@ carry the status the caller got.
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import TYPE_CHECKING, cast, final, override
 
@@ -19,7 +20,10 @@ from opentelemetry.propagate import extract
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
+from techai_webutils.controllers.grpc.errors import log_level_of_status
 from techai_webutils.controllers.grpc.interceptors.behavior import rebuild
+from techai_webutils.core.errors.codes import LOG_LEVEL
+from techai_webutils.core.errors.errors import AppError
 from techai_webutils.core.types.histogram_buckets import DEFAULT_DURATION_BUCKETS
 from techai_webutils.foundation.errors import OnFailure
 
@@ -73,10 +77,35 @@ def status_name(context: Context, err: BaseException | None) -> str:
     return "".join(word.capitalize() for word in code.name.split("_"))
 
 
+def _failure_level(context: Context, exc: Exception) -> int:
+    """Return the level of a failed RPC's access line, from the taxonomy.
+
+    A coded error carries its own level (``LOG_LEVEL``); a handler that aborted (the
+    exception is gRPC's, not the domain error) is judged by the status it set; an
+    uncaught exception, which sets none, is a server fault.
+
+    Args:
+        context: The servicer context.
+        exc: The handler's exception.
+
+    Returns:
+        A ``logging`` level number.
+
+    """
+    if isinstance(exc, AppError):
+        return LOG_LEVEL.get(exc.code, logging.ERROR)
+    code = cast("grpc.StatusCode | None", context.code()) or grpc.StatusCode.UNKNOWN
+    return log_level_of_status(code)
+
+
 def _log_rpc_failure(
     logger: Logger, method: str, start: float, context: Context, exc: Exception
 ) -> None:
     """Log a failed RPC with its status; a failure is not a crash, so no traceback.
+
+    The line's level is the failure's (``_failure_level``): a refusal the caller caused
+    (a spent quota, a missing row) is INFO, an auth refusal WARNING, a fault ERROR, so an
+    error-log alert fires only on faults.
 
     Args:
         logger: Where the line goes.
@@ -86,7 +115,15 @@ def _log_rpc_failure(
         exc: The handler's exception.
 
     """
-    logger.error(
+    level = _failure_level(context, exc)
+    log = (
+        logger.error
+        if level >= logging.ERROR
+        else logger.warning
+        if level >= logging.WARNING
+        else logger.info
+    )
+    log(
         "gRPC request failed",
         method=method,
         duration=time.perf_counter() - start,
@@ -317,7 +354,8 @@ class MetricsServerInterceptor(grpc.aio.ServerInterceptor):
 class LoggingServerInterceptor(grpc.aio.ServerInterceptor):
     """Writes one access line per RPC.
 
-    ``gRPC request completed`` at info, or ``… failed`` at error.
+    ``gRPC request completed`` at info, or ``… failed`` at the failure's own level
+    (``_log_rpc_failure``).
     """
 
     def __init__(self, logger: Logger) -> None:

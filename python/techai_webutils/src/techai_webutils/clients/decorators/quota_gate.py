@@ -14,7 +14,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from techai_webutils.core.errors import QuotaExceededError
-from techai_webutils.core.interfaces.token_ledger import describe_binding
+from techai_webutils.core.interfaces.token_ledger import (
+    describe_binding,
+    format_resets_at,
+)
 from techai_webutils.foundation.logger.logger import get_logger
 from techai_webutils.foundation.tokens.policy import decide
 
@@ -48,7 +51,9 @@ async def admit_or_raise(
 
     Raises:
         QuotaExceededError: The policy rejects the query; ``reason`` is the decision's
-            (``quota_exceeded``, or ``ledger_error_fail_closed`` under ``hard``).
+            (``quota_exceeded``, or ``ledger_error_fail_closed`` under ``hard``), with
+            the refusing quota's ``binding`` and its ``resets_at`` when the ledger named
+            them, so a caller can say whose quota it was and when it frees up.
 
     """
     decision = None
@@ -71,9 +76,16 @@ async def admit_or_raise(
     if verdict.serve:
         return
     binding = decision.binding if decision else ""
+    resets_at = decision.resets_at if decision else None
     await _record_refusal(ledger, scope, step, verdict.reason, binding)
     msg = f"AI request quota exceeded for {describe_binding(binding, scope.org_id)}"
-    raise QuotaExceededError(msg, org_id=scope.org_id, reason=verdict.reason)
+    raise QuotaExceededError(
+        msg,
+        org_id=scope.org_id,
+        reason=verdict.reason,
+        binding=binding,
+        resets_at=format_resets_at(resets_at),
+    )
 
 
 async def _record_refusal(
