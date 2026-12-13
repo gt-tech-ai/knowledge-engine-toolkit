@@ -96,6 +96,10 @@ type OperationDescriptor struct {
 	// Lifecycle says whether the operation runs inline, in the background, or only
 	// interactively.
 	Lifecycle OpLifecycle `yaml:"lifecycle"`
+	// TimeoutWhen overrides Timeout for a run whose named boolean input is true: the
+	// first override whose input the run sets true bounds it instead. One operation can
+	// then serve a bounded start and a long foreground session, each with its own bound.
+	TimeoutWhen []TimeoutOverride `yaml:"timeout_when"`
 	// Timeout bounds one run; the registry's timeout decorator enforces it.
 	Timeout time.Duration `yaml:"timeout"`
 }
@@ -105,8 +109,9 @@ type OperationDescriptor struct {
 const ReservedOperationPrefix = "runs."
 
 // Validate rejects a descriptor with an empty name, a name carrying
-// ReservedOperationPrefix, an unknown safety class or lifecycle, or a non-positive
-// timeout, as a CodeInvalidInput error naming the operation.
+// ReservedOperationPrefix, an unknown safety class or lifecycle, a non-positive
+// timeout, or a timeout_when override with no input, a non-positive bound or a repeated
+// input, as a CodeInvalidInput error naming the operation.
 func (d *OperationDescriptor) Validate() error {
 	if d.Name == "" {
 		return apperr.New(
@@ -146,7 +151,7 @@ func (d *OperationDescriptor) Validate() error {
 		))
 	}
 
-	return nil
+	return d.validateTimeoutWhen()
 }
 
 // ExposurePolicy is the data that decides which operations one front-end may

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
@@ -56,7 +57,7 @@ func NewFromConfig[E any](cfg Config[E]) (*Registry, error) {
 	reg := &Registry{
 		known:  known,
 		ops:    map[string]interfaces.Operation{},
-		chains: map[string]decorate.OpMiddleware{},
+		chains: map[string]map[time.Duration]decorate.OpMiddleware{},
 		holder: "",
 		list:   nil,
 		mu:     sync.Mutex{},
@@ -91,11 +92,27 @@ func addAdmitted[E any](reg *Registry, cfg *Config[E]) error {
 		}
 
 		reg.ops[operationDescriptor.Name] = operation
-		reg.chains[operationDescriptor.Name] = decorators(&operationDescriptor, cfg.Log)
+		reg.chains[operationDescriptor.Name] = boundChains(&operationDescriptor, cfg.Log)
 		reg.list = append(reg.list, operation)
 	}
 
 	return nil
+}
+
+// boundChains returns the operation's decorator chain under each bound a run may get
+// (its timeout and each timeout_when override's), keyed by that bound.
+func boundChains(
+	operationDescriptor *types.OperationDescriptor,
+	log interfaces.Logger,
+) map[time.Duration]decorate.OpMiddleware {
+	bounds := operationDescriptor.Timeouts()
+	chains := make(map[time.Duration]decorate.OpMiddleware, len(bounds))
+
+	for _, bound := range bounds {
+		chains[bound] = decorators(operationDescriptor, bound, log)
+	}
+
+	return chains
 }
 
 // build runs b for d and checks what it built: an operation, whose seeded defaults (if

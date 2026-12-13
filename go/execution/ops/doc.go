@@ -8,7 +8,10 @@
 // reflected from the input's json tags. NewFromConfig builds a Registry from the
 // builders, the descriptors and one ExposurePolicy: it admits only the operations the
 // policy allows (safety-class ceiling, lifecycles, allow and deny lists) and wraps each
-// run in recovery → timeout → logging → code mapping. The registry is a single-slot
+// run in recovery → timeout → logging → code mapping. A run's timeout is the
+// descriptor's, or the first timeout_when override whose boolean input the run sets
+// true (a map input only), so one operation can carry a short bound and a session-long
+// one; the registry keeps one chain per bound. The registry is a single-slot
 // bulkhead: one operation runs at a time, and Reserve claims the slot before a run
 // starts.
 package ops
