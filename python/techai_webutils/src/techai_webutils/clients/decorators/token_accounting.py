@@ -63,6 +63,7 @@ from techai_webutils.core.interfaces.token_ledger import (
     RouteRecord,
     UsageRecord,
     describe_binding,
+    format_resets_at,
 )
 from techai_webutils.foundation.logger.logger import get_logger
 from techai_webutils.foundation.tokens.cost import estimate_cost, price_basis_of
@@ -93,21 +94,6 @@ def _utcnow() -> datetime:
 
     """
     return datetime.now(UTC)
-
-
-def _rfc3339(value: datetime | None) -> str:
-    """Return ``value`` as an RFC 3339 UTC timestamp with ``Z``; empty for ``None``.
-
-    Args:
-        value: The instant, or ``None``.
-
-    Returns:
-        The timestamp, or an empty string when there is none.
-
-    """
-    if value is None:
-        return ""
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _trace_id() -> str:
@@ -425,7 +411,7 @@ class TokenAccountingProxy:
             org_id=scope.org_id,
             reason=verdict.reason,
             binding=binding,
-            resets_at=_rfc3339(resets_at),
+            resets_at=format_resets_at(resets_at),
         )
 
     async def _record_refusal(self, scope: UsageScope, reason: str, binding: str) -> None:

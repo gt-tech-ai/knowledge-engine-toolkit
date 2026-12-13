@@ -19,6 +19,7 @@ from google.rpc.status_pb2 import Status
 from techai_webutils.core.errors.codes import (
     FIXED_CLIENT_MESSAGE,
     GRPC_STATUS,
+    LOG_LEVEL,
     SAFE_MESSAGE,
 )
 from techai_webutils.core.errors.errors import AppError, ErrorCode, QuotaExceededError
@@ -37,6 +38,48 @@ _CODE_MAP: dict[ErrorCode, grpc.StatusCode] = {
 The taxonomy's ``GRPC_STATUS`` (``core/errors/codes.py``), the same source as Go's
 ``wire.Code``; a code it does not declare rides the INTERNAL default in
 ``to_grpc_status``. """
+
+_ERROR_LEVEL = 40
+"""``logging.ERROR``: the level of a status no taxonomy code declares (UNKNOWN,
+UNIMPLEMENTED, DATA_LOSS, …), which only a server fault produces."""
+
+
+def _levels_by_status() -> dict[grpc.StatusCode, int]:
+    """Return each declared status's log level, derived from the taxonomy.
+
+    Returns:
+        The most severe ``LOG_LEVEL`` among the codes that map to each status, so a status
+        a server fault shares with a refusal still logs as the fault.
+
+    """
+    levels: dict[grpc.StatusCode, int] = {}
+    for code, number in GRPC_STATUS.items():
+        status = _STATUS_BY_NUMBER[number]
+        levels[status] = max(levels.get(status, 0), LOG_LEVEL[code])
+    return levels
+
+
+_LEVEL_BY_STATUS: dict[grpc.StatusCode, int] = _levels_by_status()
+"""Each declared status's log level (``_levels_by_status``)."""
+
+
+def log_level_of_status(status: grpc.StatusCode) -> int:
+    """Return the level a failed RPC with ``status`` is logged at.
+
+    The taxonomy decides it (``LOG_LEVEL`` through ``GRPC_STATUS``), the rule Go's Connect
+    access log follows (``apperr.LogLevel``): an expected refusal (RESOURCE_EXHAUSTED,
+    NOT_FOUND, FAILED_PRECONDITION, …) is INFO, an authentication or authorization refusal
+    WARNING, and a server fault ERROR.
+
+    Args:
+        status: The status the call ended with.
+
+    Returns:
+        A ``logging`` level number.
+
+    """
+    return _LEVEL_BY_STATUS.get(status, _ERROR_LEVEL)
+
 
 _FIXED_CLIENT_MESSAGE: dict[ErrorCode, str] = {
     code: SAFE_MESSAGE[code] for code in FIXED_CLIENT_MESSAGE

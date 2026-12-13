@@ -26,6 +26,7 @@ from techai_webutils.controllers.grpc.interceptors.observe import (
     parse_method,
     status_name,
 )
+from techai_webutils.core.errors import QuotaExceededError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -483,3 +484,53 @@ class TestLoggingServerInterceptor:
             )["code"]
             == "Internal"
         )
+
+    @staticmethod
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("exc", "code", "level"),
+        [
+            (
+                QuotaExceededError("over", org_id="o", reason="quota_exceeded"),
+                grpc.StatusCode.RESOURCE_EXHAUSTED,
+                "info",
+            ),
+            (RuntimeError("aborted"), grpc.StatusCode.NOT_FOUND, "info"),
+            (RuntimeError("aborted"), grpc.StatusCode.UNAUTHENTICATED, "warning"),
+            (RuntimeError("aborted"), grpc.StatusCode.INTERNAL, "error"),
+            (RuntimeError("crash"), None, "error"),
+        ],
+    )
+    async def test_logs_failure_at_its_level(
+        exc: Exception, code: grpc.StatusCode | None, level: str
+    ) -> None:
+        """A failed RPC's access line is written at the level the taxonomy declares.
+
+        Why this test is important:
+          - An error-log alert must fire only on faults: a spent quota or a missing row
+            is an expected refusal, and logging it at error pages on-call for a working
+            system.
+
+        What it tests:
+          - A coded error logs at its code's level (a quota refusal at info); an abort
+            logs at its status's level (NOT_FOUND info, UNAUTHENTICATED warning,
+            INTERNAL error); an uncaught exception, which sets no status, at error.
+
+        Args:
+            exc: The exception the handler raises.
+            code: The status the handler aborted with, or None when it set none.
+            level: The logger method the access line must be written with.
+
+        """
+        logger = MagicMock()
+        failing = AsyncMock(side_effect=exc)
+        handler = await _wrap(
+            LoggingServerInterceptor(logger), grpc.unary_unary_rpc_method_handler(failing)
+        )
+        with pytest.raises(type(exc)):
+            _ = await _behavior(handler)(object(), _context(code))
+
+        for name in ("info", "warning", "error"):
+            calls = cast("MagicMock", getattr(logger, name)).call_args_list
+            expected = 1 if name == level else 0
+            assert len(calls) == expected, name

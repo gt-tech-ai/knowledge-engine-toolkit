@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import UTC
 from decimal import Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -239,6 +240,21 @@ def describe_binding(binding: str, org_id: str) -> str:
         scope_id = org_id
     name = _LEVEL_NAMES.get(level, level)
     return f"{name} {scope_id} ({_PERIOD_NAMES.get(period, period)})"
+
+
+def format_resets_at(value: datetime | None) -> str:
+    """Return when a refusing limit frees up, as a refusal's ``resets_at`` detail.
+
+    Args:
+        value: The instant the limit's window resets; ``None`` when it has none.
+
+    Returns:
+        An RFC 3339 UTC timestamp ending in ``Z``, or an empty string for ``None``.
+
+    """
+    if value is None:
+        return ""
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 @dataclass(frozen=True, slots=True)

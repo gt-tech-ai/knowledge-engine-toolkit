@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -24,6 +25,7 @@ _OVER = BudgetDecision(
     remaining_tokens=None,
     remaining_cost_usd=None,
     binding="workspace:w-1:rpm",
+    resets_at=datetime(2026, 12, 13, 9, 31, tzinfo=UTC),
 )
 _OK = BudgetDecision(
     allowed=True, reason="within_quota", remaining_tokens=None, remaining_cost_usd=None
@@ -72,8 +74,9 @@ async def test_hard_over_quota_counts_records_and_raises() -> None:
         model call.
 
     **What it tests:**
-      - ``QuotaExceededError`` naming the org and ``quota_exceeded``, its message naming
-        the quota's scope and window
+      - ``QuotaExceededError`` naming the org, ``quota_exceeded``, the binding quota and
+        when it resets (the caller names the refusing scope from them), its message
+        naming the quota's scope and window
       - ``ai_budget_would_exceed_total`` rises by 1 with ``outcome="refused"``
       - ``record_refusal`` is awaited once with the step ``query`` and the binding
       - a ``record_refusal`` that raises does not replace the error
@@ -87,7 +90,12 @@ async def test_hard_over_quota_counts_records_and_raises() -> None:
             ledger, _SCOPE, BudgetPolicy(enforcement=Enforcement.HARD), metrics
         )
 
-    assert caught.value.details == {"org_id": "org-1", "reason": "quota_exceeded"}
+    assert caught.value.details == {
+        "org_id": "org-1",
+        "reason": "quota_exceeded",
+        "binding": "workspace:w-1:rpm",
+        "resets_at": "2026-12-13T09:31:00Z",
+    }
     assert (
         caught.value.message == "AI request quota exceeded for workspace w-1 (per minute)"
     )

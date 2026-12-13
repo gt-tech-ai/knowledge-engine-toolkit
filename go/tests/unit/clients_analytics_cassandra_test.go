@@ -929,6 +929,109 @@ func TestCassandraStore_ReadinessQueriesTheCoordinator(t *testing.T) {
 	})
 }
 
+// expectProbe expects one readiness query on session, answering err.
+func expectProbe(ctrl *gomock.Controller, session *mocks.MockCQLSession, err error) {
+	query := mocks.NewMockCQLQuery(ctrl)
+	session.EXPECT().Query("SELECT release_version FROM system.local").Return(query)
+	query.EXPECT().WithContext(gomock.Any()).Return(query)
+	query.EXPECT().Idempotent(true).Return(query)
+	query.EXPECT().Exec().Return(err)
+}
+
+// startLazyStore starts a lazy store whose dials return sessions in order (a nil
+// session dials as errDial) and fails the test past the last one.
+func startLazyStore(
+	t *testing.T, errDial error, sessions ...interfaces.CQLSession,
+) *analyticscassandra.Store {
+	t.Helper()
+
+	dials := 0
+	store, err := analyticscassandra.NewLazy(
+		func(context.Context) (interfaces.CQLSession, error) {
+			require.Less(t, dials, len(sessions), "unexpected dial")
+
+			next := sessions[dials]
+			dials++
+
+			if next == nil {
+				return nil, errDial
+			}
+
+			return next, nil
+		},
+		fixtures.BuildRef(func(row *analyticscassandra.Config) {
+			row.Cubes = map[string][]types.Grain{textGenaiCalls: {types.GrainHour}}
+			row.BucketWidth = map[types.Grain]types.Grain{types.GrainHour: types.GrainDay}
+		}),
+	)
+	require.NoError(t, err)
+	require.NoError(t, store.Start(t.Context()))
+
+	return store
+}
+
+// TestCassandraStore_ReadinessRedialsALostCluster tests that a lazy store recovers
+// when its cluster comes back at a new address.
+//
+// Why this test is important:
+//   - A session whose every host went away keeps the addresses it resolved at dial; when
+//     the restarted Cassandra pod returns at a new address the store stayed unready ("no
+//     hosts available in the pool") until its own pod was restarted.
+//
+// What it tests:
+//   - An unavailable probe redials, closes the stale session and probes the fresh one,
+//     which answers ready; a failed redial reports unready and keeps the stale session
+//     for the next probe; a failure that is not unavailable never redials.
+func TestCassandraStore_ReadinessRedialsALostCluster(t *testing.T) {
+	t.Parallel()
+
+	lost := apperr.New(apperr.CodeUnavailable, "no hosts available in the pool")
+
+	t.Run("redials and recovers", func(t *testing.T) {
+		t.Parallel()
+
+		ctrl := gomock.NewController(t)
+		stale, fresh := mocks.NewMockCQLSession(ctrl), mocks.NewMockCQLSession(ctrl)
+		expectProbe(ctrl, stale, lost)
+		stale.EXPECT().Close()
+		expectProbe(ctrl, fresh, nil)
+		expectProbe(ctrl, fresh, nil)
+
+		store := startLazyStore(t, nil, stale, fresh)
+
+		require.NoError(t, store.Readiness(t.Context()))
+		require.NoError(t, store.Readiness(t.Context()), "the fresh session is kept")
+	})
+
+	t.Run("failed redial keeps the session", func(t *testing.T) {
+		t.Parallel()
+
+		ctrl := gomock.NewController(t)
+		stale := mocks.NewMockCQLSession(ctrl)
+		expectProbe(ctrl, stale, lost)
+		expectProbe(ctrl, stale, nil)
+
+		store := startLazyStore(t, lost, stale, nil)
+
+		err := store.Readiness(t.Context())
+		assert.Equal(t, apperr.CodeUnavailable, apperr.Code(err))
+		require.NoError(t, store.Readiness(t.Context()))
+	})
+
+	t.Run("other failures never redial", func(t *testing.T) {
+		t.Parallel()
+
+		ctrl := gomock.NewController(t)
+		session := mocks.NewMockCQLSession(ctrl)
+		expectProbe(ctrl, session, apperr.New(apperr.CodeForbidden, "denied"))
+
+		store := startLazyStore(t, nil, session)
+
+		err := store.Readiness(t.Context())
+		assert.Equal(t, apperr.CodeUnavailable, apperr.Code(err))
+	})
+}
+
 const (
 	// dateInputGrain is the month passed to Date in
 	// TestCassandraStore_WriteUpsertsOnePartialRowPerGrain and

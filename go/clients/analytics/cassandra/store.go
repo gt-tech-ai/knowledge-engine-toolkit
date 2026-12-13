@@ -72,7 +72,8 @@ type Store struct {
 	// session is the Cassandra-protocol session (its lifecycle is the store's);
 	// nil until Start when the store dials lazily.
 	session interfaces.CQLSession
-	// dial opens the session at Start (nil when New was given a session).
+	// dial opens the session at Start, and again when Readiness finds it unavailable
+	// (nil when New was given a session).
 	dial func(ctx context.Context) (interfaces.CQLSession, error)
 	// cfg is the validated configuration.
 	cfg Config
@@ -262,18 +263,33 @@ func (*Store) Liveness(context.Context) error { return nil }
 // Readiness runs readinessQuery on the open session under ctx. Before Start (or
 // after Stop) it is CodeUnavailable; a failed query is CodeUnavailable too, so a
 // probe never surfaces a driver error's hosts or credentials as anything else.
+//
+// A lazy store heals here: when the query fails CodeUnavailable (the driver's "no
+// hosts available in the pool"), the session is redialed and the query run once more
+// on the fresh session (reprobe). A session whose every host went away keeps the
+// addresses it resolved at dial, so when the cluster returns at a new address (a
+// restarted Cassandra pod) only a fresh dial reaches it.
 func (s *Store) Readiness(ctx context.Context) error {
 	session, err := s.sess()
 	if err != nil {
 		return err
 	}
 
-	err = session.Query(readinessQuery).WithContext(ctx).Idempotent(true).Exec()
+	err = probe(ctx, session)
+	if err != nil && s.dial != nil && apperr.Code(err) == apperr.CodeUnavailable {
+		err = s.reprobe(ctx, session, err)
+	}
+
 	if err != nil {
 		return apperr.Wrap(err, apperr.CodeUnavailable, "analytics: store is not ready")
 	}
 
 	return nil
+}
+
+// probe runs readinessQuery on session under ctx.
+func probe(ctx context.Context, session interfaces.CQLSession) error {
+	return session.Query(readinessQuery).WithContext(ctx).Idempotent(true).Exec()
 }
 
 // Write upserts one partial row per fact per declared grain of its cube, with
@@ -525,6 +541,48 @@ func bucketsBetween(lo, hi time.Time, width types.Grain) []time.Time {
 	}
 
 	return buckets
+}
+
+// reprobe redials a lazy store whose probe found stale unavailable and probes the
+// fresh session. When the dial fails it returns cause, the probe's own failure, and
+// the store keeps stale, so the next probe tries again.
+func (s *Store) reprobe(
+	ctx context.Context, stale interfaces.CQLSession, cause error,
+) error {
+	fresh, err := s.redial(ctx, stale)
+	if err != nil {
+		return cause
+	}
+
+	return probe(ctx, fresh)
+}
+
+// redial replaces stale, the store's session, with a newly dialed one and closes
+// stale. A session another probe already replaced is returned as is; after Stop it is
+// CodeUnavailable; a failed dial leaves stale in place.
+func (s *Store) redial(
+	ctx context.Context, stale interfaces.CQLSession,
+) (interfaces.CQLSession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	switch {
+	case s.session == nil:
+		return nil, apperr.New(apperr.CodeUnavailable, "analytics: store is not started")
+	case s.session != stale:
+		return s.session, nil
+	}
+
+	fresh, err := s.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	stale.Close()
+
+	s.session = fresh
+
+	return fresh, nil
 }
 
 // sess returns the open session; before Start (or after Stop) it is CodeUnavailable.
