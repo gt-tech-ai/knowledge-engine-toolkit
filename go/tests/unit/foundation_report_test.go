@@ -3,6 +3,7 @@ package unit_test
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,10 +91,11 @@ const cutFindings = 12
 func TestFoundationReport_LineMarksACut(t *testing.T) {
 	t.Parallel()
 
-	var detail, errOut bytes.Buffer
+	var errOut bytes.Buffer
 
+	findings := make([]string, 0, cutFindings)
 	for i := range cutFindings {
-		detail.WriteString("f" + string(rune('a'+i)) + ".go:1:1: finding\n")
+		findings = append(findings, "f"+string(rune('a'+i))+".go:1:1: finding")
 	}
 
 	obs, err := report.NewFromConfig(
@@ -106,7 +108,7 @@ func TestFoundationReport_LineMarksACut(t *testing.T) {
 		row.Name = textVet
 		row.Group = textLint
 		row.Status = types.StatusFail
-		row.Detail = detail.Bytes()
+		row.Detail = []byte(strings.Join(findings, "\n"))
 	})
 	steps := types.StepResults{step}
 
