@@ -515,6 +515,12 @@ class TestLoggingServerInterceptor:
           - A coded error logs at its code's level (a quota refusal at info); an abort
             logs at its status's level (NOT_FOUND info, UNAUTHENTICATED warning,
             INTERNAL error); an uncaught exception, which sets no status, at error.
+
+        Args:
+            exc: The exception the handler raises.
+            code: The status the handler aborted with, or None when it set none.
+            level: The logger method the access line must be written with.
+
         """
         logger = MagicMock()
         failing = AsyncMock(side_effect=exc)
