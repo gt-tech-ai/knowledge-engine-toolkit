@@ -4,6 +4,23 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.106] - 2026-12-14
+
+### Fixed
+
+- Go: the Cassandra analytics store re-creates its cube tables when the cluster lost them.
+  With `EnsureSchema`, `Readiness` now runs the schema step `Start` runs (`CREATE TABLE IF
+  NOT EXISTS` per declared table, and on Amazon Keyspaces the wait for `ACTIVE`) on any
+  session that has not ensured it: one a readiness redial opened, or one whose `Write` the
+  server rejected with `CodeInvalidInput` (the store builds every `INSERT` from its own
+  tables, so a rejection means a table is gone; this also covers a cluster that kept its
+  address, which never redials). Until the tables exist the store is not ready
+  (`CodeUnavailable`), and the next probe tries again. Before, a Cassandra recreated with
+  empty storage answered the probe after the redial and the store reported ready while
+  every write failed `table … does not exist` until the pods restarted. `Stop` also forgets
+  the ensured schema, so a later `Start` ensures it on the new session. A store without
+  `EnsureSchema` is unchanged.
+
 ## [0.0.105] - 2026-12-13
 
 ### Fixed

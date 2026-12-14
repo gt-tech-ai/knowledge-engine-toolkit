@@ -31,6 +31,10 @@ import (
 // defaultSchemaTimeout is the schema-agreement wait used when none is configured.
 const defaultSchemaTimeout = 2 * time.Minute
 
+// msgNotStarted is the CodeUnavailable message of an operation on a store with no
+// open session (before Start or after Stop).
+const msgNotStarted = "analytics: store is not started"
+
 // Compile-time interface assertions.
 var (
 	_ interfaces.AnalyticsStore     = (*Store)(nil)
@@ -59,7 +63,9 @@ type Config struct {
 	// SchemaTimeout bounds EnsureSchema, including the wait for ACTIVE (0 = 2 min).
 	SchemaTimeout time.Duration
 	// EnsureSchema makes Start create every declared table (CREATE TABLE IF NOT
-	// EXISTS), so a fresh keyspace serves with no separate DDL step.
+	// EXISTS), so a fresh keyspace serves with no separate DDL step. Readiness runs
+	// the same step again after a redial or a rejected write, so a cluster that lost
+	// its tables gets them back without a restart.
 	EnsureSchema bool
 	// AwaitActive makes EnsureSchema wait until each table's status in
 	// system_schema_mcs.tables is ACTIVE: Amazon Keyspaces creates tables
@@ -79,8 +85,9 @@ type Store struct {
 	cfg Config
 	// mu guards session and schemaReady.
 	mu sync.RWMutex
-	// schemaReady is set once EnsureSchema has succeeded, so a repeated Start runs
-	// no DDL.
+	// schemaReady is set once EnsureSchema has succeeded on the current session, so a
+	// repeated Start or Readiness runs no DDL. A redial, Stop, or a write the server
+	// rejects clears it, and the next Readiness (or Start) ensures the schema again.
 	schemaReady bool
 }
 
@@ -239,7 +246,8 @@ func (s *Store) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop closes the session, if one was opened.
+// Stop closes the session, if one was opened, and forgets that its schema was
+// ensured, so a later Start ensures it on the new session.
 func (s *Store) Stop(context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -249,6 +257,8 @@ func (s *Store) Stop(context.Context) error {
 
 		s.session = nil
 	}
+
+	s.schemaReady = false
 
 	return nil
 }
@@ -269,6 +279,11 @@ func (*Store) Liveness(context.Context) error { return nil }
 // on the fresh session (reprobe). A session whose every host went away keeps the
 // addresses it resolved at dial, so when the cluster returns at a new address (a
 // restarted Cassandra pod) only a fresh dial reaches it.
+//
+// With EnsureSchema set, a probe that passes also ensures the declared tables when the
+// current session has not ensured them yet (see reensureSchema): a cluster that came
+// back with empty storage answers system.local but has none of the cube tables, so the
+// store stays not ready until they exist again.
 func (s *Store) Readiness(ctx context.Context) error {
 	session, err := s.sess()
 	if err != nil {
@@ -278,6 +293,10 @@ func (s *Store) Readiness(ctx context.Context) error {
 	err = probe(ctx, session)
 	if err != nil && s.dial != nil && apperr.Code(err) == apperr.CodeUnavailable {
 		err = s.reprobe(ctx, session, err)
+	}
+
+	if err == nil {
+		err = s.reensureSchema(ctx)
 	}
 
 	if err != nil {
@@ -297,6 +316,11 @@ func probe(ctx context.Context, session interfaces.CQLSession) error {
 // empty idempotency key (reserved for compacted rows), with a schema version
 // other than FactSchemaVersion (0, an in-process fact, is accepted), or with a
 // non-finite measure, is CodeInvalidInput.
+//
+// An INSERT the server rejects (CodeInvalidInput from the session: the store builds
+// every INSERT from its own declared tables, so a rejection means a table is gone or
+// changed) marks the schema unensured, so with EnsureSchema the next Readiness
+// re-creates the tables and reports not ready until they exist.
 func (s *Store) Write(ctx context.Context, facts []types.Fact) error {
 	session, err := s.sess()
 	if err != nil {
@@ -323,7 +347,12 @@ func (s *Store) Write(ctx context.Context, facts []types.Fact) error {
 		)
 	}
 
-	return group.Wait()
+	writeErr := group.Wait()
+	if apperr.Code(writeErr) == apperr.CodeInvalidInput {
+		s.forgetSchema(session)
+	}
+
+	return writeErr
 }
 
 // writeJob is one fact's insert at one grain.
@@ -558,8 +587,10 @@ func (s *Store) reprobe(
 }
 
 // redial replaces stale, the store's session, with a newly dialed one and closes
-// stale. A session another probe already replaced is returned as is; after Stop it is
-// CodeUnavailable; a failed dial leaves stale in place.
+// stale. The fresh session has not ensured the schema (a cluster that came back with
+// empty storage has no tables), so the next schema check re-runs it. A session another
+// probe already replaced is returned as is; after Stop it is CodeUnavailable; a failed
+// dial leaves stale in place.
 func (s *Store) redial(
 	ctx context.Context, stale interfaces.CQLSession,
 ) (interfaces.CQLSession, error) {
@@ -568,7 +599,7 @@ func (s *Store) redial(
 
 	switch {
 	case s.session == nil:
-		return nil, apperr.New(apperr.CodeUnavailable, "analytics: store is not started")
+		return nil, apperr.New(apperr.CodeUnavailable, msgNotStarted)
 	case s.session != stale:
 		return s.session, nil
 	}
@@ -581,8 +612,59 @@ func (s *Store) redial(
 	stale.Close()
 
 	s.session = fresh
+	s.schemaReady = false
 
 	return fresh, nil
+}
+
+// reensureSchema runs the schema step Start runs (ensureSchema: CREATE TABLE IF NOT
+// EXISTS per declared table, then the ACTIVE wait with AwaitActive) on the current
+// session when EnsureSchema is set and that session has not ensured it — after a
+// redial, or after the server rejected a write. Its failure is returned as coded by
+// ensureSchema and leaves the schema unensured, so the next probe tries again.
+// Without EnsureSchema it is nil with no I/O.
+func (s *Store) reensureSchema(ctx context.Context) error {
+	if !s.cfg.EnsureSchema {
+		return nil
+	}
+
+	s.mu.RLock()
+
+	session, ready := s.session, s.schemaReady
+
+	s.mu.RUnlock()
+
+	switch {
+	case ready:
+		return nil
+	case session == nil:
+		return apperr.New(apperr.CodeUnavailable, msgNotStarted)
+	}
+
+	err := s.ensureSchema(ctx, session)
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.session == session {
+		s.schemaReady = true
+	}
+
+	return nil
+}
+
+// forgetSchema marks the schema of session unensured when session is still the
+// store's, so the next Readiness ensures it again.
+func (s *Store) forgetSchema(session interfaces.CQLSession) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.session == session {
+		s.schemaReady = false
+	}
 }
 
 // sess returns the open session; before Start (or after Stop) it is CodeUnavailable.
@@ -591,7 +673,7 @@ func (s *Store) sess() (interfaces.CQLSession, error) {
 	defer s.mu.RUnlock()
 
 	if s.session == nil {
-		return nil, apperr.New(apperr.CodeUnavailable, "analytics: store is not started")
+		return nil, apperr.New(apperr.CodeUnavailable, msgNotStarted)
 	}
 
 	return s.session, nil

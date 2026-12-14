@@ -679,7 +679,11 @@ logged batches of at most 30 statements. `NewFromConfig` does no I/O: the Cassan
 by `NewLazy` and dials at `Start` (an operation before it is `CodeUnavailable`). With `EnsureSchema`,
 `Start` also creates every declared table (`CREATE TABLE IF NOT EXISTS`, once) and, on Keyspaces,
 polls `system_schema_mcs.tables` until each is `ACTIVE`, failing `CodeUnavailable` after
-`SchemaTimeout` (default 2 min) and closing the session so a retried `Start` redials. Keyspaces defaults
+`SchemaTimeout` (default 2 min) and closing the session so a retried `Start` redials. `Readiness`
+redials a lazy store whose probe finds the session unavailable, and, with `EnsureSchema`, runs the same
+schema step again on a session that has not ensured it (one a redial opened, or one whose `Write` the
+server rejected with `CodeInvalidInput`, the sign a table is gone): until the tables exist the store is
+not ready. Keyspaces defaults
 to port `DefaultPort` (9142) and loads the AWS credentials chain on first use. A stream's first read
 error is terminal, a resume token is bound to the query that issued it, and a compacted row keeps
 the bucket's retention: it expires at bucket end + the grain's TTL (CQL `TTL()` cannot be read off a
