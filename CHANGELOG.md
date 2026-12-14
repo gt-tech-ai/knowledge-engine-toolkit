@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.105] - 2026-12-13
+
+### Fixed
+
+- Go: the `ratio` trace sampler follows a span's parent at every rate. At `sample_rate` 1.0
+  it was a bare `AlwaysSample`, so a service recorded spans under a gateway's not-sampled
+  `traceparent`; the gateway never exported its own span and those traces had no root. At
+  rate 0 a caller's sampled `traceparent` now forces its trace, as it did at a fractional
+  rate. Python's `build_sampler` already behaved this way.
+
 ## [0.0.104] - 2026-12-13
 
 ### Fixed

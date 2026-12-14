@@ -40,21 +40,15 @@ func NewSampler(kind string, rate float64) (sdktrace.Sampler, error) {
 	}
 }
 
-// ratioSampler picks the sampler for the configured rate.
+// ratioSampler samples a root span by rate (TraceIDRatioBased always samples at 1.0 or
+// more and never at 0 or less) and every other span by its parent's decision, at every
+// rate. An incoming sampled parent (a W3C traceparent with sampled=1) forces the span
+// sampled — the lever an end-to-end telemetry check relies on — and a not-sampled one
+// (a gateway that dropped its own span) drops it, so a service never records spans under
+// a parent nobody exported. At rate 1.0 a bare AlwaysSample did exactly that: every
+// request a gateway chose not to trace became a trace with no root.
 func ratioSampler(rate float64) sdktrace.Sampler {
-	switch {
-	case rate >= alwaysSampleRate:
-		return sdktrace.AlwaysSample()
-	case rate <= 0:
-		return sdktrace.NeverSample()
-	default:
-		// ParentBased so an incoming sampled parent (a W3C traceparent with sampled=1,
-		// extracted by the TraceContext propagator) forces the span sampled — the lever
-		// an end-to-end telemetry check relies on to guarantee its one request's trace
-		// reaches the backend without raising the ratio for normal traffic. A ROOT span
-		// with no parent still follows the ratio.
-		return sdktrace.ParentBased(sdktrace.TraceIDRatioBased(rate))
-	}
+	return sdktrace.ParentBased(sdktrace.TraceIDRatioBased(rate))
 }
 
 // linkAware is the root sampler of SamplerLinkAware: it samples a span holding a link to

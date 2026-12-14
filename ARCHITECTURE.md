@@ -579,7 +579,10 @@ index yields an unthreaded trace; a malformed `traceparent` drops only the link.
 `tracing.sampler` (Go `foundation/tracer/oteltracer.NewSampler`; Python
 `foundation/tracer/sampler.build_sampler`, setting `TRACE_SAMPLER`) selects the rule; an empty
 value is `ratio`, an unknown one fails the tracer build (`CodeInvalidInput` / `InvalidInputError`).
-`ratio` samples a root span by `sample_rate` and a child by its parent. `link_aware` does the same
+`ratio` samples a root span by `sample_rate` and a child by its parent, at every rate (1.0 and 0
+included), so a service never records spans under a remote parent that was not sampled (a
+gateway that dropped its own span) and a caller's sampled parent always forces its trace.
+`link_aware` does the same
 and also samples a root span that holds a link to a sampled span, so a batch span that links to
 the traces it carries (one round for many documents) is never dropped while a trace pointing at
 it is kept; a child still follows its parent. The sampler reads links at span start, so a caller
