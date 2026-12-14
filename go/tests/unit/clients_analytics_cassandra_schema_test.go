@@ -59,6 +59,14 @@ func newSchemaStore(
 
 // expectCreate expects the CREATE TABLE IF NOT EXISTS of table to run once.
 func expectCreate(ctrl *gomock.Controller, session *mocks.MockCQLSession, table string) {
+	expectCreateResult(ctrl, session, table, nil)
+}
+
+// expectCreateResult expects the CREATE TABLE IF NOT EXISTS of table to run once,
+// answering err.
+func expectCreateResult(
+	ctrl *gomock.Controller, session *mocks.MockCQLSession, table string, err error,
+) {
 	query := mocks.NewMockCQLQuery(ctrl)
 	session.EXPECT().
 		Query(gomock.Cond(func(stmt any) bool {
@@ -71,7 +79,7 @@ func expectCreate(ctrl *gomock.Controller, session *mocks.MockCQLSession, table 
 		})).
 		Return(query)
 	query.EXPECT().WithContext(gomock.Any()).Return(query)
-	query.EXPECT().Exec().Return(nil)
+	query.EXPECT().Exec().Return(err)
 }
 
 // expectStatus expects one read of table's status from system_schema_mcs.tables,
@@ -273,6 +281,246 @@ func TestCassandraStore_EnsureSchemaTimesOutUnavailable(t *testing.T) {
 
 	err := store.Start(context.Background())
 	assert.Equal(t, apperr.CodeUnavailable, apperr.Code(err))
+}
+
+// startLazySchemaStore starts a lazy store that ensures the genai_calls cube's hour
+// and day tables in keyspace "analytics"; its dials return sessions in order and fail
+// the test past the last one. The caller expects the first session's schema step (the
+// one Start runs) before calling it.
+func startLazySchemaStore(
+	t *testing.T,
+	awaitActive bool,
+	sessions ...*mocks.MockCQLSession,
+) *analyticscassandra.Store {
+	t.Helper()
+
+	dials := 0
+	store, err := analyticscassandra.NewLazy(
+		func(context.Context) (interfaces.CQLSession, error) {
+			require.Less(t, dials, len(sessions), "unexpected dial")
+
+			next := sessions[dials]
+			dials++
+
+			return next, nil
+		},
+		fixtures.BuildRef(func(row *analyticscassandra.Config) {
+			row.Keyspace = textAnalytics
+			row.Cubes = map[string][]types.Grain{
+				textGenaiCalls: {types.GrainHour, types.GrainDay},
+			}
+			row.BucketWidth = map[types.Grain]types.Grain{
+				types.GrainHour: types.GrainDay, types.GrainDay: types.GrainMonth,
+			}
+			row.EnsureSchema = true
+			row.AwaitActive = awaitActive
+			row.SchemaPollInterval = time.Millisecond
+			row.SchemaTimeout = time.Minute
+		}),
+	)
+	require.NoError(t, err)
+	require.NoError(t, store.Start(t.Context()))
+
+	return store
+}
+
+// expectCreates expects one CREATE per declared table on session.
+func expectCreates(ctrl *gomock.Controller, session *mocks.MockCQLSession) {
+	for _, table := range schemaTables() {
+		expectCreate(ctrl, session, table)
+	}
+}
+
+// expectActive expects one status read per declared table on session, answering
+// ACTIVE.
+func expectActive(t *testing.T, ctrl *gomock.Controller, session *mocks.MockCQLSession) {
+	t.Helper()
+
+	for _, table := range schemaTables() {
+		expectStatus(t, ctrl, session, table, textActive)
+	}
+}
+
+// TestCassandraStore_ReadinessReensuresSchemaAfterRedial tests that a store with
+// EnsureSchema re-creates its tables on the session a readiness redial opened.
+//
+// Why this test is important:
+//   - A Cassandra pod recreated with empty storage comes back at a new address and
+//     without the cube tables. The readiness redial reached it and reported ready, yet
+//     every write failed "table genai_calls_day does not exist" until the pod
+//     restarted, because only Start ran the schema step.
+//
+// What it tests:
+//   - after a redial, Readiness creates every declared table on the fresh session
+//     before it answers ready, and the next probe runs no DDL
+//   - with AwaitActive (Amazon Keyspaces) it also waits for each table to be ACTIVE
+//   - a failed CREATE keeps the store unready with CodeUnavailable, and the next probe
+//     creates the tables again
+func TestCassandraStore_ReadinessReensuresSchemaAfterRedial(t *testing.T) {
+	t.Parallel()
+
+	lost := apperr.New(apperr.CodeUnavailable, "no hosts available in the pool")
+	noWait := func(*testing.T, *gomock.Controller, *mocks.MockCQLSession) {}
+
+	for _, testCase := range []struct {
+		expectWait  func(*testing.T, *gomock.Controller, *mocks.MockCQLSession)
+		name        string
+		awaitActive bool
+	}{
+		{name: "cassandra", awaitActive: false, expectWait: noWait},
+		{name: "keyspaces waits for ACTIVE", awaitActive: true, expectWait: expectActive},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			testCassandraStoreReensuresAfterRedial(
+				t, lost, testCase.awaitActive, testCase.expectWait,
+			)
+		})
+	}
+
+	t.Run("a failed CREATE stays unready and retries", func(t *testing.T) {
+		t.Parallel()
+
+		ctrl := gomock.NewController(t)
+		stale, fresh := mocks.NewMockCQLSession(ctrl), mocks.NewMockCQLSession(ctrl)
+		expectCreates(ctrl, stale)
+
+		store := startLazySchemaStore(t, false, stale, fresh)
+
+		expectProbe(ctrl, stale, lost)
+		stale.EXPECT().Close()
+		expectProbe(ctrl, fresh, nil)
+		expectCreateResult(
+			ctrl, fresh, textGenaiCallsDay,
+			apperr.New(apperr.CodeInvalidInput, "keyspace analytics does not exist"),
+		)
+
+		err := store.Readiness(t.Context())
+		assert.Equal(t, apperr.CodeUnavailable, apperr.Code(err))
+
+		expectProbe(ctrl, fresh, nil)
+		expectCreates(ctrl, fresh)
+
+		require.NoError(t, store.Readiness(t.Context()))
+	})
+}
+
+// testCassandraStoreReensuresAfterRedial continues
+// TestCassandraStore_ReadinessReensuresSchemaAfterRedial for one backend: the probe on
+// the started session fails lost, and the redialed session must get every table (and
+// expectWait's ACTIVE reads) before Readiness answers ready; the next probe runs no DDL.
+func testCassandraStoreReensuresAfterRedial(
+	t *testing.T,
+	lost error,
+	awaitActive bool,
+	expectWait func(*testing.T, *gomock.Controller, *mocks.MockCQLSession),
+) {
+	t.Helper()
+
+	ctrl := gomock.NewController(t)
+	stale, fresh := mocks.NewMockCQLSession(ctrl), mocks.NewMockCQLSession(ctrl)
+
+	expectCreates(ctrl, stale)
+	expectWait(t, ctrl, stale)
+
+	store := startLazySchemaStore(t, awaitActive, stale, fresh)
+
+	expectProbe(ctrl, stale, lost)
+	stale.EXPECT().Close()
+	expectProbe(ctrl, fresh, nil)
+	expectCreates(ctrl, fresh)
+	expectWait(t, ctrl, fresh)
+	expectProbe(ctrl, fresh, nil)
+
+	require.NoError(t, store.Readiness(t.Context()))
+	require.NoError(t, store.Readiness(t.Context()), "the schema is not re-run")
+}
+
+// TestCassandraStore_RejectedWriteReensuresSchema tests that a write the server
+// rejects makes the next readiness probe re-create the declared tables.
+//
+// Why this test is important:
+//   - A cluster that loses its tables but keeps its address never triggers a redial;
+//     the server rejecting the store's own INSERT (CodeInvalidInput: its table is
+//     gone) is the signal that the schema the store declared no longer exists.
+//
+// What it tests:
+//   - after a CodeInvalidInput write failure, Readiness creates every table again and
+//     answers ready
+//   - a write that fails any other way (a timeout) runs no DDL on the next probe
+func TestCassandraStore_RejectedWriteReensuresSchema(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		writeErr error
+		name     string
+		ensures  bool
+	}{
+		{
+			name: "rejected",
+			writeErr: apperr.New(
+				apperr.CodeInvalidInput, "table genai_calls_day does not exist",
+			),
+			ensures: true,
+		},
+		{
+			name:     "timed out",
+			writeErr: apperr.New(apperr.CodeTimeout, "write timeout"),
+			ensures:  false,
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			session := mocks.NewMockCQLSession(ctrl)
+			store := newSchemaStore(t, session, false, 0)
+
+			expectCreates(ctrl, session)
+			require.NoError(t, store.Start(t.Context()))
+
+			expectRejectedInserts(ctrl, session, testCase.writeErr)
+
+			err := store.Write(t.Context(), []types.Fact{{
+				Cube:           textGenaiCalls,
+				OrgID:          textOrg1,
+				TS:             day(time.October, 1),
+				Dims:           map[string]string{},
+				Measures:       map[string]float64{textTokensIn: 1},
+				IdempotencyKey: "k-rejected",
+				Schema:         0,
+			}})
+			assert.Equal(t, apperr.Code(testCase.writeErr), apperr.Code(err))
+
+			expectProbe(ctrl, session, nil)
+
+			if testCase.ensures {
+				expectCreates(ctrl, session)
+			}
+
+			require.NoError(t, store.Readiness(t.Context()))
+		})
+	}
+}
+
+// expectRejectedInserts expects the hour and day INSERTs of one fact, each failing
+// with err (the second may be skipped once the first has failed).
+func expectRejectedInserts(
+	ctrl *gomock.Controller, session *mocks.MockCQLSession, err error,
+) {
+	query := mocks.NewMockCQLQuery(ctrl)
+	insert := gomock.Cond(func(stmt any) bool {
+		return strings.HasPrefix(stdx.As[string](stmt), "INSERT INTO ")
+	})
+
+	session.EXPECT().
+		Query(insert, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(),
+			gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(query).MinTimes(1).MaxTimes(len(schemaTables()))
+	query.EXPECT().WithContext(gomock.Any()).Return(query).AnyTimes()
+	query.EXPECT().Idempotent(true).Return(query).AnyTimes()
+	query.EXPECT().Exec().Return(err).MinTimes(1).MaxTimes(len(schemaTables()))
 }
 
 const (

@@ -46,7 +46,8 @@ type Config struct {
 	// MaxConcurrentBuckets bounds how many buckets a query reads at once.
 	MaxConcurrentBuckets int `mapstructure:"max_concurrent_buckets"`
 	// EnsureSchema makes the cassandra kind create every declared table at Start
-	// and, on Amazon Keyspaces (CQL.Kind), wait until each one is ACTIVE.
+	// and, on Amazon Keyspaces (CQL.Kind), wait until each one is ACTIVE. Readiness
+	// repeats that step after a redial or a rejected write, so lost tables return.
 	EnsureSchema bool `mapstructure:"ensure_schema"`
 }
 
