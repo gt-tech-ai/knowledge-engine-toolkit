@@ -26,14 +26,14 @@ const (
 
 	// linkSamplerAlways is a rate at which the ratio sampler keeps every root.
 	linkSamplerAlways = 1.0
+
+	// linkSamplerHalf is a fractional rate between the two boundary rates.
+	linkSamplerHalf = 0.5
 )
 
-// linkSamplerContext returns a span context with the given sampled flag.
-func linkSamplerContext(
-	t *testing.T,
-	flags oteltrace.TraceFlags,
-	remote bool,
-) oteltrace.SpanContext {
+// linkSamplerContext returns a remote span context (one a traceparent or a link
+// carries in) with the given sampled flag.
+func linkSamplerContext(t *testing.T, flags oteltrace.TraceFlags) oteltrace.SpanContext {
 	t.Helper()
 
 	tid, err := oteltrace.TraceIDFromHex(linkSamplerTraceID)
@@ -46,7 +46,7 @@ func linkSamplerContext(
 		TraceID:    tid,
 		SpanID:     sid,
 		TraceFlags: flags,
-		Remote:     remote,
+		Remote:     true,
 		TraceState: oteltrace.TraceState{},
 	})
 }
@@ -77,7 +77,7 @@ func linkTo(t *testing.T, flags oteltrace.TraceFlags) oteltrace.Link {
 	t.Helper()
 
 	return oteltrace.Link{
-		SpanContext: linkSamplerContext(t, flags, true),
+		SpanContext: linkSamplerContext(t, flags),
 		Attributes:  nil,
 	}
 }
@@ -158,11 +158,11 @@ func TestLinkAwareSampler_HonoursTheParent(t *testing.T) {
 
 	sampledParent := oteltrace.ContextWithRemoteSpanContext(
 		context.Background(),
-		linkSamplerContext(t, oteltrace.FlagsSampled, true),
+		linkSamplerContext(t, oteltrace.FlagsSampled),
 	)
 	unsampledParent := oteltrace.ContextWithRemoteSpanContext(
 		context.Background(),
-		linkSamplerContext(t, 0, true),
+		linkSamplerContext(t, 0),
 	)
 
 	kept := newLinkAware(t, linkSamplerNever).ShouldSample(
@@ -174,6 +174,55 @@ func TestLinkAwareSampler_HonoursTheParent(t *testing.T) {
 
 	assert.Equal(t, sdktrace.RecordAndSample, kept.Decision)
 	assert.Equal(t, sdktrace.Drop, dropped.Decision)
+}
+
+// TestRatioSampler_HonoursTheParentAtEveryRate tests that the ratio sampler follows a
+// span's parent at the boundary rates as well as a fractional one.
+//
+// Why this test is important:
+//   - At rate 1.0 the ratio sampler was a bare AlwaysSample, so a service recorded spans
+//     under a gateway's not-sampled traceparent: the gateway never exported its span and
+//     every such trace in dev (rate 1.0) had no root. At rate 0 a caller's sampled
+//     traceparent must still force its one request's trace.
+//
+// What it tests:
+//   - At rates 0, 0.5 and 1, a child of an unsampled remote parent is dropped and a child
+//     of a sampled remote parent is sampled.
+//   - A root span is still sampled at rate 1 and dropped at rate 0.
+func TestRatioSampler_HonoursTheParentAtEveryRate(t *testing.T) {
+	t.Parallel()
+
+	sampledParent := oteltrace.ContextWithRemoteSpanContext(
+		context.Background(),
+		linkSamplerContext(t, oteltrace.FlagsSampled),
+	)
+	unsampledParent := oteltrace.ContextWithRemoteSpanContext(
+		context.Background(),
+		linkSamplerContext(t, 0),
+	)
+
+	for _, rate := range []float64{linkSamplerNever, linkSamplerHalf, linkSamplerAlways} {
+		sampler, err := oteltracer.NewSampler(oteltracer.SamplerRatio, rate)
+		require.NoError(t, err)
+
+		assert.Equal(t, sdktrace.Drop,
+			sampler.ShouldSample(samplingParams(unsampledParent, t)).Decision,
+			"rate %v: an unsampled parent drops the child", rate)
+		assert.Equal(t, sdktrace.RecordAndSample,
+			sampler.ShouldSample(samplingParams(sampledParent, t)).Decision,
+			"rate %v: a sampled parent samples the child", rate)
+	}
+
+	for rate, want := range map[float64]sdktrace.SamplingDecision{
+		linkSamplerNever: sdktrace.Drop, linkSamplerAlways: sdktrace.RecordAndSample,
+	} {
+		sampler, err := oteltracer.NewSampler(oteltracer.SamplerRatio, rate)
+		require.NoError(t, err)
+
+		assert.Equal(t, want,
+			sampler.ShouldSample(samplingParams(context.Background(), t)).Decision,
+			"rate %v: a root follows the rate", rate)
+	}
 }
 
 // TestNewSampler_Kinds tests the sampler kind selection.
