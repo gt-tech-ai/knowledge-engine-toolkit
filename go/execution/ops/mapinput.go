@@ -331,12 +331,14 @@ func argProperties(args types.ArgSpec, props map[string]any) []string {
 	return required
 }
 
-// jsonType is the JSON Schema type of a flag type.
+// jsonType is the JSON Schema type of a flag type. A duration is a string ("2m"): an
+// integer would read as a count with no unit, and the decoder takes a number as
+// nanoseconds, so a client sending seconds would get a duration a billion times short.
 func jsonType(t string) string {
 	switch t {
-	case types.FlagString:
+	case types.FlagString, types.FlagDuration:
 		return schemaString
-	case types.FlagInt, types.FlagDuration:
+	case types.FlagInt:
 		return "integer"
 	case types.FlagStrings, types.FlagStringArray:
 		return "array"

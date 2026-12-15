@@ -1,7 +1,9 @@
 // Package messaging builds the message publisher and consumer from config: the
 // in-process memory broker (the default), SQS, or Redis Pub/Sub. Every publish runs
 // through the client tier (Decorate); the SQS and Redis consumers observe each
-// handle. The concrete backends live in the memory/, sqs/ and redis/ subpackages.
+// handle. NewRedriverFromConfig builds the dead-letter redriver (memory or SQS),
+// which moves a dead-letter queue's messages back to a named queue. The concrete
+// backends live in the memory/, sqs/ and redis/ subpackages.
 package messaging
 
 import (
@@ -48,6 +50,25 @@ type Config struct {
 
 	// Receive tunes the KindSQS consumer's long poll and failed-message backoff.
 	Receive Receive `yaml:"receive" mapstructure:"receive"`
+
+	// Redrive tunes the dead-letter redriver (NewRedriverFromConfig).
+	Redrive Redrive `yaml:"redrive" mapstructure:"redrive"`
+}
+
+// Redrive tunes how a dead-letter redriver moves messages and how long it waits.
+type Redrive struct {
+	// MaxPerSecond caps the messages a KindSQS move task moves a second; 0 lets SQS pick
+	// its maximum.
+	MaxPerSecond int32 `yaml:"max_per_second" mapstructure:"max_per_second"`
+
+	// PollInterval is how often a KindSQS move task's progress is read; 0 uses
+	// sqs.DefaultRedrivePollInterval.
+	PollInterval time.Duration `yaml:"poll_interval" mapstructure:"poll_interval"`
+
+	// Timeout is how long a redrive waits for a KindSQS move task before reporting it
+	// still running; 0 uses sqs.DefaultRedriveTimeout. The client tier's per-operation
+	// timeout is raised to cover it.
+	Timeout time.Duration `yaml:"timeout" mapstructure:"timeout"`
 }
 
 // Receive tunes how a consumer receives (the poll and backoff fields are KindSQS's).
@@ -95,6 +116,7 @@ func DefaultConfig() Config {
 		Kind:    "",
 		Name:    "",
 		Receive: stdx.Zero[Receive](),
+		Redrive: stdx.Zero[Redrive](),
 	}
 }
 

@@ -1134,6 +1134,23 @@ The messaging contracts are broker-neutral, and each Kind maps them onto its bro
   `messaging_oldest_age_seconds{topic}`, the gauges alerts and autoscaling read. SQS reports
   `ApproximateNumberOfMessages`. It has no age attribute (the age is a CloudWatch metric only), so
   its age is `None` and that gauge is left unset.
+- **Dead-letter redrive (Go).** `DeadLetterRedriver.Redrive(ctx, dlq, source)` moves a
+  dead-letter queue's messages back to a named queue and returns a `RedriveReport` (`State`,
+  `Moved`, `Remaining`). `messaging.NewRedriverFromConfig` builds it by `Kind` from a
+  `*RedriverDeps` (the messaging `Deps` plus the `RedriveAPI` seam, kept out of `Deps` so the
+  publisher and consumer factories do not carry it), decorated through the client tier
+  (`DecorateRedriver`, operation `Redrive`).
+  - SQS runs a message move task with an explicit `DestinationArn` (SQS returns a message to its
+    origin on its own only when SQS dead-lettered it, not when a worker sent it to the DLQ),
+    attaches to a task already running on the DLQ instead of starting a second, and polls
+    `ListMessageMoveTasks` every `Redrive.PollInterval` (2s) up to `Redrive.Timeout` (10m). A task
+    still running at the timeout reports `RedriveRunning`; a failed task is `CodeUpstream` with
+    SQS's reason; an empty DLQ reports 0 moved and starts nothing. `Redrive.MaxPerSecond` caps the
+    move rate (0 lets SQS choose). The factory raises the tier's per-operation timeout to the
+    redrive's wait (`client.MinTimeout`), so the decorator never cuts a redrive short.
+  - Memory moves a topic's buffered messages onto another without blocking; what the target has
+    no room for stays and is counted as `Remaining`.
+  - ElasticMQ 1.7.1 runs move tasks, so the SQS backend is tested against the same container.
 - **Conformance.** Python's `tests/contract/messaging_conformance.py` is the contract every Kind
   passes: memory in the unit suite, SQS against ElasticMQ in the integration suite.
 
@@ -1870,6 +1887,10 @@ The connector family and the integration contracts are Go-only too: `core/interf
 `clients/connector` and `clients/integration`. Python consumers reach an integration through
 short-lived tokens a Go service issues, so no Python mirror exists until a Python consumer needs
 one.
+
+`DeadLetterRedriver` (`core/interfaces`, `clients/messaging` `NewRedriverFromConfig`, the `sqs`
+and `memory` `Redriver`) is Go-only: operators drive it from a Go CLI, and no Python worker
+replays a queue.
 
 ### Go parity gap
 
