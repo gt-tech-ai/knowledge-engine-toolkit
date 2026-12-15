@@ -25,6 +25,12 @@ All notable changes to this project are recorded here. The format follows
   operation that waits longer than the tier's default.
 - Go-only; the gap is recorded in `ARCHITECTURE.md`.
 
+### Fixed
+
+- Go: an operation's input schema types a duration flag as a string (`"2m"`), not an
+  integer. An MCP client read the integer as a count with no unit, and the decoder takes
+  a number as nanoseconds, so `120` meant 120ns. A number is still decoded as nanoseconds.
+
 ## [0.0.106] - 2026-12-14
 
 ### Fixed

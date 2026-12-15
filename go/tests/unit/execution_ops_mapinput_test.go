@@ -2,6 +2,7 @@ package unit_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -156,3 +157,52 @@ const (
 	// textClientSecretS is the literal "{\"client_secret\":\"s\"}".
 	textClientSecretS = "{\"client_secret\":\"s\"}"
 )
+
+// TestExecutionOps_MapInputDurationSchema tests how a map operation advertises and
+// decodes a duration flag.
+//
+// Why this test is important:
+//   - An MCP client fills a tool's arguments from its input schema. A duration flag
+//     advertised as an integer reads as a count with no unit: a client that sends 120
+//     meaning two minutes gets 120 nanoseconds, and the run refuses or misbehaves. The
+//     text form ("2m") is the one a person and an agent both read the same way.
+//
+// What it tests:
+//   - the input schema types a duration flag as a string;
+//   - a "2m" argument reaches the run as two minutes.
+func TestExecutionOps_MapInputDurationSchema(t *testing.T) {
+	t.Parallel()
+
+	var got map[string]any
+
+	builder := ops.MapInput([]types.FlagSpec{
+		fixtures.Build(func(row *types.FlagSpec) {
+			row.Name = textWait
+			row.Type = types.FlagDuration
+		}),
+	}, types.ArgSpec{Names: nil, Rest: "", Min: 0}, func(
+		_ context.Context, in map[string]any, _ struct{}, _ interfaces.ExecutionObserver,
+	) error {
+		got = in
+
+		return nil
+	})
+	operation := builder(
+		fixtures.Build(func(row *types.OperationDescriptor) {
+			row.Name = textX
+		}),
+		struct{}{},
+	)
+
+	var schema struct {
+		Properties map[string]struct {
+			Type string `json:"type"`
+		} `json:"properties"`
+	}
+
+	require.NoError(t, json.Unmarshal(operation.InputSchema(), &schema))
+	assert.Equal(t, "string", schema.Properties[textWait].Type)
+
+	require.NoError(t, operation.Run(t.Context(), &map[string]any{textWait: "2m"}, nil))
+	assert.Equal(t, 2*time.Minute, got[textWait])
+}
