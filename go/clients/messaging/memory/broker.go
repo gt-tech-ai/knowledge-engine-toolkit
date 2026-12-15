@@ -3,7 +3,8 @@
 // A Broker holds one buffered channel per topic; a Publisher and Subscriber connect only
 // when handed the SAME broker instance (not package-global state), so two separate
 // brokers are fully isolated. Mirrors the Python messaging/memory backend. Selected by
-// the messaging tier Kind.
+// the messaging tier Kind. A Redriver moves one topic's buffered messages onto
+// another, the in-process stand-in for a dead-letter redrive.
 package memory
 
 import (

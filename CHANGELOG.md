@@ -4,6 +4,27 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.107] - 2026-12-15
+
+### Added
+
+- Go: `interfaces.DeadLetterRedriver` moves a dead-letter queue's messages back to a named
+  queue and reports a `RedriveReport` (`State`: completed, running, failed or canceled;
+  `Moved`; `Remaining`). `messaging.NewRedriverFromConfig` builds it by `Kind`, decorated
+  through the client tier (`DecorateRedriver`):
+  - `sqs` (`sqs.NewRedriver`) runs an SQS message move task with an explicit destination, so
+    messages a worker sent to the DLQ return too, attaches to a task already running instead
+    of starting a second, and waits for it; an empty DLQ starts nothing. A missing queue is
+    `CodeNotFound`, a denied call `CodeForbidden`, a failed task `CodeUpstream` with SQS's
+    reason. `sqs.RedriveAPI` is its SDK seam (mock `MockRedriveAPI`).
+  - `memory` (`memory.NewRedriver`) moves one topic's buffered messages onto another.
+  - Config `messaging.redrive`: `max_per_second` (0 lets SQS choose), `poll_interval` (2s)
+    and `timeout` (10m). Its collaborators are `messaging.RedriverDeps` (the messaging `Deps`
+    plus `RedriveAPI`, which injects the SDK client), passed by pointer.
+- Go: `client.MinTimeout(d)` raises a tier's per-operation timeout to at least `d`, for an
+  operation that waits longer than the tier's default.
+- Go-only; the gap is recorded in `ARCHITECTURE.md`.
+
 ## [0.0.106] - 2026-12-14
 
 ### Fixed

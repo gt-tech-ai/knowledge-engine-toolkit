@@ -117,6 +117,7 @@ func testMessagingFactoryBuildsEachKindSQSKind(ctx context.Context,
 		},
 		Name:    "",
 		Receive: stdx.Zero[messaging.Receive](),
+		Redrive: stdx.Zero[messaging.Redrive](),
 	}
 	sqsPub, err := messaging.NewFromConfig(ctx, &sqsCfg, stdx.Zero[messaging.Deps]())
 	require.NoError(t, err)

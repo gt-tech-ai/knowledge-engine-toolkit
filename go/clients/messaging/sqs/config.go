@@ -1,5 +1,7 @@
 // Package sqs provides an AWS-SDK-backed SQS messaging integration (publisher +
-// subscriber) usable against real AWS SQS and against ElasticMQ for local dev.
+// subscriber) usable against real AWS SQS and against ElasticMQ for local dev, and a
+// Redriver that moves a dead-letter queue's messages back to a queue through SQS
+// message move tasks.
 package sqs
 
 import (

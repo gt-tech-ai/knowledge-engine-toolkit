@@ -77,6 +77,7 @@ func (s *SQSElasticMQSuite) TestPublish_RoundTrip() {
 			SQS:     s.cfg,
 			Name:    "",
 			Receive: stdx.Zero[messagingclient.Receive](),
+			Redrive: stdx.Zero[messagingclient.Redrive](),
 		},
 		stdx.Zero[messagingclient.Deps](),
 	)

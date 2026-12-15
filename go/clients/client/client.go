@@ -90,6 +90,21 @@ func AtMostOnce() Option {
 	}
 }
 
+// MinTimeout raises the client's per-operation timeout to at least d, whatever the
+// config says: for an operation that waits on its own bounded wait (a message move
+// task followed for up to d), where the tier's usual bound would cut it short.
+func MinTimeout(d time.Duration) Option {
+	return func(o *options) {
+		o.adjust = append(o.adjust, func(deps decorate.Deps) decorate.Deps {
+			if deps.Timeout < d {
+				deps.Timeout = d
+			}
+
+			return deps
+		})
+	}
+}
+
 // newOptions applies opts over the plain client tier.
 func newOptions(opts []Option) options {
 	o := options{tier: Tier(), adjust: nil}

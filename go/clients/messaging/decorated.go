@@ -98,3 +98,43 @@ func (d *decoratedKeyed) PublishBatchKeyed(
 
 // OrderedPerKey reports the wrapped publisher's ordering.
 func (d *decoratedKeyed) OrderedPerKey() bool { return d.keyed.OrderedPerKey() }
+
+// DecorateRedriver runs every Redrive of base through the client tier as the client
+// named name. A redrive is retried: a retried Redrive follows the move task a first
+// attempt started instead of starting another. NewRedriverFromConfig passes
+// client.MinTimeout so the tier's timeout covers the redrive's own wait.
+func DecorateRedriver(
+	base interfaces.DeadLetterRedriver,
+	decs decorate.Decorations,
+	name string,
+	opts ...client.Option,
+) (interfaces.DeadLetterRedriver, error) {
+	b, err := client.NewBase[interfaces.DeadLetterRedriver](decs, name, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	return &decoratedRedriver{Base: &b, base: base}, nil
+}
+
+// decoratedRedriver runs each DeadLetterRedriver call through the client tier.
+type decoratedRedriver struct {
+	// Base runs the calls.
+	*client.Base
+
+	// base is the wrapped redriver.
+	base interfaces.DeadLetterRedriver
+}
+
+var _ interfaces.DeadLetterRedriver = (*decoratedRedriver)(nil)
+
+// Redrive moves dlq's messages to source; it is retried (see DecorateRedriver).
+func (d *decoratedRedriver) Redrive(
+	ctx context.Context,
+	dlq, source string,
+) (interfaces.RedriveReport, error) {
+	return d.Exec(ctx, decorate.OpName("Redrive"),
+		func(ctx context.Context) (interfaces.RedriveReport, error) {
+			return d.base.Redrive(ctx, dlq, source)
+		})
+}
