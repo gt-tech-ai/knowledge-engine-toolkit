@@ -40,7 +40,9 @@ func (v Vars) Strings(key string) []string {
 }
 
 // Int returns key's integer value — an int, the int64 a capture stores or the float64
-// JSON decodes to; a missing or other value is 0.
+// JSON decodes to; a missing or other value is 0. A float64 is truncated toward zero.
+// An operation's input never carries a fractional one, because ops.FillInput and
+// ops.Decode refuse it; a fractional value can still come from a JSON capture.
 func (v Vars) Int(key string) int {
 	switch val := v[key].(type) {
 	case int:

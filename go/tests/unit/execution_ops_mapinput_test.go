@@ -206,3 +206,61 @@ func TestExecutionOps_MapInputDurationSchema(t *testing.T) {
 	require.NoError(t, operation.Run(t.Context(), &map[string]any{textWait: "2m"}, nil))
 	assert.Equal(t, 2*time.Minute, got[textWait])
 }
+
+// TestExecutionOps_MapInputRefusesALossyNumberBeforeTheRun tests where a map operation
+// refuses a fractional number for an int flag.
+//
+// Why this test is important:
+//   - An MCP tool call and a cron job decode their arguments through Decode before a
+//     run starts; refusing there means a bad value never starts a background run, and
+//     refusing again in Run covers a caller that hands a map straight to the operation
+//
+// What it tests:
+//   - Decode and DecodeLocal refuse {"seed":1.5} with CodeInvalidInput naming the
+//     operation and the flag; {"seed":2} decodes and Run hands the run the int 2
+//   - Run with {"seed":1.5} returns CodeInvalidInput and never calls the run function
+func TestExecutionOps_MapInputRefusesALossyNumberBeforeTheRun(t *testing.T) {
+	t.Parallel()
+
+	var (
+		calls int
+		got   any
+	)
+
+	operation := ops.MapInput([]types.FlagSpec{
+		fixtures.Build(func(row *types.FlagSpec) {
+			row.Name = textSeed
+			row.Type = types.FlagInt
+		}),
+	}, types.ArgSpec{Names: nil, Rest: "", Min: 0}, func(
+		_ context.Context, in map[string]any, _ struct{}, _ interfaces.ExecutionObserver,
+	) error {
+		calls++
+
+		got = in[textSeed]
+
+		return nil
+	})(fixtures.Build(func(row *types.OperationDescriptor) {
+		row.Name = textX
+	}), struct{}{})
+
+	for _, decode := range []func(interfaces.Operation, []byte) (any, error){
+		ops.Decode, ops.DecodeLocal,
+	} {
+		_, err := decode(operation, []byte(`{"seed":1.5}`))
+		require.Error(t, err)
+		assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), err.Error())
+		assert.Contains(t, err.Error(), `"x"`)
+		assert.Contains(t, err.Error(), textSeed)
+	}
+
+	in, err := ops.Decode(operation, []byte(`{"seed":2}`))
+	require.NoError(t, err)
+	require.NoError(t, operation.Run(t.Context(), in, nil))
+	assert.Equal(t, lossyWholeInt, got)
+
+	err = operation.Run(t.Context(), &map[string]any{textSeed: lossyHalf}, nil)
+	require.Error(t, err)
+	assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), err.Error())
+	assert.Equal(t, 1, calls)
+}

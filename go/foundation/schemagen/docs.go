@@ -8,7 +8,6 @@ import (
 	"go/printer"
 	"go/token"
 	"maps"
-	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -36,7 +35,17 @@ type Field struct {
 
 	// Description is the Go doc comment or the Python field description.
 	Description string
+
+	// Inline marks a field mapstructure squashes (or yaml inlines) into this section
+	// whose type the reference could not read: a type outside the documented
+	// directories, or one already being flattened. It has no key of its own (Key is
+	// empty, rendered as "(inline)"), its Description is the squashing field's own doc
+	// comment, and AuditContract does not report it.
+	Inline bool
 }
+
+// inlineKey is the key cell of an Inline row.
+const inlineKey = "(inline)"
 
 // Section is the fields of one config struct or settings model.
 type Section struct {
@@ -113,185 +122,24 @@ type DocsDeps struct {
 
 // ParseGoSchema returns one section per struct under dir in cb whose fields carry
 // mapstructure tags, sorted by title, each field with its type, key, doc comment and
-// the value its own package's Default<Struct> constructor sets. A missing dir has no
-// sections.
+// the value its own package's Default<Struct> constructor sets. A field mapstructure
+// squashes (or yaml inlines) is flattened into its parent's rows (see parseGoDirs). A
+// missing dir has no sections.
 func ParseGoSchema(
 	ctx context.Context,
 	cb interfaces.Codebase,
 	dir string,
 ) ([]Section, error) {
-	if dir == "" {
-		return nil, nil
-	}
-	files, err := goSources(ctx, cb, dir)
-	if err != nil {
-		return nil, err
-	}
-	type located struct {
-		pkgDir  string
-		section Section
-	}
-	var all []located
-	defaults := map[string]map[string]map[string]string{}
-	fset := token.NewFileSet()
-	for _, f := range files {
-		file, err := parseGo(ctx, cb, fset, f.Path)
-		if err != nil {
-			return nil, err
-		}
-		pkgDir := path.Dir(f.Path)
-		if defaults[pkgDir] == nil {
-			defaults[pkgDir] = map[string]map[string]string{}
-		}
-		secs := parseSchemaFile(fset, file, defaults[pkgDir])
-		for _, s := range secs {
-			all = append(all, located{pkgDir: pkgDir, section: s})
-		}
-	}
-	sections := make([]Section, 0, len(all))
-	for _, l := range all {
-		for i := range l.section.Fields {
-			l.section.Fields[i].Default = defaults[l.pkgDir][l.section.Name][l.section.Fields[i].Name]
-		}
-		sections = append(sections, l.section)
-	}
-	sort.SliceStable(sections, func(i, j int) bool {
-		return sections[i].Title() < sections[j].Title()
-	})
-	return sections, nil
+	return parseGoDirs(ctx, cb, []string{dir})
 }
 
-// goSections returns the sections of cfg's SchemaDir and every GoDirs entry, sorted by
-// title.
+// goSections returns the sections of cfg's SchemaDir and every GoDirs entry, parsed as
+// one set so a squashed field in one directory resolves a type declared in another,
+// sorted by title.
 func goSections(ctx context.Context, cb interfaces.Codebase, cfg DocsConfig) (
 	[]Section, error,
 ) {
-	var sections []Section
-	for _, dir := range append([]string{cfg.SchemaDir}, cfg.GoDirs...) {
-		secs, err := ParseGoSchema(ctx, cb, dir)
-		if err != nil {
-			return nil, err
-		}
-		sections = append(sections, secs...)
-	}
-	sort.SliceStable(sections, func(i, j int) bool {
-		return sections[i].Title() < sections[j].Title()
-	})
-	return sections, nil
-}
-
-// parseSchemaFile returns a section per config struct in file and records its Default
-// constructors' field values into defaults (struct → field → value text).
-func parseSchemaFile(
-	fset *token.FileSet,
-	file *ast.File,
-	defaults map[string]map[string]string,
-) []Section {
-	var sections []Section
-	for _, decl := range file.Decls {
-		if fn, ok := decl.(*ast.FuncDecl); ok {
-			collectDefaults(fset, fn, defaults)
-			continue
-		}
-		gd, ok := decl.(*ast.GenDecl)
-		if !ok || gd.Tok != token.TYPE {
-			continue
-		}
-		for _, spec := range gd.Specs {
-			ts, ok := spec.(*ast.TypeSpec)
-			if !ok {
-				continue
-			}
-			st, ok := ts.Type.(*ast.StructType)
-			if !ok || st.Fields == nil {
-				continue
-			}
-			if fields := configFields(fset, st); len(fields) > 0 {
-				sections = append(sections, Section{
-					Name: ts.Name.Name, Package: file.Name.Name,
-					Source: SourceGo, Fields: fields,
-				})
-			}
-		}
-	}
-	return sections
-}
-
-// collectDefaults records the keyed fields of a `func Default<X>() X` (or *X)
-// constructor's returned composite literal into defaults[X].
-func collectDefaults(
-	fset *token.FileSet,
-	fn *ast.FuncDecl,
-	defaults map[string]map[string]string,
-) {
-	if fn.Recv != nil || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Default") {
-		return
-	}
-	for _, stmt := range fn.Body.List {
-		ret, ok := stmt.(*ast.ReturnStmt)
-		if !ok || len(ret.Results) != 1 {
-			continue
-		}
-		expr := ret.Results[0]
-		if u, ok := expr.(*ast.UnaryExpr); ok && u.Op == token.AND {
-			expr = u.X
-		}
-		lit, ok := expr.(*ast.CompositeLit)
-		if !ok {
-			continue
-		}
-		name, ok := lit.Type.(*ast.Ident)
-		if !ok {
-			continue
-		}
-		if defaults[name.Name] == nil {
-			defaults[name.Name] = map[string]string{}
-		}
-		for _, elt := range lit.Elts {
-			if kv, ok := elt.(*ast.KeyValueExpr); ok {
-				if key, ok := kv.Key.(*ast.Ident); ok {
-					defaults[name.Name][key.Name] = source(fset, kv.Value)
-				}
-			}
-		}
-	}
-}
-
-// configFields returns a struct's mapstructure-tagged fields with their doc comments.
-func configFields(fset *token.FileSet, st *ast.StructType) []Field {
-	var fields []Field
-	for _, field := range st.Fields.List {
-		if len(field.Names) == 0 || field.Tag == nil {
-			continue
-		}
-		key := tagValue(field.Tag.Value, "mapstructure")
-		if key == "" {
-			continue
-		}
-		desc := ""
-		if field.Doc != nil {
-			desc = strings.Join(strings.Fields(field.Doc.Text()), " ")
-		}
-		fields = append(fields, Field{
-			Name: field.Names[0].Name, Type: source(fset, field.Type),
-			Key: key, Description: desc,
-		})
-	}
-	return fields
-}
-
-// tagValue returns key's value in a raw struct tag, without options after a comma.
-func tagValue(rawTag, key string) string {
-	_, after, ok := strings.Cut(strings.Trim(rawTag, "`"), key+`:"`)
-	if !ok {
-		return ""
-	}
-	val, _, ok := strings.Cut(after, `"`)
-	if !ok {
-		return ""
-	}
-	name, _, _ := strings.Cut(val, ",")
-	return name
+	return parseGoDirs(ctx, cb, append([]string{cfg.SchemaDir}, cfg.GoDirs...))
 }
 
 // source renders an expression back to source text.
@@ -362,7 +210,7 @@ func pythonSection(class string, schema map[string]any) Section {
 			def = fmt.Sprintf("%v", v)
 		}
 		sec.Fields = append(sec.Fields, Field{
-			Name: k, Type: typ, Key: k, Default: def, Description: desc,
+			Name: k, Type: typ, Key: k, Default: def, Description: desc, Inline: false,
 		})
 	}
 	return sec
@@ -379,7 +227,11 @@ type docs struct {
 
 // NewConfigDocs returns a Generator that renders the config reference to cfg.Path: the
 // preamble, a Selectable Kinds table, then one table per Go section and per Python
-// section. A Python class or Kind that cannot be introspected is left out.
+// section. A Go field mapstructure squashes (or yaml inlines) is flattened into its
+// parent's table under its type's own keys, named by dotted Go path; a squashed type
+// outside SchemaDir and GoDirs is one row keyed "(inline)", so a consumer lists that
+// type's directory in GoDirs to see its keys. A Python class or Kind that cannot be
+// introspected is left out.
 func NewConfigDocs(cfg DocsConfig, deps DocsDeps) interfaces.Generator {
 	return &docs{cfg: cfg, deps: deps}
 }
@@ -436,7 +288,10 @@ func (d *docs) Render(
 }
 
 // AuditContract returns the documentation violations, sorted: a Go config field with
-// no doc comment and a Python field with no description. A present Python class that
+// no doc comment and a Python field with no description. A flattened field is named by
+// its dotted Go path (Config.Budget.Calls). An Inline row is never reported: it stands
+// for keys of a type the reference cannot read, which documenting the squashing field
+// would not document. A present Python class that
 // cannot be introspected is an error, so a broken environment cannot pass the audit; a
 // Python module, class or enum that is not an identifier is CodeInvalidInput.
 func AuditContract(
@@ -463,7 +318,7 @@ func AuditContract(
 			missing = "missing Field(description=…)"
 		}
 		for _, f := range sec.Fields {
-			if strings.TrimSpace(f.Description) == "" {
+			if !f.Inline && strings.TrimSpace(f.Description) == "" {
 				violations = append(violations, sec.Name+"."+f.Name+": "+missing)
 			}
 		}
@@ -501,8 +356,13 @@ func render(preamble string, sections []Section, kinds []KindEntry) string {
 		b.WriteString("| Field | Type | Key | Default | Description |\n" +
 			"| --- | --- | --- | --- | --- |\n")
 		for _, f := range sec.Fields {
-			fmt.Fprintf(&b, "| `%s` | `%s` | `%s` | %s | %s |\n",
-				cell(f.Name), cell(f.Type), cell(f.Key), codeOrEmpty(f.Default),
+			key := "`" + cell(f.Key) + "`"
+			if f.Inline {
+				key = inlineKey
+			}
+
+			fmt.Fprintf(&b, "| `%s` | `%s` | %s | %s | %s |\n",
+				cell(f.Name), cell(f.Type), key, codeOrEmpty(f.Default),
 				cell(f.Description))
 		}
 		b.WriteString("\n")

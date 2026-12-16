@@ -4,6 +4,44 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.108] - 2026-12-16
+
+### Fixed
+
+- Go: the outbox relay logs each retried row at warn (`outbox relay: delivery failed, retry
+  scheduled`) and each parked row at error (`outbox relay: delivery failed, row parked`) once
+  the row's finalize commits, with `lane`, `outbox_id`, `attempt`, `max_attempts` and
+  `error_code` (plus `next_attempt_at` or `reason`). A line never carries the payload or the
+  error text; the row's `last_error` keeps it. Before, a failed delivery wrote no log line.
+  Go-only; the gap is recorded in `ARCHITECTURE.md`.
+- Go: a fractional, non-finite or out-of-range number for an `int` or `duration` flag of a
+  map input is refused with `CodeInvalidInput` naming the flag, at `ops.Decode` (so an MCP
+  tool call or a cron job never starts) and at `Run`, instead of being truncated toward zero.
+  An `int` flag's default goes through the same check: the CLI reads a YAML `3.0` default as
+  3 (it read 0), and a `1.5` default fails the tree build. A JSON integer above 2^53 is
+  already rounded by the `float64` decode, which the check cannot detect.
+- Go: the config reference (`schemagen.NewConfigDocs`) lists a field mapstructure squashes
+  (`mapstructure:",squash"`, named, unnamed or embedded, or `yaml:",inline"`) as its type's
+  own keys under its parent, named by dotted Go path, instead of one row under a key no YAML
+  file has. `SchemaDir` and `GoDirs` are read as one set, so a squashed type declared in
+  another documented directory (one whose path ends the import path) resolves. A flattened
+  row's default comes from the parent's constructor literal; only a squashed field the
+  parent does not set by literal takes the type's own constructor value. A type outside
+  those directories, or a squash cycle, is one `(inline)` row. An embedded field with a
+  mapstructure name, and a tag written as an interpreted string literal, now render too.
+
+### Added
+
+- Go: `ops.WholeInt(value) (int, bool)`, the whole-number check every front-end's `int`
+  input goes through.
+- Go: `schemagen.Field.Inline` marks a squashed field whose type the config reference could
+  not read; it renders with the key cell `(inline)` and `AuditContract` does not report it.
+
+### Changed
+
+- Go: `ops.FillInput` returns an error (`CodeInvalidInput` for a number its flag cannot hold
+  exactly), which a caller must check; on error the partly filled map is discarded.
+
 ## [0.0.107] - 2026-12-15
 
 ### Added

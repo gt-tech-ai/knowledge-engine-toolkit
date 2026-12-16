@@ -14,4 +14,11 @@
 // one; the registry keeps one chain per bound. The registry is a single-slot
 // bulkhead: one operation runs at a time, and Reserve claims the slot before a run
 // starts.
+//
+// A map input's flag values are coerced to their flag's type (MapInput, FillInput):
+// JSON decodes every number as a float64, so a number an int or duration flag cannot
+// hold exactly (a fraction, a non-finite value, or one outside the int range) is
+// CodeInvalidInput naming the flag, refused at Decode before a run starts and again at
+// Run, never truncated. WholeInt is the one check, and the CLI reads an int flag's
+// default through it too.
 package ops

@@ -153,23 +153,29 @@ func ReflectInputSchema(value any) []byte {
 // Decode decodes raw JSON arguments into op's fresh input, rejecting a field the input
 // does not declare — for a map input, a key its schema does not name, so a secret flag
 // (types.FlagSpec.Secret) is refused too; empty or null raw leaves the input's defaults.
-// A bad argument is CodeInvalidInput naming the operation. It is the decode for a caller
-// that is not a human at the terminal (an MCP tool call, a CronJob's arguments).
+// A bad argument is CodeInvalidInput naming the operation, and so is a number a map
+// input's int or duration flag cannot hold exactly (a fraction, a non-finite value or
+// one outside the int range), refused here so the operation never starts. It is the
+// decode for a caller that is not a human at the terminal (an MCP tool call, a CronJob's
+// arguments).
 func Decode(op interfaces.Operation, raw []byte) (any, error) {
 	return decodeInput(op, raw, publicFlags)
 }
 
 // DecodeLocal is Decode for a front-end where a human typed the arguments (the CLI): it
-// also admits the operation's secret flags.
+// also admits the operation's secret flags, and refuses a lossy number the same way.
 func DecodeLocal(op interfaces.Operation, raw []byte) (any, error) {
 	return decodeInput(op, raw, allFlags)
 }
 
-// keyChecker is an input whose keys an operation checks itself (a map input): undeclared
-// returns the first key in that neither its flags (their secret ones only when local)
-// nor its arguments declare, or "" when every key is declared.
-type keyChecker interface {
+// inputChecker is an input an operation checks itself (a map input): undeclared returns
+// the first key in that neither its flags (their secret ones only when local) nor its
+// arguments declare, or "" when every key is declared; invalid returns the first sent
+// flag value its flag's type cannot hold exactly (a fractional or out-of-range number
+// for an int or duration flag) as CodeInvalidInput, or nil.
+type inputChecker interface {
 	undeclared(in map[string]any, access flagAccess) string
+	invalid(in map[string]any) error
 }
 
 // decodeInput is Decode, admitting a map input's secret flags when local.
@@ -196,17 +202,24 @@ func decodeInput(
 		))
 	}
 
-	currentKeyChecker, checks := operation.(keyChecker)
+	checker, checks := operation.(inputChecker)
 	lookup, isMap := input.(*map[string]any)
 
 	if !checks || !isMap || lookup == nil {
 		return input, nil
 	}
 
-	if key := currentKeyChecker.undeclared(*lookup, access); key != "" {
+	if key := checker.undeclared(*lookup, access); key != "" {
 		return nil, apperr.New(apperr.CodeInvalidInput, fmt.Sprintf(
 			"operation %q: unknown argument %q", name, key,
 		))
+	}
+
+	err = checker.invalid(*lookup)
+	if err != nil {
+		return nil, apperr.Wrap(
+			err, apperr.CodeInvalidInput, fmt.Sprintf("operation %q", name),
+		)
 	}
 
 	return input, nil

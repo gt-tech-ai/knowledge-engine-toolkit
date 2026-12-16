@@ -705,7 +705,12 @@ saga: it claims a batch in one transaction, sends it in `SendBatch` chunks under
 bound with no transaction open, and finalizes each row in its own transaction by its own outcome:
 sent, retried at `now + FullJitter(min(Base·2^attempts, Max))`, or parked on its `MaxAttempts`th
 attempt (`outbox_{sent,retried,parked}_total`, `outbox_depth`, `outbox_lag_seconds`
-by lane). With `ParkOnPermanent` a permanent failure parks the row at once; a run cancelled mid-send
+by lane). Once its finalize commits, a retried row logs `outbox relay: delivery failed, retry
+scheduled` at warn and a parked row `outbox relay: delivery failed, row parked` at error, each with
+`lane`, `outbox_id`, `attempt`, `max_attempts` and `error_code` (a retry adds `next_attempt_at`, a
+park its `reason`: `attempts_exhausted` or `permanent_error`); neither carries the payload or the
+error text, which stay in the row's `last_error`. With `ParkOnPermanent` a permanent failure parks
+the row at once; a run cancelled mid-send
 leaves its unfinished rows leased for the next claim. With a `DrainBudget` (default 0: one claim per
 run) a run claims again while claims come back full, until the budget elapses, the context ends or a
 pass fails, and `outbox_relay_passes` records the claims per run by lane. `outbox_delivery_seconds`
@@ -1843,7 +1848,11 @@ CLIs), so each one does not re-walk the tree or re-implement a runner.
   `foundation/impact` maps changed paths to what they affect. Built-in generators:
   `foundation/pins` (a Renovate config from the detected ecosystems and a consumer `Policy`) and
   `foundation/schemagen` (JSON Schema reflected from Go types, Kind values extracted from factory
-  source, and a config reference). `foundation/dataset` merge-loads a directory of YAML data
+  source, and a config reference). The config reference flattens a field mapstructure
+  squashes (or yaml inlines) into its parent's rows, named by dotted Go path
+  (`Relay.Interval`); a type outside the documented directories shows as one `(inline)` row,
+  which the documentation audit does not report, so a consumer lists that type's directory in
+  `GoDirs` to see its keys. `foundation/dataset` merge-loads a directory of YAML data
   files into strictly decoded sections, and holds the merged data to its constraints as
   data: `Check` evaluates CEL rule rows over the sections, `Validate` a JSON Schema (such as
   one `schemagen` reflects from the sections' types).
@@ -1860,7 +1869,13 @@ CLIs), so each one does not re-walk the tree or re-implement a runner.
 - **Operations.** `execution/ops` registers typed operations once (descriptor data plus a
   `Builder`; `ops.Func` reflects the input schema from the input type) and admits them per
   front-end by an `ExposurePolicy` (safety-class ceiling, lifecycles, allow and deny lists); it
-  runs one at a time, each under recovery → timeout → logging → code mapping.
+  runs one at a time, each under recovery → timeout → logging → code mapping. A map input's
+  flag values are coerced to their flag's type: a number an `int` or `duration` flag cannot
+  hold exactly (a fraction, a non-finite value, or one outside the `int` range) is
+  `CodeInvalidInput` naming the flag, refused at `ops.Decode` before a run starts and again in
+  `Run`, never truncated (`ops.WholeInt` is the one check; the CLI reads an `int` default
+  through it too). A JSON integer above 2^53 is already rounded by the `float64` decode,
+  which no check can detect.
   `execution/runs` tracks background runs of long-running operations. Front-ends:
   `transport/cobra` (a command whose flags come from the input's `flag` and `arg` tags),
   `transport/mcp` (one MCP tool per admitted operation plus `runs.status|result|cancel|list`;
@@ -1891,6 +1906,10 @@ one.
 `DeadLetterRedriver` (`core/interfaces`, `clients/messaging` `NewRedriverFromConfig`, the `sqs`
 and `memory` `Redriver`) is Go-only: operators drive it from a Go CLI, and no Python worker
 replays a queue.
+
+The transactional outbox (`stores/outbox`, `repos/outbox`, `workflows/outbox`, `clients/outbox`,
+`clients/outboxwake`) is Go-only: `techai-webutils` has no outbox store, relay or sink, so the
+relay's retry and park log lines have no Python counterpart.
 
 ### Go parity gap
 

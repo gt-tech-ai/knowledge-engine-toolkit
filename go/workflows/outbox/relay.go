@@ -5,7 +5,10 @@
 // attempts are exhausted. With a drain budget a run keeps claiming while claims
 // come back full, so a burst drains in one run instead of one batch per tick. It
 // reports per-lane outcome counters, passes per run, the lane's depth and lag, and
-// each sent record's write-to-delivery time.
+// each sent record's write-to-delivery time. Once a row's finalize commits, a retry
+// is logged at warn and a park at error, each with the lane, the row id, the attempt
+// and the send error's code; neither line carries the payload or the error text,
+// which stay in the row's last error.
 // The repository and sink are injected (and decorated) by the caller: build the
 // repository with repos/outbox.New over the store.
 //
@@ -193,7 +196,8 @@ type Relay struct {
 	store interfaces.OutboxRepository
 	// sink delivers them.
 	sink interfaces.OutboxSink
-	// logger logs non-fatal failures (nil = off).
+	// logger logs each committed retry at warn and park at error, and a failed Stats
+	// query (nil = off).
 	logger interfaces.Logger
 	// tracer spans each run (nil = off).
 	tracer interfaces.Tracer
@@ -216,7 +220,8 @@ type Relay struct {
 }
 
 // NewRelay builds a relay over store and sink whose writes commit through tx.
-// logger, metrics and tracer may be nil. An invalid cfg or a nil tx, store or sink
+// logger, metrics and tracer may be nil; a nil logger turns off the retry, park and
+// stats-failure lines. An invalid cfg or a nil tx, store or sink
 // is a wiring bug and panics; build cfg with LoadRelayConfig (or call cfg.Validate
 // first) to get a coded error instead.
 // cfg must not be nil.
@@ -488,14 +493,15 @@ func interrupted(ctx context.Context, sendErr error) bool {
 
 // finalize records one row's outcome in its own transaction: sent, parked on its
 // last attempt (or on its first permanent failure with ParkOnPermanent), or
-// rescheduled with jittered capped exponential backoff. The outcome is counted once
-// the transaction commits.
+// rescheduled with jittered capped exponential backoff. The outcome is counted and a
+// retry or park logged only once the transaction commits, so neither reports an
+// outcome that rolled back.
 func (r *Relay) finalize(
 	ctx context.Context,
 	rec *types.OutboxRecord,
 	sendErr error,
 ) error {
-	outcome, err := r.tx.InTx(ctx, func(ctx context.Context) (interfaces.Counter, error) {
+	out, err := r.tx.InTx(ctx, func(ctx context.Context) (outcome, error) {
 		return r.record(ctx, rec, sendErr)
 	})
 	if err != nil {
@@ -506,9 +512,11 @@ func (r *Relay) finalize(
 		)
 	}
 
-	if outcome != nil {
-		outcome.Inc(r.cfg.Lane)
+	if out.counter != nil {
+		out.counter.Inc(r.cfg.Lane)
 	}
+
+	r.logOutcome(ctx, rec, sendErr, &out)
 
 	if sendErr == nil {
 		r.observeDelivery(rec)
@@ -527,24 +535,92 @@ func (r *Relay) observeDelivery(rec *types.OutboxRecord) {
 	r.delivery.Observe(max(r.now().Sub(rec.CreatedAt).Seconds(), 0), r.cfg.Lane)
 }
 
-// record writes one row's outcome and returns the counter it is counted on (nil with
-// metrics off).
+// outcomeKind is what finalize did with a row.
+type outcomeKind int
+
+const (
+	// outcomeSent marks a delivered row.
+	outcomeSent outcomeKind = iota
+	// outcomeRetried marks a row rescheduled for another attempt.
+	outcomeRetried
+	// outcomeParked marks a row parked for an operator.
+	outcomeParked
+)
+
+// outcome is one row's finalize result, carried out of its transaction so it is
+// counted and logged only after the commit.
+type outcome struct {
+	// next is a retried row's next attempt time.
+	next time.Time
+	// counter counts the outcome by lane (nil = metrics off).
+	counter interfaces.Counter
+	// reason is a parked row's reason: attempts exhausted or a permanent error.
+	reason string
+	// kind is what happened to the row.
+	kind outcomeKind
+}
+
+// record writes one row's outcome and returns it with the counter it is counted on
+// (nil with metrics off). An exhausted row that also failed permanently is parked as
+// exhausted.
 func (r *Relay) record(
 	ctx context.Context,
 	rec *types.OutboxRecord,
 	sendErr error,
-) (interfaces.Counter, error) {
+) (outcome, error) {
+	out := outcome{next: time.Time{}, counter: nil, reason: "", kind: outcomeSent}
+
 	switch {
 	case sendErr == nil:
-		return r.sent, r.store.MarkSent(ctx, rec.ID)
+		out.counter = r.sent
+
+		return out, r.store.MarkSent(ctx, rec.ID)
 	case rec.Attempts >= r.cfg.MaxAttempts ||
 		(r.cfg.ParkOnPermanent && apperr.IsPermanent(sendErr)):
-		return r.parked, r.store.Park(ctx, rec.ID, sendErr.Error())
-	default:
-		next := r.now().Add(r.jitter(r.backoff(rec.Attempts)))
+		out.counter, out.kind, out.reason = r.parked, outcomeParked, reasonPermanent
+		if rec.Attempts >= r.cfg.MaxAttempts {
+			out.reason = reasonExhausted
+		}
 
-		return r.retried, r.store.Retry(ctx, rec.ID, next, sendErr.Error())
+		return out, r.store.Park(ctx, rec.ID, sendErr.Error())
+	default:
+		out.counter, out.kind = r.retried, outcomeRetried
+		out.next = r.now().Add(r.jitter(r.backoff(rec.Attempts)))
+
+		return out, r.store.Retry(ctx, rec.ID, out.next, sendErr.Error())
 	}
+}
+
+// logOutcome logs a committed retry at warn and a committed park at error, with the
+// run's trace context. A line carries the lane, the row id, the attempt, the attempt
+// cap and the send error's code, never the error text or any part of the row: a sink
+// error can quote the payload, and the full text is in the row's last error.
+func (r *Relay) logOutcome(
+	ctx context.Context,
+	rec *types.OutboxRecord,
+	sendErr error,
+	out *outcome,
+) {
+	if r.logger == nil || out.kind == outcomeSent {
+		return
+	}
+
+	fields := []any{
+		textLane, r.cfg.Lane,
+		textOutboxID, rec.ID.String(),
+		textAttempt, rec.Attempts,
+		textMaxAttempts, r.cfg.MaxAttempts,
+		textErrorCode, string(apperr.Code(sendErr)),
+	}
+
+	if out.kind == outcomeRetried {
+		r.logger.WithContext(ctx).
+			Warn(msgRetried, append(fields, textNextAttemptAt, out.next)...)
+
+		return
+	}
+
+	r.logger.WithContext(ctx).Error(msgParked, append(fields, textReason, out.reason)...)
 }
 
 // backoff is min(BaseBackoff·2^attempts, MaxBackoff), computed without overflow.
