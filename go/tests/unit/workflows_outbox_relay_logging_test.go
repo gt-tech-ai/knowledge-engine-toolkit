@@ -98,6 +98,10 @@ func (c *logCapture) leaks(needle string) bool {
 	return false
 }
 
+// relayLogFinalizedRows is how many rows the mixed batch finalizes (one retry, one
+// park), so how many times the relay asks for a context logger.
+const relayLogFinalizedRows = 2
+
 // TestRelay_LogsRetryAtWarnAndParkAtErrorWithoutTheErrorText tests the relay's
 // failure log lines.
 //
@@ -130,7 +134,7 @@ func TestRelay_LogsRetryAtWarnAndParkAtErrorWithoutTheErrorText(t *testing.T) {
 	store.EXPECT().Retry(gomock.Any(), young.ID, next, sendErr.Error()).Return(nil)
 	store.EXPECT().Park(gomock.Any(), exhausted.ID, sendErr.Error()).Return(nil)
 
-	logger.EXPECT().WithContext(gomock.Any()).Return(logger).Times(2)
+	logger.EXPECT().WithContext(gomock.Any()).Return(logger).Times(relayLogFinalizedRows)
 	logger.EXPECT().
 		Warn(relayLogMsgRetried,
 			textLane, textAudit,
@@ -206,6 +210,7 @@ func TestRelay_LogsOutcomesOnlyOnceTheyCommit(t *testing.T) {
 			Times(1)
 
 		cfg := relayConfig(relayLogSendBatch, 1, relayLogMaxAttempts)
+
 		cfg.ParkOnPermanent = true
 
 		relay := outbox.NewRelay(

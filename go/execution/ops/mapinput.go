@@ -119,13 +119,14 @@ func (o *mapOp[E]) declares(key string, access flagAccess) bool {
 // duration flag), as CodeInvalidInput naming the flag; nil when every value fits. It
 // does not change in.
 func (o *mapOp[E]) invalid(in map[string]any) error {
-	for i := range o.flags {
-		value, sent := in[o.flags[i].FlagField()]
+	for idx := range o.flags {
+		value, sent := in[o.flags[idx].FlagField()]
 		if !sent {
 			continue
 		}
 
-		if _, err := coerce(&o.flags[i], value); err != nil {
+		_, err := coerce(&o.flags[idx], value)
+		if err != nil {
 			return err
 		}
 	}
@@ -147,16 +148,17 @@ func (o *mapOp[E]) Run(
 			"operation %q: input is %T, want *map[string]any", o.desc.Name, input))
 	}
 
-	cp := make(map[string]any, len(*lookup))
-	maps.Copy(cp, *lookup)
+	filled := make(map[string]any, len(*lookup))
+	maps.Copy(filled, *lookup)
 
-	if err := FillInput(o.flags, o.args, cp); err != nil {
+	err := FillInput(o.flags, o.args, filled)
+	if err != nil {
 		return apperr.Wrap(
 			err, apperr.CodeInvalidInput, fmt.Sprintf("operation %q", o.desc.Name),
 		)
 	}
 
-	return o.run(ctx, cp, o.env, obs)
+	return o.run(ctx, filled, o.env, obs)
 }
 
 // FillInput puts every key the caller omitted into in — a flag's default, else its type's
@@ -174,8 +176,9 @@ func (o *mapOp[E]) Run(
 // is already rounded by the decoder's float64 before FillInput sees it, which no check
 // here can detect.
 func FillInput(flags []types.FlagSpec, args types.ArgSpec, lookup map[string]any) error {
-	for i := range flags {
-		if err := fillFlag(&flags[i], lookup); err != nil {
+	for idx := range flags {
+		err := fillFlag(&flags[idx], lookup)
+		if err != nil {
 			return err
 		}
 	}
@@ -276,15 +279,7 @@ func coerce(flagSpec *types.FlagSpec, value any) (any, error) {
 	switch amount := value.(type) {
 	case float64:
 		if flagSpec.Type == types.FlagInt {
-			whole, ok := WholeInt(amount)
-			if !ok {
-				return nil, apperr.New(apperr.CodeInvalidInput, fmt.Sprintf(
-					"flag %q: %v is not a whole number in the int range",
-					flagSpec.FlagField(), amount,
-				))
-			}
-
-			return whole, nil
+			return wholeFlag(flagSpec, amount)
 		}
 	case []any:
 		if types.IsListFlag(flagSpec.Type) {
@@ -297,6 +292,20 @@ func coerce(flagSpec *types.FlagSpec, value any) (any, error) {
 	return value, nil
 }
 
+// wholeFlag is amount as an int for an int flag; a fractional, non-finite or
+// out-of-range amount is CodeInvalidInput naming the flag.
+func wholeFlag(flagSpec *types.FlagSpec, amount float64) (any, error) {
+	whole, ok := WholeInt(amount)
+	if !ok {
+		return nil, apperr.New(apperr.CodeInvalidInput, fmt.Sprintf(
+			"flag %q: %v is not a whole number in the int range",
+			flagSpec.FlagField(), amount,
+		))
+	}
+
+	return whole, nil
+}
+
 // stringItems renders each list item as a string.
 func stringItems(items []any) []string {
 	out := make([]string, 0, len(items))
@@ -307,20 +316,20 @@ func stringItems(items []any) []string {
 	return out
 }
 
-// flagDefault is f's declared default, else the zero of its type; a declared default its
-// type cannot hold exactly is CodeInvalidInput naming the flag's default.
-func flagDefault(f *types.FlagSpec) (any, error) {
-	if f.Default != nil {
-		def, err := coerce(f, f.Default)
+// flagDefault is flagSpec's declared default, else the zero of its type; a declared
+// default its type cannot hold exactly is CodeInvalidInput naming the flag's default.
+func flagDefault(flagSpec *types.FlagSpec) (any, error) {
+	if flagSpec.Default != nil {
+		def, err := coerce(flagSpec, flagSpec.Default)
 		if err != nil {
 			return nil, apperr.Wrap(err, apperr.CodeInvalidInput,
-				fmt.Sprintf("flag %q default", f.FlagField()))
+				fmt.Sprintf("flag %q default", flagSpec.FlagField()))
 		}
 
 		return def, nil
 	}
 
-	switch f.Type {
+	switch flagSpec.Type {
 	case types.FlagString:
 		return "", nil
 	case types.FlagInt:

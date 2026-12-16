@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
-
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/execution/ops"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/fixtures"
@@ -102,6 +101,12 @@ const (
 	// lossyWholeDefault is a whole float64 default an int flag reads as 3.
 	lossyWholeDefault = 3.0
 
+	// lossyWholeInt is lossyWhole read as an int.
+	lossyWholeInt = 2
+
+	// lossyWholeDefaultInt is lossyWholeDefault read as an int.
+	lossyWholeDefaultInt = 3
+
 	// lossyInt64 is an int64 value that passes through unchanged.
 	lossyInt64 = int64(7)
 
@@ -140,15 +145,75 @@ func lossyFlag(field, flagType string, def any) types.FlagSpec {
 //   - an int flag refuses 1.5, -2.5, 1e19 and NaN with CodeInvalidInput naming the
 //     field, reads 2.0 as the int 2 and keeps an int64 unchanged
 //   - a duration flag refuses 1.5 ns and reads 1.5e9 as 1.5 s
-//   - an int default of 1.5 is refused naming the default; a default of 3.0 reads as 3
 func TestOps_FillInputRefusesALossyNumber(t *testing.T) {
 	t.Parallel()
 
-	refused := []struct {
-		value any
-		name  string
-		flag  types.FlagSpec
-	}{
+	for _, testCase := range lossyRefusals() {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			field := testCase.flag.FlagField()
+			input := map[string]any{field: testCase.value}
+			err := ops.FillInput([]types.FlagSpec{testCase.flag}, noArgs(), input)
+			require.Error(t, err)
+			assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), err.Error())
+			assert.Contains(t, err.Error(), field)
+		})
+	}
+
+	accepted := map[string]any{
+		lossyIntField:      lossyWhole,
+		lossyCountField:    lossyInt64,
+		lossyDurationField: lossyNanos,
+	}
+	require.NoError(t, ops.FillInput([]types.FlagSpec{
+		lossyFlag(lossyIntField, types.FlagInt, nil),
+		lossyFlag(lossyCountField, types.FlagInt, nil),
+		lossyFlag(lossyDurationField, types.FlagDuration, nil),
+	}, noArgs(), accepted))
+	assert.Equal(t, lossyWholeInt, accepted[lossyIntField])
+	assert.Equal(t, lossyInt64, accepted[lossyCountField])
+	assert.Equal(t, 1500*time.Millisecond, accepted[lossyDurationField])
+}
+
+// TestOps_FillInputRefusesALossyDefault tests that FillInput refuses a declared default
+// its flag cannot hold exactly.
+//
+// Why this test is important:
+//   - A YAML default of 1.5 for an int flag would otherwise run every call with a
+//     truncated 1 nobody declared.
+//
+// What it tests:
+//   - an int default of 1.5 is refused naming the default; a default of 3.0 reads as 3
+func TestOps_FillInputRefusesALossyDefault(t *testing.T) {
+	t.Parallel()
+
+	err := ops.FillInput(
+		[]types.FlagSpec{lossyFlag(lossyIntField, types.FlagInt, lossyHalf)},
+		noArgs(), map[string]any{},
+	)
+	require.Error(t, err)
+	assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), err.Error())
+	assert.Contains(t, err.Error(), "default")
+
+	withDefault := map[string]any{}
+	require.NoError(t, ops.FillInput(
+		[]types.FlagSpec{lossyFlag(lossyIntField, types.FlagInt, lossyWholeDefault)},
+		noArgs(), withDefault,
+	))
+	assert.Equal(t, lossyWholeDefaultInt, withDefault[lossyIntField])
+}
+
+// lossyRefusal is one number a flag cannot hold exactly.
+type lossyRefusal struct {
+	value any
+	name  string
+	flag  types.FlagSpec
+}
+
+// lossyRefusals are the numbers an int or duration flag refuses.
+func lossyRefusals() []lossyRefusal {
+	return []lossyRefusal{
 		{
 			name: "int fraction", flag: lossyFlag(lossyIntField, types.FlagInt, nil),
 			value: lossyHalf,
@@ -172,48 +237,6 @@ func TestOps_FillInputRefusesALossyNumber(t *testing.T) {
 			value: lossyHalf,
 		},
 	}
-	for _, tc := range refused {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			field := tc.flag.FlagField()
-			err := ops.FillInput([]types.FlagSpec{tc.flag}, noArgs(), map[string]any{
-				field: tc.value,
-			})
-			require.Error(t, err)
-			assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), err.Error())
-			assert.Contains(t, err.Error(), field)
-		})
-	}
-
-	accepted := map[string]any{
-		lossyIntField:      lossyWhole,
-		lossyCountField:    lossyInt64,
-		lossyDurationField: lossyNanos,
-	}
-	require.NoError(t, ops.FillInput([]types.FlagSpec{
-		lossyFlag(lossyIntField, types.FlagInt, nil),
-		lossyFlag(lossyCountField, types.FlagInt, nil),
-		lossyFlag(lossyDurationField, types.FlagDuration, nil),
-	}, noArgs(), accepted))
-	assert.Equal(t, 2, accepted[lossyIntField])
-	assert.Equal(t, lossyInt64, accepted[lossyCountField])
-	assert.Equal(t, 1500*time.Millisecond, accepted[lossyDurationField])
-
-	err := ops.FillInput(
-		[]types.FlagSpec{lossyFlag(lossyIntField, types.FlagInt, lossyHalf)},
-		noArgs(), map[string]any{},
-	)
-	require.Error(t, err)
-	assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), err.Error())
-	assert.Contains(t, err.Error(), "default")
-
-	withDefault := map[string]any{}
-	require.NoError(t, ops.FillInput(
-		[]types.FlagSpec{lossyFlag(lossyIntField, types.FlagInt, lossyWholeDefault)},
-		noArgs(), withDefault,
-	))
-	assert.Equal(t, 3, withDefault[lossyIntField])
 }
 
 // TestOps_WholeInt tests the bounds of the whole-number check.
@@ -228,17 +251,17 @@ func TestOps_FillInputRefusesALossyNumber(t *testing.T) {
 func TestOps_WholeInt(t *testing.T) {
 	t.Parallel()
 
-	got, ok := ops.WholeInt(lossyMinInt)
-	assert.True(t, ok)
+	got, fits := ops.WholeInt(lossyMinInt)
+	assert.True(t, fits)
 	assert.Equal(t, math.MinInt, got)
 
 	for _, value := range []any{lossyTwoTo63, math.Inf(1), "3"} {
-		_, ok = ops.WholeInt(value)
-		assert.False(t, ok, value)
+		_, fits = ops.WholeInt(value)
+		assert.False(t, fits, value)
 	}
 
-	got, ok = ops.WholeInt(lossyWantInt)
-	assert.True(t, ok)
+	got, fits = ops.WholeInt(lossyWantInt)
+	assert.True(t, fits)
 	assert.Equal(t, lossyWantInt, got)
 }
 

@@ -376,7 +376,7 @@ func defineSpecFlag(flagSet *pflag.FlagSet, flagSpec *types.FlagSpec) error {
 func intDefault(flagSpec *types.FlagSpec) (int, error) {
 	switch flagSpec.Default.(type) {
 	case int, int64, float64:
-		n, ok := ops.WholeInt(flagSpec.Default)
+		whole, ok := ops.WholeInt(flagSpec.Default)
 		if !ok {
 			return 0, apperr.New(apperr.CodeInvalidInput, fmt.Sprintf(
 				"flag %q default: %v is not a whole number",
@@ -384,7 +384,7 @@ func intDefault(flagSpec *types.FlagSpec) (int, error) {
 			))
 		}
 
-		return n, nil
+		return whole, nil
 	default:
 		return 0, nil
 	}

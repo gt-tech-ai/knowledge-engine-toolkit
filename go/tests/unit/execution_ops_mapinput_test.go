@@ -236,6 +236,7 @@ func TestExecutionOps_MapInputRefusesALossyNumberBeforeTheRun(t *testing.T) {
 		_ context.Context, in map[string]any, _ struct{}, _ interfaces.ExecutionObserver,
 	) error {
 		calls++
+
 		got = in[textSeed]
 
 		return nil
@@ -256,7 +257,7 @@ func TestExecutionOps_MapInputRefusesALossyNumberBeforeTheRun(t *testing.T) {
 	in, err := ops.Decode(operation, []byte(`{"seed":2}`))
 	require.NoError(t, err)
 	require.NoError(t, operation.Run(t.Context(), in, nil))
-	assert.Equal(t, 2, got)
+	assert.Equal(t, lossyWholeInt, got)
 
 	err = operation.Run(t.Context(), &map[string]any{textSeed: lossyHalf}, nil)
 	require.Error(t, err)

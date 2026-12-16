@@ -56,12 +56,13 @@ func TestTransportMcpCallTool_RefusesAFractionalIntegerInput(t *testing.T) {
 				}),
 			}, stdx.Zero[types.ArgSpec](), func(
 				_ context.Context,
-				in map[string]any,
+				input map[string]any,
 				_ opsEnv,
 				_ interfaces.ExecutionObserver,
 			) error {
 				ran++
-				rate = in[lossyIntField]
+
+				rate = input[lossyIntField]
 
 				return nil
 			}),
@@ -75,20 +76,8 @@ func TestTransportMcpCallTool_RefusesAFractionalIntegerInput(t *testing.T) {
 	require.NoError(t, err)
 
 	clientSession := connectMCP(t, srv)
-	call := func(value any) *sdkmcp.CallToolResult {
-		res, callErr := clientSession.CallTool(
-			context.Background(),
-			fixtures.BuildRef(func(row *sdkmcp.CallToolParams) {
-				row.Name = mcpDrainOp
-				row.Arguments = map[string]any{lossyIntField: value}
-			}),
-		)
-		require.NoError(t, callErr)
 
-		return res
-	}
-
-	res := call(lossyHalf)
+	res := callDrain(t, clientSession, lossyHalf)
 	assert.True(t, res.IsError)
 
 	text := toolText(t, res)
@@ -96,8 +85,28 @@ func TestTransportMcpCallTool_RefusesAFractionalIntegerInput(t *testing.T) {
 	assert.Contains(t, text, lossyIntField)
 	assert.Zero(t, ran)
 
-	res = call(lossyWhole)
+	res = callDrain(t, clientSession, lossyWhole)
 	assert.False(t, res.IsError, toolText(t, res))
 	assert.Equal(t, 1, ran)
-	assert.Equal(t, 2, rate)
+	assert.Equal(t, lossyWholeInt, rate)
+}
+
+// callDrain calls the drain tool with value as its integer input.
+func callDrain(
+	t *testing.T,
+	clientSession *sdkmcp.ClientSession,
+	value any,
+) *sdkmcp.CallToolResult {
+	t.Helper()
+
+	res, err := clientSession.CallTool(
+		context.Background(),
+		fixtures.BuildRef(func(row *sdkmcp.CallToolParams) {
+			row.Name = mcpDrainOp
+			row.Arguments = map[string]any{lossyIntField: value}
+		}),
+	)
+	require.NoError(t, err)
+
+	return res
 }

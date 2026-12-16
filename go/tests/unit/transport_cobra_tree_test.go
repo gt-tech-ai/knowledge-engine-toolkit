@@ -158,6 +158,9 @@ func treeRegistry(t *testing.T, got *treeGot) *ops.Registry {
 	return reg
 }
 
+// textGroup is the command group the tree tests nest their commands under.
+const textGroup = "grp"
+
 // TestTransportCobra_Tree tests a command tree built from data.
 //
 // Why this test is important:
@@ -686,7 +689,7 @@ func TestTransportCobra_TreeDurationDefault(t *testing.T) {
 	root, err := opscobra.Tree(fixtures.BuildRef(func(row *types.CommandSpec) {
 		row.Use = textApp
 		row.Commands = []types.CommandSpec{fixtures.Build(func(row *types.CommandSpec) {
-			row.Use = "grp"
+			row.Use = textGroup
 			row.Flags = []types.FlagSpec{
 				fixtures.Build(func(row *types.FlagSpec) {
 					row.Name = textWait
@@ -698,7 +701,7 @@ func TestTransportCobra_TreeDurationDefault(t *testing.T) {
 	}), nil, stdx.Zero[opscobra.Options]())
 	require.NoError(t, err)
 
-	grp, _, err := root.Find([]string{"grp"})
+	grp, _, err := root.Find([]string{textGroup})
 	require.NoError(t, err)
 
 	f := grp.Flags().Lookup(textWait)
@@ -854,7 +857,7 @@ func cobraIntDefaultTree(def any) (*spf.Command, error) {
 	return opscobra.Tree(fixtures.BuildRef(func(row *types.CommandSpec) {
 		row.Use = textApp
 		row.Commands = []types.CommandSpec{fixtures.Build(func(row *types.CommandSpec) {
-			row.Use = "grp"
+			row.Use = textGroup
 			row.Flags = []types.FlagSpec{
 				fixtures.Build(func(row *types.FlagSpec) {
 					row.Name = lossyIntField
@@ -882,7 +885,7 @@ func TestTransportCobra_TreeIntDefault(t *testing.T) {
 	root, err := cobraIntDefaultTree(lossyWholeDefault)
 	require.NoError(t, err)
 
-	grp, _, err := root.Find([]string{"grp"})
+	grp, _, err := root.Find([]string{textGroup})
 	require.NoError(t, err)
 
 	f := grp.Flags().Lookup(lossyIntField)
