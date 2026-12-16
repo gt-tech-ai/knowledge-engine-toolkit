@@ -4,6 +4,17 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [Unreleased]
+
+### Fixed
+
+- Go: the outbox relay logs each retried row at warn (`outbox relay: delivery failed, retry
+  scheduled`) and each parked row at error (`outbox relay: delivery failed, row parked`) once
+  the row's finalize commits, with `lane`, `outbox_id`, `attempt`, `max_attempts` and
+  `error_code` (plus `next_attempt_at` or `reason`). A line never carries the payload or the
+  error text; the row's `last_error` keeps it. Before, a failed delivery wrote no log line.
+  Go-only; the gap is recorded in `ARCHITECTURE.md`.
+
 ## [0.0.107] - 2026-12-15
 
 ### Added

@@ -705,7 +705,11 @@ saga: it claims a batch in one transaction, sends it in `SendBatch` chunks under
 bound with no transaction open, and finalizes each row in its own transaction by its own outcome:
 sent, retried at `now + FullJitter(min(Base·2^attempts, Max))`, or parked on its `MaxAttempts`th
 attempt (`outbox_{sent,retried,parked}_total`, `outbox_depth`, `outbox_lag_seconds`
-by lane). With `ParkOnPermanent` a permanent failure parks the row at once; a run cancelled mid-send
+by lane). Once its finalize commits, a retried row logs `outbox relay: delivery failed, retry
+scheduled` at warn and a parked row `outbox relay: delivery failed, row parked` at error, each with
+`lane`, `outbox_id`, `attempt`, `max_attempts` and `error_code` (a retry adds `next_attempt_at`, a
+park its `reason`: `attempts_exhausted` or `permanent_error`); neither carries the payload or the
+error text, which stay in the row's `last_error`. With `ParkOnPermanent` a permanent failure parks the row at once; a run cancelled mid-send
 leaves its unfinished rows leased for the next claim. With a `DrainBudget` (default 0: one claim per
 run) a run claims again while claims come back full, until the budget elapses, the context ends or a
 pass fails, and `outbox_relay_passes` records the claims per run by lane. `outbox_delivery_seconds`
@@ -1891,6 +1895,10 @@ one.
 `DeadLetterRedriver` (`core/interfaces`, `clients/messaging` `NewRedriverFromConfig`, the `sqs`
 and `memory` `Redriver`) is Go-only: operators drive it from a Go CLI, and no Python worker
 replays a queue.
+
+The transactional outbox (`stores/outbox`, `repos/outbox`, `workflows/outbox`, `clients/outbox`,
+`clients/outboxwake`) is Go-only: `techai-webutils` has no outbox store, relay or sink, so the
+relay's retry and park log lines have no Python counterpart.
 
 ### Go parity gap
 
