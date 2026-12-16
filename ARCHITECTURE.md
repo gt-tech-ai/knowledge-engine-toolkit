@@ -1864,7 +1864,13 @@ CLIs), so each one does not re-walk the tree or re-implement a runner.
 - **Operations.** `execution/ops` registers typed operations once (descriptor data plus a
   `Builder`; `ops.Func` reflects the input schema from the input type) and admits them per
   front-end by an `ExposurePolicy` (safety-class ceiling, lifecycles, allow and deny lists); it
-  runs one at a time, each under recovery → timeout → logging → code mapping.
+  runs one at a time, each under recovery → timeout → logging → code mapping. A map input's
+  flag values are coerced to their flag's type: a number an `int` or `duration` flag cannot
+  hold exactly (a fraction, a non-finite value, or one outside the `int` range) is
+  `CodeInvalidInput` naming the flag, refused at `ops.Decode` before a run starts and again in
+  `Run`, never truncated (`ops.WholeInt` is the one check; the CLI reads an `int` default
+  through it too). A JSON integer above 2^53 is already rounded by the `float64` decode,
+  which no check can detect.
   `execution/runs` tracks background runs of long-running operations. Front-ends:
   `transport/cobra` (a command whose flags come from the input's `flag` and `arg` tags),
   `transport/mcp` (one MCP tool per admitted operation plus `runs.status|result|cancel|list`;

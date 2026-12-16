@@ -341,7 +341,11 @@ func defineSpecFlag(flagSet *pflag.FlagSet, flagSpec *types.FlagSpec) error {
 		s := stdx.As[string](def)
 		flagSet.StringP(flagSpec.Name, flagSpec.Short, s, flagSpec.Usage)
 	case types.FlagInt:
-		n := stdx.As[int](def)
+		n, err := intDefault(flagSpec)
+		if err != nil {
+			return err
+		}
+
 		flagSet.IntP(flagSpec.Name, flagSpec.Short, n, flagSpec.Usage)
 	case types.FlagStrings:
 		flagSet.StringSliceP(flagSpec.Name, flagSpec.Short, strs(def), flagSpec.Usage)
@@ -363,6 +367,26 @@ func defineSpecFlag(flagSet *pflag.FlagSet, flagSpec *types.FlagSpec) error {
 	}
 
 	return nil
+}
+
+// intDefault reads an int flag's default the way ops.FillInput does: a number goes
+// through ops.WholeInt, so a YAML 3.0 (decoded as a float64) is 3, and a fractional or
+// out-of-range number is CodeInvalidInput naming the flag. A nil or non-number default
+// is 0.
+func intDefault(flagSpec *types.FlagSpec) (int, error) {
+	switch flagSpec.Default.(type) {
+	case int, int64, float64:
+		n, ok := ops.WholeInt(flagSpec.Default)
+		if !ok {
+			return 0, apperr.New(apperr.CodeInvalidInput, fmt.Sprintf(
+				"flag %s default: %v is not a whole number", flagSpec.Name, flagSpec.Default,
+			))
+		}
+
+		return n, nil
+	default:
+		return 0, nil
+	}
 }
 
 // durationDefault parses a duration flag's default; a non-string default is zero.

@@ -848,3 +848,50 @@ const (
 	// textEnvFlag is the literal "--env".
 	textEnvFlag = "--env"
 )
+
+// cobraIntDefaultTree builds a one-flag tree whose int flag "rate" defaults to def.
+func cobraIntDefaultTree(def any) (*spf.Command, error) {
+	return opscobra.Tree(fixtures.BuildRef(func(row *types.CommandSpec) {
+		row.Use = textApp
+		row.Commands = []types.CommandSpec{fixtures.Build(func(row *types.CommandSpec) {
+			row.Use = "grp"
+			row.Flags = []types.FlagSpec{
+				fixtures.Build(func(row *types.FlagSpec) {
+					row.Name = lossyIntField
+					row.Type = types.FlagInt
+					row.Default = def
+				}),
+			}
+		})}
+	}), nil, stdx.Zero[opscobra.Options]())
+}
+
+// TestTransportCobra_TreeIntDefault tests how the CLI reads an int flag's default.
+//
+// Why this test is important:
+//   - YAML decodes 3.0 as a float64; read as anything but 3, the CLI and an MCP call of
+//     the same operation run with different defaults, and a fractional default would
+//     silently truncate on one front-end and not the other
+//
+// What it tests:
+//   - a default of 3.0 is the CLI default "3", unchanged by the caller
+//   - a default of 1.5 makes Tree fail with CodeInvalidInput naming the flag
+func TestTransportCobra_TreeIntDefault(t *testing.T) {
+	t.Parallel()
+
+	root, err := cobraIntDefaultTree(lossyWholeDefault)
+	require.NoError(t, err)
+
+	grp, _, err := root.Find([]string{"grp"})
+	require.NoError(t, err)
+
+	f := grp.Flags().Lookup(lossyIntField)
+	require.NotNil(t, f)
+	assert.Equal(t, "3", f.DefValue)
+	assert.False(t, f.Changed)
+
+	_, err = cobraIntDefaultTree(lossyHalf)
+	require.Error(t, err)
+	assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), err.Error())
+	assert.Contains(t, err.Error(), lossyIntField)
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"time"
 
@@ -113,8 +114,28 @@ func (o *mapOp[E]) declares(key string, access flagAccess) bool {
 	return false
 }
 
-// Run executes the operation; an input that is not a *map[string]any is
-// CodeInvalidInput.
+// invalid returns the first sent, declared flag of in, in declared order, whose value
+// its flag's type cannot hold exactly (a fractional or out-of-range number for an int or
+// duration flag), as CodeInvalidInput naming the flag; nil when every value fits. It
+// does not change in.
+func (o *mapOp[E]) invalid(in map[string]any) error {
+	for i := range o.flags {
+		value, sent := in[o.flags[i].FlagField()]
+		if !sent {
+			continue
+		}
+
+		if _, err := coerce(&o.flags[i], value); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// Run executes the operation; an input that is not a *map[string]any, or one with a
+// number its flag cannot hold exactly, is CodeInvalidInput and the operation does not
+// run.
 func (o *mapOp[E]) Run(
 	ctx context.Context,
 	input any,
@@ -129,7 +150,9 @@ func (o *mapOp[E]) Run(
 	cp := make(map[string]any, len(*lookup))
 	maps.Copy(cp, *lookup)
 
-	FillInput(o.flags, o.args, cp)
+	if err := FillInput(o.flags, o.args, cp); err != nil {
+		return apperr.Wrap(err, apperr.CodeInvalidInput, fmt.Sprintf("operation %q", o.desc.Name))
+	}
 
 	return o.run(ctx, cp, o.env, obs)
 }
@@ -140,9 +163,19 @@ func (o *mapOp[E]) Run(
 // every input the command declares, typed the same whichever front-end sent it. A
 // composite that runs an operation's procedure directly, outside its MapInput operation,
 // fills the same way so the procedure sees every declared input.
-func FillInput(flags []types.FlagSpec, args types.ArgSpec, lookup map[string]any) {
+//
+// A number an int or duration flag cannot hold exactly (a fraction, a non-finite value,
+// or one outside the int range), sent or declared as the flag's default, is
+// CodeInvalidInput naming the flag, as the CLI's flag parser refuses it; it is never
+// truncated. Flags fill in declared order and the first such error returns, leaving
+// lookup partly filled, so a caller discards lookup on error. A JSON integer above 2^53
+// is already rounded by the decoder's float64 before FillInput sees it, which no check
+// here can detect.
+func FillInput(flags []types.FlagSpec, args types.ArgSpec, lookup map[string]any) error {
 	for i := range flags {
-		fillFlag(&flags[i], lookup)
+		if err := fillFlag(&flags[i], lookup); err != nil {
+			return err
+		}
 	}
 
 	for _, n := range args.Names {
@@ -152,18 +185,33 @@ func FillInput(flags []types.FlagSpec, args types.ArgSpec, lookup map[string]any
 	if args.Rest != "" {
 		setIfAbsent(lookup, args.Rest, []string{})
 	}
+
+	return nil
 }
 
-// fillFlag coerces a supplied flag, or sets its default.
-func fillFlag(flagSpec *types.FlagSpec, lookup map[string]any) {
+// fillFlag coerces a supplied flag, or sets its default; a value or default the flag's
+// type cannot hold exactly is CodeInvalidInput.
+func fillFlag(flagSpec *types.FlagSpec, lookup map[string]any) error {
 	value, ok := lookup[flagSpec.FlagField()]
 	if !ok {
-		lookup[flagSpec.FlagField()] = flagDefault(flagSpec)
+		def, err := flagDefault(flagSpec)
+		if err != nil {
+			return err
+		}
 
-		return
+		lookup[flagSpec.FlagField()] = def
+
+		return nil
 	}
 
-	lookup[flagSpec.FlagField()] = coerce(flagSpec.Type, value)
+	coerced, err := coerce(flagSpec, value)
+	if err != nil {
+		return err
+	}
+
+	lookup[flagSpec.FlagField()] = coerced
+
+	return nil
 }
 
 // setIfAbsent sets key only when in has no value for it.
@@ -173,28 +221,67 @@ func setIfAbsent(in map[string]any, key string, value any) {
 	}
 }
 
+// WholeInt returns value as an int when it holds a whole number the int range can hold
+// exactly: an int; an int64 in the int range; or a float64 that is finite, has no
+// fraction, and lies in [math.MinInt, math.MaxInt]. Anything else, any other type
+// included, is (0, false). A JSON number arrives as a float64, so this is the check that
+// keeps a fractional or out-of-range number from being truncated into an int. A JSON
+// integer above 2^53 is already rounded by that float64 decode, which WholeInt cannot
+// detect.
+func WholeInt(value any) (int, bool) {
+	switch number := value.(type) {
+	case int:
+		return number, true
+	case int64:
+		if int64(int(number)) != number {
+			return 0, false
+		}
+
+		return int(number), true
+	case float64:
+		// float64(math.MaxInt) rounds up to 2^63, so the upper bound is exclusive.
+		if math.IsNaN(number) || math.IsInf(number, 0) || math.Trunc(number) != number ||
+			number < math.MinInt || number >= -float64(math.MinInt) {
+			return 0, false
+		}
+
+		return int(number), true
+	default:
+		return 0, false
+	}
+}
+
 // coerce converts a JSON-decoded value to the Go type the flag's type binds (int, a
 // time.Duration from nanoseconds or its text, []string); any other value is returned as
-// sent.
-func coerce(flagType string, value any) any {
-	if flagType == types.FlagDuration {
-		return duration(value)
+// sent. A float64 an int or duration flag cannot hold exactly is CodeInvalidInput naming
+// the flag, as the CLI's flag parser refuses it; an int or int64 passes unchanged.
+func coerce(flagSpec *types.FlagSpec, value any) (any, error) {
+	if flagSpec.Type == types.FlagDuration {
+		return duration(flagSpec.FlagField(), value)
 	}
 
 	switch amount := value.(type) {
 	case float64:
-		if flagType == types.FlagInt {
-			return int(amount)
+		if flagSpec.Type == types.FlagInt {
+			whole, ok := WholeInt(amount)
+			if !ok {
+				return nil, apperr.New(apperr.CodeInvalidInput, fmt.Sprintf(
+					"flag %q: %v is not a whole number in the int range",
+					flagSpec.FlagField(), amount,
+				))
+			}
+
+			return whole, nil
 		}
 	case []any:
-		if types.IsListFlag(flagType) {
-			return stringItems(amount)
+		if types.IsListFlag(flagSpec.Type) {
+			return stringItems(amount), nil
 		}
 	default:
 		// No other value changes the outcome.
 	}
 
-	return value
+	return value, nil
 }
 
 // stringItems renders each list item as a string.
@@ -207,46 +294,61 @@ func stringItems(items []any) []string {
 	return out
 }
 
-// flagDefault is f's declared default, else the zero of its type.
-func flagDefault(f *types.FlagSpec) any {
+// flagDefault is f's declared default, else the zero of its type; a declared default its
+// type cannot hold exactly is CodeInvalidInput naming the flag's default.
+func flagDefault(f *types.FlagSpec) (any, error) {
 	if f.Default != nil {
-		return coerce(f.Type, f.Default)
+		def, err := coerce(f, f.Default)
+		if err != nil {
+			return nil, apperr.Wrap(err, apperr.CodeInvalidInput,
+				fmt.Sprintf("flag %q default", f.FlagField()))
+		}
+
+		return def, nil
 	}
 
 	switch f.Type {
 	case types.FlagString:
-		return ""
+		return "", nil
 	case types.FlagInt:
-		return 0
+		return 0, nil
 	case types.FlagStrings, types.FlagStringArray:
-		return []string{}
+		return []string{}, nil
 	case types.FlagDuration:
-		return time.Duration(0)
+		return time.Duration(0), nil
 	default:
-		return false
+		return false, nil
 	}
 }
 
 // duration is v as a time.Duration: a number is nanoseconds, a string its text ("2m");
-// any other value, or unparseable text, is returned as sent.
-func duration(value any) any {
+// any other value, or unparseable text, is returned as sent. A float64 that is not a
+// whole number of nanoseconds in the int range is CodeInvalidInput naming field.
+func duration(field string, value any) (any, error) {
 	switch count := value.(type) {
 	case float64:
-		return time.Duration(count)
+		nanos, ok := WholeInt(count)
+		if !ok {
+			return nil, apperr.New(apperr.CodeInvalidInput, fmt.Sprintf(
+				"flag %q: %v is not a whole number of nanoseconds", field, count,
+			))
+		}
+
+		return time.Duration(nanos), nil
 	case int64:
-		return time.Duration(count)
+		return time.Duration(count), nil
 	case int:
-		return time.Duration(count)
+		return time.Duration(count), nil
 	case string:
 		d, err := time.ParseDuration(count)
 		if err == nil {
-			return d
+			return d, nil
 		}
 	default:
 		// No other value changes the outcome.
 	}
 
-	return value
+	return value, nil
 }
 
 // MapSchema returns the closed object schema of a map input: one property per flag

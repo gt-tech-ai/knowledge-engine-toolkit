@@ -14,6 +14,22 @@ All notable changes to this project are recorded here. The format follows
   `error_code` (plus `next_attempt_at` or `reason`). A line never carries the payload or the
   error text; the row's `last_error` keeps it. Before, a failed delivery wrote no log line.
   Go-only; the gap is recorded in `ARCHITECTURE.md`.
+- Go: a fractional, non-finite or out-of-range number for an `int` or `duration` flag of a
+  map input is refused with `CodeInvalidInput` naming the flag, at `ops.Decode` (so an MCP
+  tool call or a cron job never starts) and at `Run`, instead of being truncated toward zero.
+  An `int` flag's default goes through the same check: the CLI reads a YAML `3.0` default as
+  3 (it read 0), and a `1.5` default fails the tree build. A JSON integer above 2^53 is
+  already rounded by the `float64` decode, which the check cannot detect.
+
+### Added
+
+- Go: `ops.WholeInt(value) (int, bool)`, the whole-number check every front-end's `int`
+  input goes through.
+
+### Changed
+
+- Go: `ops.FillInput` returns an error (`CodeInvalidInput` for a number its flag cannot hold
+  exactly), which a caller must check; on error the partly filled map is discarded.
 
 ## [0.0.107] - 2026-12-15
 
