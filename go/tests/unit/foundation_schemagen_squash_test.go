@@ -40,6 +40,7 @@ func squashDocsConfig(schemaDir string, goDirs ...string) schemagen.DocsConfig {
 const squashEdgeSource = "package cfg\n\n" +
 	"import (\n" +
 	"\t\"example.com/schema/relay\"\n" +
+	"\totherrelay \"example.com/other/relay\"\n" +
 	"\t\"example.com/vendor/vendorcfg\"\n" +
 	")\n\n" +
 	"// Root is the root config.\n" +
@@ -57,7 +58,12 @@ const squashEdgeSource = "package cfg\n\n" +
 	"\tOpaque vendorcfg.Other `mapstructure:\",squash\"`\n\n" +
 	"\t// Keyed stays one key.\n" +
 	"\tKeyed extras `mapstructure:\"keyed\" yaml:\",inline\"`\n\n" +
-	"\t*relay.Section `mapstructure:\",squash\"`\n" +
+	"\t*relay.Section `mapstructure:\",squash\"`\n\n" +
+	"\tForeign otherrelay.Section `mapstructure:\",squash\"`\n\n" +
+	"\t// Quoted is quoted.\n" +
+	"\tQuoted int \"mapstructure:\\\"quoted\\\"\"\n\n" +
+	"\t// Pool is embedded under a key.\n" +
+	"\t*pool `mapstructure:\"spare_pool\"`\n" +
 	"}\n\n" +
 	"type budget struct {\n" +
 	"\t// Calls caps calls.\n" +
@@ -95,6 +101,10 @@ const squashEdgeSource = "package cfg\n\n" +
 	"func DefaultRoot() Root {\n" +
 	"\treturn Root{Name: \"svc\", Budget: budget{Calls: 30}}\n" +
 	"}\n\n" +
+	"// DefaultPool is the pool default.\n" +
+	"func DefaultPool() pool {\n" +
+	"\treturn pool{Size: 10}\n" +
+	"}\n\n" +
 	"// DefaultBudget is the budget default.\n" +
 	"func DefaultBudget() budget {\n" +
 	"\treturn budget{Calls: 5, Tokens: 10}\n" +
@@ -118,8 +128,13 @@ const squashEdgeSource = "package cfg\n\n" +
 //   - a field with a mapstructure name and a yaml inline option stays one keyed row
 //   - a type outside the documented directories and a self-referencing squash render one
 //     (inline) row with the field's own doc comment
-//   - a flattened row's default comes from the parent's literal (30) over the inner
-//     constructor (10), and a row with neither stays empty
+//   - a flattened row's default comes from the parent's literal (30); a key that literal
+//     omits stays empty (it runs as the zero value), and only a squashed field the parent
+//     does not set by literal takes the inner constructor's value (Pool.Size 10)
+//   - a selector to another module whose last path element matches a documented
+//     directory (example.com/other/relay) does not resolve to it
+//   - a tag written as an interpreted string literal is read, and an embedded field
+//     with a mapstructure name is a normal row under that key
 //   - AuditContract names a flattened field by its dotted path and never reports an
 //     (inline) row, documented or not
 func TestFoundationSchemagen_FlattenEdges(t *testing.T) {
@@ -142,10 +157,10 @@ func TestFoundationSchemagen_FlattenEdges(t *testing.T) {
 	for _, row := range []string{
 		"| `Name` | `string` | `name` | `\"svc\"` | Name names the service. |\n",
 		"| `Budget.Calls` | `int` | `calls` | `30` | Calls caps calls. |\n",
-		"| `Budget.Tokens` | `int` | `tokens` | `10` | Tokens caps tokens. |\n",
+		"| `Budget.Tokens` | `int` | `tokens` |  | Tokens caps tokens. |\n",
 		"| `Budget.Spare` | `int` | `spare` |  |  |\n",
 		"| `inner.Depth` | `int` | `depth` |  | Depth is the depth. |\n",
-		"| `Pool.Size` | `int` | `size` |  | Size sizes the pool. |\n",
+		"| `Pool.Size` | `int` | `size` | `10` | Size sizes the pool. |\n",
 		"| `Extras.Tag` | `string` | `tag` |  | Tag tags. |\n",
 		"| `Outer.Inner.Level` | `int` | `level` |  | Level is the level. |\n",
 		"| `External` | `vendorcfg.Settings` | (inline) |  | " +
@@ -154,6 +169,9 @@ func TestFoundationSchemagen_FlattenEdges(t *testing.T) {
 		"| `Keyed` | `extras` | `keyed` |  | Keyed stays one key. |\n",
 		"| `Section.Batch` | `int` | `batch` |  | Batch sizes a batch. |\n",
 		"| `Next` | `*node` | (inline) |  | Next links the next node. |\n",
+		"| `Foreign` | `otherrelay.Section` | (inline) |  |  |\n",
+		"| `Quoted` | `int` | `quoted` |  | Quoted is quoted. |\n",
+		"| `pool` | `*pool` | `spare_pool` |  | Pool is embedded under a key. |\n",
 	} {
 		assert.Contains(t, doc, row)
 	}

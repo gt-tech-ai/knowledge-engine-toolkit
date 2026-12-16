@@ -371,15 +371,16 @@ func defineSpecFlag(flagSet *pflag.FlagSet, flagSpec *types.FlagSpec) error {
 
 // intDefault reads an int flag's default the way ops.FillInput does: a number goes
 // through ops.WholeInt, so a YAML 3.0 (decoded as a float64) is 3, and a fractional or
-// out-of-range number is CodeInvalidInput naming the flag. A nil or non-number default
-// is 0.
+// out-of-range number is CodeInvalidInput naming the flag by its field, as ops names
+// it. A nil or non-number default is 0.
 func intDefault(flagSpec *types.FlagSpec) (int, error) {
 	switch flagSpec.Default.(type) {
 	case int, int64, float64:
 		n, ok := ops.WholeInt(flagSpec.Default)
 		if !ok {
 			return 0, apperr.New(apperr.CodeInvalidInput, fmt.Sprintf(
-				"flag %s default: %v is not a whole number", flagSpec.Name, flagSpec.Default,
+				"flag %q default: %v is not a whole number",
+				flagSpec.FlagField(), flagSpec.Default,
 			))
 		}
 

@@ -241,16 +241,27 @@ func WholeInt(value any) (int, bool) {
 
 		return int(number), true
 	case float64:
-		// float64(math.MaxInt) rounds up to 2^63, so the upper bound is exclusive.
-		if math.IsNaN(number) || math.IsInf(number, 0) || math.Trunc(number) != number ||
-			number < math.MinInt || number >= -float64(math.MinInt) {
+		whole, ok := wholeInt64(number)
+		if !ok || int64(int(whole)) != whole {
 			return 0, false
 		}
 
-		return int(number), true
+		return int(whole), true
 	default:
 		return 0, false
 	}
+}
+
+// wholeInt64 returns number as an int64 when it is finite, has no fraction and lies in
+// [math.MinInt64, math.MaxInt64]. float64(math.MaxInt64) rounds up to 2^63, so the
+// upper bound is exclusive.
+func wholeInt64(number float64) (int64, bool) {
+	if math.IsNaN(number) || math.IsInf(number, 0) || math.Trunc(number) != number ||
+		number < math.MinInt64 || number >= -float64(math.MinInt64) {
+		return 0, false
+	}
+
+	return int64(number), true
 }
 
 // coerce converts a JSON-decoded value to the Go type the flag's type binds (int, a
@@ -325,11 +336,12 @@ func flagDefault(f *types.FlagSpec) (any, error) {
 
 // duration is v as a time.Duration: a number is nanoseconds, a string its text ("2m");
 // any other value, or unparseable text, is returned as sent. A float64 that is not a
-// whole number of nanoseconds in the int range is CodeInvalidInput naming field.
+// whole number of nanoseconds in the int64 range (time.Duration's) is
+// CodeInvalidInput naming field.
 func duration(field string, value any) (any, error) {
 	switch count := value.(type) {
 	case float64:
-		nanos, ok := WholeInt(count)
+		nanos, ok := wholeInt64(count)
 		if !ok {
 			return nil, apperr.New(apperr.CodeInvalidInput, fmt.Sprintf(
 				"flag %q: %v is not a whole number of nanoseconds", field, count,

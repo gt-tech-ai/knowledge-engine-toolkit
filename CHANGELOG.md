@@ -24,9 +24,11 @@ All notable changes to this project are recorded here. The format follows
   (`mapstructure:",squash"`, named, unnamed or embedded, or `yaml:",inline"`) as its type's
   own keys under its parent, named by dotted Go path, instead of one row under a key no YAML
   file has. `SchemaDir` and `GoDirs` are read as one set, so a squashed type declared in
-  another documented directory resolves; a flattened row's default comes from the parent's
-  constructor literal, else the type's own. A type outside those directories, or a squash
-  cycle, is one `(inline)` row.
+  another documented directory (one whose path ends the import path) resolves. A flattened
+  row's default comes from the parent's constructor literal; only a squashed field the
+  parent does not set by literal takes the type's own constructor value. A type outside
+  those directories, or a squash cycle, is one `(inline)` row. An embedded field with a
+  mapstructure name, and a tag written as an interpreted string literal, now render too.
 
 ### Added
 

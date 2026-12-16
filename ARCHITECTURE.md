@@ -709,7 +709,8 @@ by lane). Once its finalize commits, a retried row logs `outbox relay: delivery 
 scheduled` at warn and a parked row `outbox relay: delivery failed, row parked` at error, each with
 `lane`, `outbox_id`, `attempt`, `max_attempts` and `error_code` (a retry adds `next_attempt_at`, a
 park its `reason`: `attempts_exhausted` or `permanent_error`); neither carries the payload or the
-error text, which stay in the row's `last_error`. With `ParkOnPermanent` a permanent failure parks the row at once; a run cancelled mid-send
+error text, which stay in the row's `last_error`. With `ParkOnPermanent` a permanent failure parks
+the row at once; a run cancelled mid-send
 leaves its unfinished rows leased for the next claim. With a `DrainBudget` (default 0: one claim per
 run) a run claims again while claims come back full, until the budget elapses, the context ends or a
 pass fails, and `outbox_relay_passes` records the claims per run by lane. `outbox_delivery_seconds`
