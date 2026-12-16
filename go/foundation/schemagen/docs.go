@@ -10,8 +10,10 @@ import (
 	"maps"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
@@ -36,7 +38,32 @@ type Field struct {
 
 	// Description is the Go doc comment or the Python field description.
 	Description string
+
+	// Inline marks a field mapstructure squashes (or yaml inlines) into this section
+	// whose type the reference could not read: a type outside the documented
+	// directories, or one already being flattened. It has no key of its own (Key is
+	// empty, rendered as "(inline)"), its Description is the squashing field's own doc
+	// comment, and AuditContract does not report it.
+	Inline bool
 }
+
+// Struct tag keys and options the Go config reader interprets.
+const (
+	// tagMapstructure is the key the config decodes through.
+	tagMapstructure = "mapstructure"
+
+	// tagYAML is the yaml key, read only for its inline option.
+	tagYAML = "yaml"
+
+	// optSquash is mapstructure's flatten option.
+	optSquash = "squash"
+
+	// optInline is yaml's flatten option.
+	optInline = "inline"
+
+	// inlineKey is the key cell of an Inline row.
+	inlineKey = "(inline)"
+)
 
 // Section is the fields of one config struct or settings model.
 type Section struct {
@@ -113,112 +140,441 @@ type DocsDeps struct {
 
 // ParseGoSchema returns one section per struct under dir in cb whose fields carry
 // mapstructure tags, sorted by title, each field with its type, key, doc comment and
-// the value its own package's Default<Struct> constructor sets. A missing dir has no
-// sections.
+// the value its own package's Default<Struct> constructor sets. A field mapstructure
+// squashes (or yaml inlines) is flattened into its parent's rows (see parseGoDirs). A
+// missing dir has no sections.
 func ParseGoSchema(
 	ctx context.Context,
 	cb interfaces.Codebase,
 	dir string,
 ) ([]Section, error) {
-	if dir == "" {
-		return nil, nil
-	}
-	files, err := goSources(ctx, cb, dir)
-	if err != nil {
-		return nil, err
-	}
-	type located struct {
-		pkgDir  string
-		section Section
-	}
-	var all []located
-	defaults := map[string]map[string]map[string]string{}
-	fset := token.NewFileSet()
-	for _, f := range files {
-		file, err := parseGo(ctx, cb, fset, f.Path)
-		if err != nil {
-			return nil, err
-		}
-		pkgDir := path.Dir(f.Path)
-		if defaults[pkgDir] == nil {
-			defaults[pkgDir] = map[string]map[string]string{}
-		}
-		secs := parseSchemaFile(fset, file, defaults[pkgDir])
-		for _, s := range secs {
-			all = append(all, located{pkgDir: pkgDir, section: s})
-		}
-	}
-	sections := make([]Section, 0, len(all))
-	for _, l := range all {
-		for i := range l.section.Fields {
-			l.section.Fields[i].Default = defaults[l.pkgDir][l.section.Name][l.section.Fields[i].Name]
-		}
-		sections = append(sections, l.section)
-	}
-	sort.SliceStable(sections, func(i, j int) bool {
-		return sections[i].Title() < sections[j].Title()
-	})
-	return sections, nil
+	return parseGoDirs(ctx, cb, []string{dir})
 }
 
-// goSections returns the sections of cfg's SchemaDir and every GoDirs entry, sorted by
-// title.
+// goSections returns the sections of cfg's SchemaDir and every GoDirs entry, parsed as
+// one set so a squashed field in one directory resolves a type declared in another,
+// sorted by title.
 func goSections(ctx context.Context, cb interfaces.Codebase, cfg DocsConfig) (
 	[]Section, error,
 ) {
-	var sections []Section
-	for _, dir := range append([]string{cfg.SchemaDir}, cfg.GoDirs...) {
-		secs, err := ParseGoSchema(ctx, cb, dir)
-		if err != nil {
-			return nil, err
-		}
-		sections = append(sections, secs...)
+	return parseGoDirs(ctx, cb, append([]string{cfg.SchemaDir}, cfg.GoDirs...))
+}
+
+// goStruct is one struct type declared in a parsed directory.
+type goStruct struct {
+	// fields are the struct's fields.
+	fields *ast.FieldList
+
+	// imports maps each import's local name to its path; an unaliased import's local
+	// name is the last element of its path.
+	imports map[string]string
+
+	// dir is the codebase-relative directory of the declaring file.
+	dir string
+
+	// pkg is the declaring file's package clause.
+	pkg string
+
+	// name is the type name.
+	name string
+}
+
+// key identifies s among every parsed directory.
+func (s *goStruct) key() string { return s.dir + "\x00" + s.name }
+
+// structIndex is every struct of the parsed directories, with their constructors'
+// defaults.
+type structIndex struct {
+	// fset positions every parsed file.
+	fset *token.FileSet
+
+	// byKey finds a struct by directory and name.
+	byKey map[string]*goStruct
+
+	// byName lists the structs of one name across directories.
+	byName map[string][]*goStruct
+
+	// defaults is directory → struct → (dotted) field → default value text.
+	defaults map[string]map[string]map[string]string
+
+	// order is every struct in parse order.
+	order []*goStruct
+}
+
+// parseGoDirs returns one section per struct declared under dirs in cb with at least
+// one documented row, sorted by title. Every directory is parsed once, as one set, so
+// a field mapstructure squashes (or yaml inlines) resolves its type in any of them and
+// its type's fields become rows of the parent, named by dotted Go path. A squashed type
+// none of dirs declares, or one already being flattened (a cycle), is one row with
+// Inline set. An empty dir is skipped.
+func parseGoDirs(
+	ctx context.Context,
+	cb interfaces.Codebase,
+	dirs []string,
+) ([]Section, error) {
+	ix, err := indexGoDirs(ctx, cb, dirs)
+	if err != nil {
+		return nil, err
 	}
+
+	sections := make([]Section, 0, len(ix.order))
+
+	for _, s := range ix.order {
+		scopes := []defaultScope{{dir: s.dir, name: s.name, prefix: ""}}
+
+		fields := structFields(ix, s, "", map[string]bool{s.key(): true}, scopes)
+		if len(fields) == 0 {
+			continue
+		}
+
+		sections = append(sections, Section{
+			Name: s.name, Package: s.pkg, Source: SourceGo, Fields: fields,
+		})
+	}
+
 	sort.SliceStable(sections, func(i, j int) bool {
 		return sections[i].Title() < sections[j].Title()
 	})
+
 	return sections, nil
 }
 
-// parseSchemaFile returns a section per config struct in file and records its Default
-// constructors' field values into defaults (struct → field → value text).
-func parseSchemaFile(
-	fset *token.FileSet,
-	file *ast.File,
-	defaults map[string]map[string]string,
-) []Section {
-	var sections []Section
-	for _, decl := range file.Decls {
-		if fn, ok := decl.(*ast.FuncDecl); ok {
-			collectDefaults(fset, fn, defaults)
+// indexGoDirs parses every Go source under dirs once (a file under two of them is read
+// once) and indexes its structs and Default constructors.
+func indexGoDirs(
+	ctx context.Context,
+	cb interfaces.Codebase,
+	dirs []string,
+) (*structIndex, error) {
+	ix := &structIndex{
+		fset:     token.NewFileSet(),
+		byKey:    map[string]*goStruct{},
+		byName:   map[string][]*goStruct{},
+		defaults: map[string]map[string]map[string]string{},
+		order:    nil,
+	}
+	seen := map[string]bool{}
+
+	for _, dir := range dirs {
+		if dir == "" {
 			continue
 		}
+
+		files, err := goSources(ctx, cb, dir)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, f := range files {
+			if seen[f.Path] {
+				continue
+			}
+
+			seen[f.Path] = true
+
+			file, err := parseGo(ctx, cb, ix.fset, f.Path)
+			if err != nil {
+				return nil, err
+			}
+
+			ix.add(path.Dir(f.Path), file)
+		}
+	}
+
+	return ix, nil
+}
+
+// add indexes file's structs and records its Default constructors' values.
+func (ix *structIndex) add(dir string, file *ast.File) {
+	if ix.defaults[dir] == nil {
+		ix.defaults[dir] = map[string]map[string]string{}
+	}
+
+	imports := fileImports(file)
+
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok {
+			collectDefaults(ix.fset, fn, ix.defaults[dir])
+
+			continue
+		}
+
 		gd, ok := decl.(*ast.GenDecl)
 		if !ok || gd.Tok != token.TYPE {
 			continue
 		}
+
 		for _, spec := range gd.Specs {
 			ts, ok := spec.(*ast.TypeSpec)
 			if !ok {
 				continue
 			}
+
 			st, ok := ts.Type.(*ast.StructType)
 			if !ok || st.Fields == nil {
 				continue
 			}
-			if fields := configFields(fset, st); len(fields) > 0 {
-				sections = append(sections, Section{
-					Name: ts.Name.Name, Package: file.Name.Name,
-					Source: SourceGo, Fields: fields,
-				})
+
+			s := &goStruct{
+				fields: st.Fields, imports: imports, dir: dir,
+				pkg: file.Name.Name, name: ts.Name.Name,
 			}
+			ix.byKey[s.key()] = s
+			ix.byName[s.name] = append(ix.byName[s.name], s)
+			ix.order = append(ix.order, s)
 		}
 	}
-	return sections
+}
+
+// fileImports maps each of file's imports to its local name: its alias, else the last
+// element of its path. A blank or dot import has no name a selector can use.
+func fileImports(file *ast.File) map[string]string {
+	out := map[string]string{}
+
+	for _, imp := range file.Imports {
+		importPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			continue
+		}
+
+		local := path.Base(importPath)
+		if imp.Name != nil {
+			local = imp.Name.Name
+		}
+
+		if local != "_" && local != "." {
+			out[local] = importPath
+		}
+	}
+
+	return out
+}
+
+// resolve finds the struct a field's type names: an identifier in the field's own
+// directory, or a selector x.T among the indexed structs named T whose directory's
+// last element is the import path's; several such candidates narrow to those whose
+// directory ends the import path. It reports false for anything else, or when no
+// single candidate remains.
+func (ix *structIndex) resolve(from *goStruct, expr ast.Expr) (*goStruct, bool) {
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = star.X
+	}
+
+	switch typ := expr.(type) {
+	case *ast.Ident:
+		s, ok := ix.byKey[from.dir+"\x00"+typ.Name]
+
+		return s, ok
+	case *ast.SelectorExpr:
+		pkg, ok := typ.X.(*ast.Ident)
+		if !ok {
+			return nil, false
+		}
+
+		importPath, ok := from.imports[pkg.Name]
+		if !ok {
+			return nil, false
+		}
+
+		return ix.byImport(importPath, typ.Sel.Name)
+	default:
+		return nil, false
+	}
+}
+
+// byImport is the one struct named name whose directory matches importPath, if any.
+func (ix *structIndex) byImport(importPath, name string) (*goStruct, bool) {
+	var candidates []*goStruct
+
+	for _, s := range ix.byName[name] {
+		if path.Base(s.dir) == path.Base(importPath) {
+			candidates = append(candidates, s)
+		}
+	}
+
+	if len(candidates) > 1 {
+		candidates = slices.DeleteFunc(candidates, func(s *goStruct) bool {
+			return importPath != s.dir && !strings.HasSuffix(importPath, "/"+s.dir)
+		})
+	}
+
+	if len(candidates) != 1 {
+		return nil, false
+	}
+
+	return candidates[0], true
+}
+
+// defaultScope is one struct whose Default constructor can set a row's default: the
+// row's field is found under prefix plus the field's name.
+type defaultScope struct {
+	// dir and name locate the struct.
+	dir, name string
+
+	// prefix is the dotted path from the struct to the row's own struct.
+	prefix string
+}
+
+// rowDefault is the first default any scope records for field, outermost first, so a
+// parent's literal overrides the inner type's own constructor.
+func (ix *structIndex) rowDefault(scopes []defaultScope, field string) string {
+	for _, scope := range scopes {
+		if v, ok := ix.defaults[scope.dir][scope.name][scope.prefix+field]; ok {
+			return v
+		}
+	}
+
+	return ""
+}
+
+// structFields returns s's mapstructure-tagged fields as rows, named prefix plus the
+// field name, with their doc comments and defaults. A field mapstructure squashes (or
+// yaml inlines) contributes its type's rows in place, recursively; one whose type does
+// not resolve, or is already on path (a cycle), is one Inline row carrying the field's
+// own doc comment.
+func structFields(
+	ix *structIndex,
+	s *goStruct,
+	prefix string,
+	onPath map[string]bool,
+	scopes []defaultScope,
+) []Field {
+	var fields []Field
+
+	for _, field := range s.fields.List {
+		if field.Tag == nil {
+			continue
+		}
+
+		name := fieldName(field)
+		desc := docText(field.Doc)
+
+		if flattens(field.Tag.Value) {
+			fields = append(fields,
+				flattened(ix, s, field, prefix+name, onPath, scopes, desc)...)
+
+			continue
+		}
+
+		key, _ := tagParts(field.Tag.Value, tagMapstructure)
+		if len(field.Names) == 0 || key == "" {
+			continue
+		}
+
+		fields = append(fields, Field{
+			Name: prefix + name, Type: source(ix.fset, field.Type), Key: key,
+			Default: ix.rowDefault(scopes, name), Description: desc, Inline: false,
+		})
+	}
+
+	return fields
+}
+
+// flattened is the rows a squashing field contributes: its type's rows under the
+// dotted name, or one Inline row when the type does not resolve or is already on
+// onPath.
+func flattened(
+	ix *structIndex,
+	s *goStruct,
+	field *ast.Field,
+	name string,
+	onPath map[string]bool,
+	scopes []defaultScope,
+	desc string,
+) []Field {
+	inner, ok := ix.resolve(s, field.Type)
+	if !ok || onPath[inner.key()] {
+		return []Field{{
+			Name: name, Type: source(ix.fset, field.Type), Key: "",
+			Default: "", Description: desc, Inline: true,
+		}}
+	}
+
+	own := fieldName(field)
+	nested := make([]defaultScope, 0, len(scopes)+1)
+
+	for _, scope := range scopes {
+		nested = append(nested, defaultScope{
+			dir: scope.dir, name: scope.name, prefix: scope.prefix + own + ".",
+		})
+	}
+
+	nested = append(nested, defaultScope{dir: inner.dir, name: inner.name, prefix: ""})
+
+	inPath := maps.Clone(onPath)
+	inPath[inner.key()] = true
+
+	return structFields(ix, inner, name+".", inPath, nested)
+}
+
+// fieldName is a field's Go name; an embedded field's is its type's identifier, with
+// the pointer and the package selector stripped (*relay.Section is Section).
+func fieldName(field *ast.Field) string {
+	if len(field.Names) > 0 {
+		return field.Names[0].Name
+	}
+
+	expr := field.Type
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = star.X
+	}
+
+	switch typ := expr.(type) {
+	case *ast.Ident:
+		return typ.Name
+	case *ast.SelectorExpr:
+		return typ.Sel.Name
+	default:
+		return ""
+	}
+}
+
+// docText is a doc comment on one line; empty when there is none.
+func docText(doc *ast.CommentGroup) string {
+	if doc == nil {
+		return ""
+	}
+
+	return strings.Join(strings.Fields(doc.Text()), " ")
+}
+
+// flattens reports whether mapstructure squashes a field into its parent: its
+// mapstructure tag has the squash option, or it has no mapstructure name and its yaml
+// tag has the inline option. A field with a mapstructure name and no squash is that
+// key, whatever its yaml tag says, because the config decodes through mapstructure.
+func flattens(rawTag string) bool {
+	name, opts := tagParts(rawTag, tagMapstructure)
+	if slices.Contains(opts, optSquash) {
+		return true
+	}
+
+	if name != "" {
+		return false
+	}
+
+	_, opts = tagParts(rawTag, tagYAML)
+
+	return slices.Contains(opts, optInline)
+}
+
+// tagParts returns key's name and its options (the comma-separated parts after the
+// name) in a raw struct tag; both are empty when the tag has no key.
+func tagParts(rawTag, key string) (name string, opts []string) {
+	val, ok := reflect.StructTag(strings.Trim(rawTag, "`")).Lookup(key)
+	if !ok {
+		return "", nil
+	}
+
+	parts := strings.Split(val, ",")
+
+	return parts[0], parts[1:]
 }
 
 // collectDefaults records the keyed fields of a `func Default<X>() X` (or *X)
-// constructor's returned composite literal into defaults[X].
+// constructor's returned composite literal into defaults[X]. A keyed value that is
+// itself a composite literal (or &literal) also records its keyed fields under the
+// dotted path, so `Relay: relay.Section{Interval: 30}` yields "Relay.Interval" = "30"
+// for a flattened row.
 func collectDefaults(
 	fset *token.FileSet,
 	fn *ast.FuncDecl,
@@ -247,51 +603,40 @@ func collectDefaults(
 		if defaults[name.Name] == nil {
 			defaults[name.Name] = map[string]string{}
 		}
-		for _, elt := range lit.Elts {
-			if kv, ok := elt.(*ast.KeyValueExpr); ok {
-				if key, ok := kv.Key.(*ast.Ident); ok {
-					defaults[name.Name][key.Name] = source(fset, kv.Value)
-				}
-			}
-		}
+		recordLiteral(fset, defaults[name.Name], "", lit)
 	}
 }
 
-// configFields returns a struct's mapstructure-tagged fields with their doc comments.
-func configFields(fset *token.FileSet, st *ast.StructType) []Field {
-	var fields []Field
-	for _, field := range st.Fields.List {
-		if len(field.Names) == 0 || field.Tag == nil {
+// recordLiteral records lit's keyed fields into into under prefix, descending into
+// each keyed value that is a composite literal or the address of one.
+func recordLiteral(
+	fset *token.FileSet,
+	into map[string]string,
+	prefix string,
+	lit *ast.CompositeLit,
+) {
+	for _, elt := range lit.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
 			continue
 		}
-		key := tagValue(field.Tag.Value, "mapstructure")
-		if key == "" {
-			continue
-		}
-		desc := ""
-		if field.Doc != nil {
-			desc = strings.Join(strings.Fields(field.Doc.Text()), " ")
-		}
-		fields = append(fields, Field{
-			Name: field.Names[0].Name, Type: source(fset, field.Type),
-			Key: key, Description: desc,
-		})
-	}
-	return fields
-}
 
-// tagValue returns key's value in a raw struct tag, without options after a comma.
-func tagValue(rawTag, key string) string {
-	_, after, ok := strings.Cut(strings.Trim(rawTag, "`"), key+`:"`)
-	if !ok {
-		return ""
+		key, ok := kv.Key.(*ast.Ident)
+		if !ok {
+			continue
+		}
+
+		into[prefix+key.Name] = source(fset, kv.Value)
+
+		value := kv.Value
+		if u, ok := value.(*ast.UnaryExpr); ok && u.Op == token.AND {
+			value = u.X
+		}
+
+		if inner, ok := value.(*ast.CompositeLit); ok {
+			recordLiteral(fset, into, prefix+key.Name+".", inner)
+		}
 	}
-	val, _, ok := strings.Cut(after, `"`)
-	if !ok {
-		return ""
-	}
-	name, _, _ := strings.Cut(val, ",")
-	return name
 }
 
 // source renders an expression back to source text.
@@ -362,7 +707,7 @@ func pythonSection(class string, schema map[string]any) Section {
 			def = fmt.Sprintf("%v", v)
 		}
 		sec.Fields = append(sec.Fields, Field{
-			Name: k, Type: typ, Key: k, Default: def, Description: desc,
+			Name: k, Type: typ, Key: k, Default: def, Description: desc, Inline: false,
 		})
 	}
 	return sec
@@ -379,7 +724,11 @@ type docs struct {
 
 // NewConfigDocs returns a Generator that renders the config reference to cfg.Path: the
 // preamble, a Selectable Kinds table, then one table per Go section and per Python
-// section. A Python class or Kind that cannot be introspected is left out.
+// section. A Go field mapstructure squashes (or yaml inlines) is flattened into its
+// parent's table under its type's own keys, named by dotted Go path; a squashed type
+// outside SchemaDir and GoDirs is one row keyed "(inline)", so a consumer lists that
+// type's directory in GoDirs to see its keys. A Python class or Kind that cannot be
+// introspected is left out.
 func NewConfigDocs(cfg DocsConfig, deps DocsDeps) interfaces.Generator {
 	return &docs{cfg: cfg, deps: deps}
 }
@@ -436,7 +785,10 @@ func (d *docs) Render(
 }
 
 // AuditContract returns the documentation violations, sorted: a Go config field with
-// no doc comment and a Python field with no description. A present Python class that
+// no doc comment and a Python field with no description. A flattened field is named by
+// its dotted Go path (Config.Budget.Calls). An Inline row is never reported: it stands
+// for keys of a type the reference cannot read, which documenting the squashing field
+// would not document. A present Python class that
 // cannot be introspected is an error, so a broken environment cannot pass the audit; a
 // Python module, class or enum that is not an identifier is CodeInvalidInput.
 func AuditContract(
@@ -463,7 +815,7 @@ func AuditContract(
 			missing = "missing Field(description=…)"
 		}
 		for _, f := range sec.Fields {
-			if strings.TrimSpace(f.Description) == "" {
+			if !f.Inline && strings.TrimSpace(f.Description) == "" {
 				violations = append(violations, sec.Name+"."+f.Name+": "+missing)
 			}
 		}
@@ -501,8 +853,13 @@ func render(preamble string, sections []Section, kinds []KindEntry) string {
 		b.WriteString("| Field | Type | Key | Default | Description |\n" +
 			"| --- | --- | --- | --- | --- |\n")
 		for _, f := range sec.Fields {
-			fmt.Fprintf(&b, "| `%s` | `%s` | `%s` | %s | %s |\n",
-				cell(f.Name), cell(f.Type), cell(f.Key), codeOrEmpty(f.Default),
+			key := "`" + cell(f.Key) + "`"
+			if f.Inline {
+				key = inlineKey
+			}
+
+			fmt.Fprintf(&b, "| `%s` | `%s` | %s | %s | %s |\n",
+				cell(f.Name), cell(f.Type), key, codeOrEmpty(f.Default),
 				cell(f.Description))
 		}
 		b.WriteString("\n")

@@ -20,11 +20,20 @@ All notable changes to this project are recorded here. The format follows
   An `int` flag's default goes through the same check: the CLI reads a YAML `3.0` default as
   3 (it read 0), and a `1.5` default fails the tree build. A JSON integer above 2^53 is
   already rounded by the `float64` decode, which the check cannot detect.
+- Go: the config reference (`schemagen.NewConfigDocs`) lists a field mapstructure squashes
+  (`mapstructure:",squash"`, named, unnamed or embedded, or `yaml:",inline"`) as its type's
+  own keys under its parent, named by dotted Go path, instead of one row under a key no YAML
+  file has. `SchemaDir` and `GoDirs` are read as one set, so a squashed type declared in
+  another documented directory resolves; a flattened row's default comes from the parent's
+  constructor literal, else the type's own. A type outside those directories, or a squash
+  cycle, is one `(inline)` row.
 
 ### Added
 
 - Go: `ops.WholeInt(value) (int, bool)`, the whole-number check every front-end's `int`
   input goes through.
+- Go: `schemagen.Field.Inline` marks a squashed field whose type the config reference could
+  not read; it renders with the key cell `(inline)` and `AuditContract` does not report it.
 
 ### Changed
 

@@ -3,7 +3,10 @@
 // allowed values of each config-selected Kind (ExtractGoKinds, ExtractPythonKinds),
 // and a markdown config reference rendered as a Generator (NewConfigDocs) with its
 // documentation audit (AuditContract). Sources are read through a Codebase, so the
-// outputs can be drift-checked.
+// outputs can be drift-checked. The reference reads the documented Go directories as
+// one set and flattens a field mapstructure squashes (or yaml inlines) into its
+// parent's rows, as mapstructure decodes it; a squashed type outside those directories
+// is one (inline) row.
 package schemagen
 
 import (

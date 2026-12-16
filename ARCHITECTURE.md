@@ -1847,7 +1847,11 @@ CLIs), so each one does not re-walk the tree or re-implement a runner.
   `foundation/impact` maps changed paths to what they affect. Built-in generators:
   `foundation/pins` (a Renovate config from the detected ecosystems and a consumer `Policy`) and
   `foundation/schemagen` (JSON Schema reflected from Go types, Kind values extracted from factory
-  source, and a config reference). `foundation/dataset` merge-loads a directory of YAML data
+  source, and a config reference). The config reference flattens a field mapstructure
+  squashes (or yaml inlines) into its parent's rows, named by dotted Go path
+  (`Relay.Interval`); a type outside the documented directories shows as one `(inline)` row,
+  which the documentation audit does not report, so a consumer lists that type's directory in
+  `GoDirs` to see its keys. `foundation/dataset` merge-loads a directory of YAML data
   files into strictly decoded sections, and holds the merged data to its constraints as
   data: `Check` evaluates CEL rule rows over the sections, `Validate` a JSON Schema (such as
   one `schemagen` reflects from the sections' types).
