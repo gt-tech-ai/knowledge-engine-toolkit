@@ -48,19 +48,24 @@ func TestTransportMcpCallTool_RefusesAFractionalIntegerInput(t *testing.T) {
 		Descriptors: []types.OperationDescriptor{
 			opDesc(mcpDrainOp, types.SafetyReadOnly, types.OpLifecycleBounded),
 		},
-		Builders: map[string]ops.Builder[opsEnv]{mcpDrainOp: ops.MapInput([]types.FlagSpec{
-			fixtures.Build(func(row *types.FlagSpec) {
-				row.Name = lossyIntField
-				row.Type = types.FlagInt
-			}),
-		}, stdx.Zero[types.ArgSpec](), func(
-			_ context.Context, in map[string]any, _ opsEnv, _ interfaces.ExecutionObserver,
-		) error {
-			ran++
-			rate = in[lossyIntField]
+		Builders: map[string]ops.Builder[opsEnv]{
+			mcpDrainOp: ops.MapInput([]types.FlagSpec{
+				fixtures.Build(func(row *types.FlagSpec) {
+					row.Name = lossyIntField
+					row.Type = types.FlagInt
+				}),
+			}, stdx.Zero[types.ArgSpec](), func(
+				_ context.Context,
+				in map[string]any,
+				_ opsEnv,
+				_ interfaces.ExecutionObserver,
+			) error {
+				ran++
+				rate = in[lossyIntField]
 
-			return nil
-		})},
+				return nil
+			}),
+		},
 		Env: stdx.Zero[opsEnv](),
 		Log: nil,
 	})
@@ -89,7 +94,7 @@ func TestTransportMcpCallTool_RefusesAFractionalIntegerInput(t *testing.T) {
 	text := toolText(t, res)
 	assert.Contains(t, text, string(apperr.CodeInvalidInput))
 	assert.Contains(t, text, lossyIntField)
-	assert.Equal(t, 0, ran)
+	assert.Zero(t, ran)
 
 	res = call(lossyWhole)
 	assert.False(t, res.IsError, toolText(t, res))

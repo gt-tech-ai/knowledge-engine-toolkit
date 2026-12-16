@@ -154,7 +154,8 @@ func TestOps_FillInputRefusesALossyNumber(t *testing.T) {
 			value: lossyHalf,
 		},
 		{
-			name: "int negative fraction", flag: lossyFlag(lossyIntField, types.FlagInt, nil),
+			name:  "int negative fraction",
+			flag:  lossyFlag(lossyIntField, types.FlagInt, nil),
 			value: lossyNegativeHalf,
 		},
 		{
@@ -166,7 +167,8 @@ func TestOps_FillInputRefusesALossyNumber(t *testing.T) {
 			value: math.NaN(),
 		},
 		{
-			name: "duration fraction", flag: lossyFlag(lossyDurationField, types.FlagDuration, nil),
+			name:  "duration fraction",
+			flag:  lossyFlag(lossyDurationField, types.FlagDuration, nil),
 			value: lossyHalf,
 		},
 	}
@@ -185,7 +187,9 @@ func TestOps_FillInputRefusesALossyNumber(t *testing.T) {
 	}
 
 	accepted := map[string]any{
-		lossyIntField: lossyWhole, lossyCountField: lossyInt64, lossyDurationField: lossyNanos,
+		lossyIntField:      lossyWhole,
+		lossyCountField:    lossyInt64,
+		lossyDurationField: lossyNanos,
 	}
 	require.NoError(t, ops.FillInput([]types.FlagSpec{
 		lossyFlag(lossyIntField, types.FlagInt, nil),

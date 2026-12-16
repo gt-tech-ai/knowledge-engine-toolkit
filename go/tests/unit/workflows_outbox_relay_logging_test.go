@@ -208,7 +208,9 @@ func TestRelay_LogsOutcomesOnlyOnceTheyCommit(t *testing.T) {
 		cfg := relayConfig(relayLogSendBatch, 1, relayLogMaxAttempts)
 		cfg.ParkOnPermanent = true
 
-		relay := outbox.NewRelay(&cfg, relayTx(t), store, sink, logger, nil, nil, fixedClock())
+		relay := outbox.NewRelay(
+			&cfg, relayTx(t), store, sink, logger, nil, nil, fixedClock(),
+		)
 		require.NoError(t, relay.RunOnce(context.Background()))
 	})
 
@@ -278,7 +280,9 @@ func testRelayLogsOutcomesRolledBackAndNilLogger(t *testing.T) {
 		store.EXPECT().Claim(gomock.Any(), textAudit, 0, batchSize).
 			Return([]types.OutboxRecord{rec}, nil)
 		sink.EXPECT().Send(gomock.Any(), gomock.Any()).Return([]error{outage})
-		store.EXPECT().Retry(gomock.Any(), rec.ID, gomock.Any(), outage.Error()).Return(nil)
+		store.EXPECT().
+			Retry(gomock.Any(), rec.ID, gomock.Any(), outage.Error()).
+			Return(nil)
 
 		relay := outbox.NewRelay(
 			new(relayConfig(relayLogSendBatch, 1, relayLogMaxAttempts)),

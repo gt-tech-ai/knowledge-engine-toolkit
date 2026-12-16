@@ -614,7 +614,8 @@ func (r *Relay) logOutcome(
 	}
 
 	if out.kind == outcomeRetried {
-		r.logger.WithContext(ctx).Warn(msgRetried, append(fields, textNextAttemptAt, out.next)...)
+		r.logger.WithContext(ctx).
+			Warn(msgRetried, append(fields, textNextAttemptAt, out.next)...)
 
 		return
 	}

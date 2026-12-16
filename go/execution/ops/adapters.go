@@ -216,7 +216,9 @@ func decodeInput(
 	}
 
 	if err := checker.invalid(*lookup); err != nil {
-		return nil, apperr.Wrap(err, apperr.CodeInvalidInput, fmt.Sprintf("operation %q", name))
+		return nil, apperr.Wrap(
+			err, apperr.CodeInvalidInput, fmt.Sprintf("operation %q", name),
+		)
 	}
 
 	return input, nil

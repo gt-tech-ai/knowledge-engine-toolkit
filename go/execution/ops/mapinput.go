@@ -151,7 +151,9 @@ func (o *mapOp[E]) Run(
 	maps.Copy(cp, *lookup)
 
 	if err := FillInput(o.flags, o.args, cp); err != nil {
-		return apperr.Wrap(err, apperr.CodeInvalidInput, fmt.Sprintf("operation %q", o.desc.Name))
+		return apperr.Wrap(
+			err, apperr.CodeInvalidInput, fmt.Sprintf("operation %q", o.desc.Name),
+		)
 	}
 
 	return o.run(ctx, cp, o.env, obs)
