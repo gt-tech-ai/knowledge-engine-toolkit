@@ -16,9 +16,16 @@ quality comparison below reads the same per-class score.
 - **Distilled first:** a distilled endpoint (an evaluated student) that meets
   the route's quality floor ranks ahead of every other kept candidate, whatever the
   objective; one kept below the floor (``degrade_on_budget``) gets no preference.
+- **Route tier first:** the route's own models (``default_model``, then ``preferred``)
+  rank ahead of every other kept candidate, ordered among themselves by the objective;
+  the rest of the catalog follows as fallbacks, ordered the same way. The objective
+  trades cost for quality inside the tier the route asked for, so ``cost`` never sends a
+  synthesis to the fast tier's model and ``quality`` never sends a rewrite to the
+  dearest one. A distilled endpoint that meets the floor still ranks first.
 - **Budget bias:** when the tenant has used ``near_budget_ratio`` of its cost budget (the
   injected ledger's month usage against usage + remaining), the objective becomes
-  ``cost``. A ledger error means no bias (fail-open).
+  ``cost`` and the tier preference is dropped, so the cheapest kept candidate leads
+  whatever tier it serves. A ledger error means no bias (fail-open).
 """
 
 from __future__ import annotations
@@ -304,14 +311,16 @@ class CostAwareRanker:
         if not kept:
             raise AppError(ErrorCode.FORBIDDEN, "routing caps allow no endpoint")
         objective = ctx.slo or route_input.policy.objective or self._default_slo
+        tier: frozenset[str] = frozenset((route.default_model, *route.preferred))
         if await self._near_budget(ctx):
-            objective = "cost"
+            objective, tier = "cost", frozenset[str]()
         scored = [(ref, ref.quality_for(route.name)) for ref in kept]
         scores = self._scores(objective, scored, route_input, prices)
         order = sorted(
             range(len(kept)),
             key=lambda i: (
                 not (kept[i].distilled and scored[i][1] >= route.quality_floor),
+                kept[i].model_id not in tier,
                 -scores[i],
             ),
         )
