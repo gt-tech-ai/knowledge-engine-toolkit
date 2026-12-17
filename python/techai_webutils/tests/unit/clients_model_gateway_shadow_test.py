@@ -51,7 +51,8 @@ async def test_shadow_run_makes_no_model_call_and_emits_shadow_fact(
 
     **What it tests:**
       - the live call is served by Sonnet (static order) while a ``cost_aware``/``cost``
-        shadow plans the small model
+        shadow plans Haiku, the cheaper model of the route's tier (the small model is
+        cheaper still, but outside the tier)
       - exactly one model call is made (the live one)
       - two facts are published: the live decision and a ``shadow=true`` one naming the
         shadow's choice
@@ -118,7 +119,7 @@ async def test_shadow_run_makes_no_model_call_and_emits_shadow_fact(
     assert response.model == "sonnet-use1"
     assert [p.model_name() for p in built] == ["sonnet-use1"]
     assert sorted(map(str, shadow_flags)) == ["false", "true"]
-    assert cast("dict[str, object]", shadow_fact.dims)["model_id"] == "meta/small"
+    assert cast("dict[str, object]", shadow_fact.dims)["model_id"] == "anthropic/haiku"
 
 
 @pytest.mark.asyncio
@@ -126,7 +127,7 @@ async def test_shadow_run_makes_no_model_call_and_emits_shadow_fact(
     "case",
     [
         ("static_order", "anthropic/sonnet", "true", 0.0),
-        ("cost_aware", "meta/small", "false", -3.0),
+        ("cost_aware", "anthropic/haiku", "false", -2.0),
     ],
     ids=["agreement", "disagreement"],
 )
@@ -144,8 +145,9 @@ async def test_shadow_decision_records_agreement_and_the_priced_cost_delta(
     **What it tests:**
       - a ``static_order`` shadow picks the live model (Sonnet): ``agreed`` true, cost
         delta 0
-      - a ``cost_aware`` shadow under the ``cost`` objective picks the free small model:
-        ``agreed`` false, cost delta = 0 - 1000 prompt tokens x 3 per 1k = -3
+      - a ``cost_aware`` shadow under the ``cost`` objective picks Haiku, the cheaper
+        model of the route's tier: ``agreed`` false, cost delta = 1000 prompt tokens x
+        (1 - 3) per 1k = -2
 
     Args:
         catalog_raw: A catalog: Sonnet (two regions), Haiku.

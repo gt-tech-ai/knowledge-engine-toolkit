@@ -2009,8 +2009,10 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   `embedding` (exemplars embedded once at the gateway's `__aenter__`; an embedder outage at
   request time degrades to the step's route) / `distilled` / `llm` / `tiered` (the learned
   classifiers, below), ranker `static_order` / `cost_aware` (objective,
-  hard caps that drop, quality floor, a distilled endpoint meeting the floor first, budget bias
-  from the injected `TokenLedger`; every
+  hard caps that drop, quality floor, a distilled endpoint meeting the floor first, then the
+  route's own models (`default_model`, `preferred`) ahead of the rest of the catalog, each
+  group ordered by the objective; budget bias from the injected `TokenLedger`, which ranks the
+  whole catalog by cost; every
   ranker is a `PricedCandidateRanker`, whose `rank_priced` costs from a table passed per call, so
   a remote planner whose prices arrive with each request builds one ranker at boot), planner
   `local` / `overlord` (a remote `RoutingPlan` through the product's injected `RouteTransport`;

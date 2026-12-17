@@ -42,6 +42,14 @@ _PRICES = PriceTable(
 )
 _REQ = RouteRequirements(prompt_tokens=1000, max_tokens=1000)
 _GEN = Route("generate", "anthropic/sonnet")
+_FAST = Route("rewrite", "anthropic/haiku")
+"""A route on the fast tier: Haiku only."""
+_ANSWER = Route("answer", "anthropic/sonnet", preferred=("anthropic/haiku",))
+"""A route whose tier is Sonnet, then Haiku."""
+_WHOLE = Route(
+    "generate", "anthropic/sonnet", preferred=("anthropic/haiku", "meta/small")
+)
+"""A route whose tier holds the whole catalog, so only the objective orders it."""
 
 
 def _catalog(catalog_raw: dict[str, object]) -> ModelCatalog:
@@ -141,6 +149,7 @@ async def test_cost_aware_orders_by_objective(
 
     **Why this test is important:**
       - The objective is how a tenant trades cost for quality; each must actually reorder.
+        The route's tier holds the whole catalog, so only the objective decides.
 
     **What it tests:**
       - ``cost`` and ``latency`` put the small model first; ``quality`` puts Sonnet first;
@@ -155,12 +164,61 @@ async def test_cost_aware_orders_by_objective(
         last: The endpoint ranked last.
 
     """
-    ordered, _ = await _rank(_catalog(catalog_raw), slo=slo)
+    ordered, _ = await _rank(_catalog(catalog_raw), slo=slo, route=_WHOLE)
 
     assert ordered[0] == first
     if last is not None:
         assert ordered[-1] == last
     assert ordered.index("anthropic/sonnet@use1") < ordered.index("anthropic/sonnet@usw2")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("slo", "route", "first"),
+    [
+        ("cost", _FAST, "anthropic/haiku@use1"),
+        ("quality", _FAST, "anthropic/haiku@use1"),
+        ("cost", _ANSWER, "anthropic/haiku@use1"),
+        ("quality", _ANSWER, "anthropic/sonnet@use1"),
+        ("cost", _GEN, "anthropic/sonnet@use1"),
+        ("latency", _GEN, "anthropic/sonnet@use1"),
+    ],
+)
+async def test_cost_aware_ranks_the_routes_tier_first(
+    catalog_raw: dict[str, object], slo: str, route: Route, first: str
+) -> None:
+    """Test that the route's own models lead, ordered by the objective among themselves.
+
+    **Why this test is important:**
+      - A route names the models that should serve it (``default_model``, then
+        ``preferred``). Ranking the whole catalog by the objective alone sends every
+        route to one model: the cheapest under ``cost``, so a synthesis lands on the
+        fast tier, and the strongest under ``quality``, so a quick rewrite pays for the
+        dearest model.
+
+    **What it tests:**
+      - a route whose tier is Haiku leads with Haiku under ``cost`` and ``quality``,
+        although the small model is cheaper and Sonnet is stronger
+      - a route whose tier is Sonnet then Haiku orders those two by the objective:
+        Haiku under ``cost``, Sonnet under ``quality``
+      - a route whose tier is Sonnet leads with Sonnet even under ``cost`` and
+        ``latency``, where the small model scores best
+      - the models outside the tier stay in the order, after the tier, as fallbacks
+
+    Args:
+        catalog_raw: A catalog: Sonnet (two regions), Haiku.
+        slo: The objective.
+        route: The route ranked.
+        first: The endpoint ranked first.
+
+    """
+    ordered, _ = await _rank(_catalog(catalog_raw), slo=slo, route=route)
+
+    tier = {route.default_model, *route.preferred}
+    in_tier = [key.split("@")[0] in tier for key in ordered]
+    assert ordered[0] == first
+    assert in_tier == sorted(in_tier, reverse=True), ordered
+    assert len(ordered) == len(_catalog(catalog_raw).refs)
 
 
 @pytest.mark.asyncio
@@ -212,7 +270,8 @@ async def test_cost_aware_biases_cheaper_when_near_budget(
       - Spending the last 5% of a budget on the most expensive model ends the month early.
 
     **What it tests:**
-      - a ``quality`` request at 95% of budget puts the cheapest endpoint first
+      - a ``quality`` request at 95% of budget puts the cheapest endpoint first, though
+        the route's tier is Sonnet alone: budget pressure drops the tier preference
       - at 50% of budget the same request keeps Sonnet first
       - a failing ledger means no bias (fail-open)
 
@@ -304,7 +363,8 @@ async def test_cost_aware_ranks_under_each_requests_own_prices(
     **What it tests:**
       - a ``cost_aware`` ranker built with no table orders by cost under the table passed
         to ``rank_priced``: the small model first under the fixture prices, Haiku first
-        once a second table makes Haiku the cheapest, from the same ranker instance
+        once a second table makes Haiku the cheapest, from the same ranker instance (the
+        route's tier holds every model, so only the prices decide)
 
     Args:
         catalog_raw: A catalog: Sonnet (two regions), Haiku.
@@ -327,8 +387,8 @@ async def test_cost_aware_ranks_under_each_requests_own_prices(
     route_input = PlanInput(query="q", candidates=catalog.refs, requirements=_REQ)
     ctx = RouteContext(tenant_id="org-1", slo="cost")
 
-    first = await ranker.rank_priced(ctx, _GEN, catalog.refs, route_input, _PRICES)
-    second = await ranker.rank_priced(ctx, _GEN, catalog.refs, route_input, cheap_haiku)
+    first = await ranker.rank_priced(ctx, _WHOLE, catalog.refs, route_input, _PRICES)
+    second = await ranker.rank_priced(ctx, _WHOLE, catalog.refs, route_input, cheap_haiku)
 
     assert first.ordered[0].key == "meta/small@local"
     assert second.ordered[0].key == "anthropic/haiku@use1"

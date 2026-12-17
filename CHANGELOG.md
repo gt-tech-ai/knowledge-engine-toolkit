@@ -4,6 +4,21 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.109] - 2026-12-17
+
+### Fixed
+
+- Python (`techai-webutils` 0.23.2): the `cost_aware` ranker ranks the route's own models
+  (`default_model`, then `preferred`) ahead of the rest of the catalog, ordering each group
+  by the objective. Before, it ranked every candidate the filter passed by the objective
+  alone and never read the route's models. Under `cost` the catalog's cheapest model led
+  every route, so a synthesis went to the fast tier. Under `quality` the strongest model led
+  every route, so a quick rewrite paid for the dearest model. Models outside the route stay
+  in the order as fallbacks. A distilled endpoint that meets the route's floor still ranks
+  first. Budget pressure (the near-budget bias) still ranks the whole catalog by cost.
+  `historical` reorders this order, so with enough reward evidence its draws can still put
+  an out-of-tier model first.
+
 ## [0.0.108] - 2026-12-16
 
 ### Fixed
