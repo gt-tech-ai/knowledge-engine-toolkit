@@ -792,6 +792,25 @@ compares two commits' roots, descending only where hashes differ, one read call 
 names keyed paths (`message_type[name=Widget].field`). `History` pages first-parent commits newest
 first; `PathHistory` pages the commits that changed one path, one document walk per commit.
 
+A kind may also declare rollback refs, a class of refs named by pattern in `RollbackRefs`: a
+non-empty prefix and a trailing `*` that matches any non-empty remainder, `/` included (`pin/*`
+matches `pin/eu/prod`). `MoveRollbackRef(scope, kind, ref, from, to)` moves one by
+compare-and-swap from the value the caller read (zero creates it) to any commit in the draft
+head's history, the head itself and any ancestor, so it may move backward. A commit outside that
+history is `FAILED_PRECONDITION`, a lost race `CONFLICT` with `DetailHead`, and a ref the class
+does not match `INVALID_INPUT`. Forward-only refs and rollback refs never mix: `Register` refuses
+a pattern that matches `draft`, `published` or a declared ref, and `Publish` refuses a rollback
+ref.
+
+A kind's `ValidateSave` checks a save against the released version. `Save` runs it after
+`Validate` and before anything is written, with a `SaveCheck`: the document, the decoded
+`published` document and its commit (nil and zero when nothing is published), the scope, and the
+request's `Facts` (caller-supplied, never stored, such as a lifecycle state or a save's origin).
+Its error is returned unchanged, code and details included, and nothing is written. The published
+read goes one node at a time, never concurrently, so a `Save` inside a transaction on a single
+connection cannot deadlock; it costs one read per node of the published document, and only kinds
+that set `ValidateSave` pay it.
+
 ## Configuration
 
 Config selects; the composition root injects. Go `foundation/config` (Viper) layers `base.yaml` →

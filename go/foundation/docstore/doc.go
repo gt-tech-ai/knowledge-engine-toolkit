@@ -18,13 +18,18 @@
 // A scope is an opaque owner string (one per document); the package never parses it.
 // Two refs live under every scope: RefDraft, moved by Save by compare-and-swap from the
 // parent the editor started from, and RefPublished, moved by Publish only forward to a
-// descendant of the commit it names. A kind may declare further named refs.
+// descendant of the commit it names. A kind may declare further named refs (forward
+// only) and rollback refs by pattern, moved by MoveRollbackRef to any commit in the
+// draft's history, backward included. A kind's ValidateSave sees the published document
+// and the request's Facts before Save writes anything; that read goes one node at a
+// time, so Save stays safe inside a transaction on a single connection.
 //
-// Errors carry a code: a lost save race or publish race is CodeConflict with the
+// Errors carry a code: a lost save, publish or rollback race is CodeConflict with the
 // current head in the error details under DetailHead, so the loser can rebase and
-// retry; a publish to a commit that is not a descendant is CodeFailedPrecondition; a
-// node whose body does not hash to its address is CodeInternal; a missing node is
-// CodeNotFound; a malformed document, kind or path is CodeInvalidInput.
+// retry; a publish to a commit that is not a descendant, or a rollback to one outside
+// the draft's history, is CodeFailedPrecondition; a node whose body does not hash to
+// its address is CodeInternal; a missing node is CodeNotFound; a malformed document,
+// kind or path is CodeInvalidInput. A ValidateSave refusal keeps its own code.
 //
 // The package imports core and foundation/cas only (plus foundation/chartspec for
 // ChartSpecKind), never stores/: the stores arrive through the constructor.

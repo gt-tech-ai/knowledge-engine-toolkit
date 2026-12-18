@@ -808,6 +808,7 @@ func TestDocstore_SaveMovesDraftFromParent(t *testing.T) {
 	head, err := store.Save(context.Background(), &docstore.SaveRequest{
 		Scope: dsScope, Kind: dsKindName, Doc: doc, Parent: parent,
 		Author: "ada", Message: "first", At: when, Meta: map[string]string{textK: "v"},
+		Facts: nil,
 	})
 	require.NoError(t, err)
 
@@ -850,13 +851,13 @@ func TestDocstore_SaveRefusesBadRequests(t *testing.T) {
 
 	_, err := store.Save(context.Background(), &docstore.SaveRequest{
 		Scope: dsScope, Kind: textNope, Doc: dsFile(), Parent: types.Hash{},
-		Author: "", Message: "", At: when, Meta: nil,
+		Author: "", Message: "", At: when, Meta: nil, Facts: nil,
 	})
 	assert.True(t, apperr.Is(err, apperr.CodeNotFound), "unknown kind: %v", err)
 
 	_, err = store.Save(context.Background(), &docstore.SaveRequest{
 		Scope: dsScope, Kind: dsKindName, Doc: new(structpb.Struct),
-		Parent: types.Hash{}, Author: "", Message: "", At: when, Meta: nil,
+		Parent: types.Hash{}, Author: "", Message: "", At: when, Meta: nil, Facts: nil,
 	})
 	assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), "wrong doc: %v", err)
 }
@@ -931,6 +932,7 @@ func TestDocstore_LostRaceReturnsHead(t *testing.T) {
 		Message: "",
 		At:      time.Time{},
 		Meta:    nil,
+		Facts:   nil,
 	}
 
 	nodes.EXPECT().Put(gomock.Any(), gomock.Any()).
