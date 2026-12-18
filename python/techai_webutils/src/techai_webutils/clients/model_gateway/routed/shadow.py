@@ -138,6 +138,7 @@ class ShadowRouter:
             estimated_cost=estimated,
             agreed=decision.model_id == live.model_id,
             cost_delta=delta,
+            policy_commit=live.policy_commit,
         )
 
     async def drain(self) -> None:

@@ -239,12 +239,13 @@ async def test_route_and_refusal_entries_carry_their_fields(
     """Test the optional stream fields: a routed call's route, and a refusal.
 
     **Why this test is important:**
-      - aiops shows each call's route and the latest enforcement event from these
+      - A consumer shows each call's route and the latest enforcement event from these
         entries; a refusal that wrote a counter would also eat the budget it reports.
 
     **What it tests:**
-      - a record with a route appends ``route_*``, ``pricing_model`` and ``price_basis``
-        fields; a record without a basis writes no ``price_basis`` field
+      - a record with a route appends ``route_*`` (the policy commit included),
+        ``pricing_model`` and ``price_basis`` fields; a record without a basis writes no
+        ``price_basis`` field
       - ``record_refusal`` appends one zero-token ``operation=refusal`` entry with the
         step, reason and binding, and leaves no counter hash behind
 
@@ -277,6 +278,7 @@ async def test_route_and_refusal_entries_carry_their_fields(
             escalated=True,
             task_class="synthesis",
             served_model="anthropic/haiku",
+            policy_commit="c0ffee",
         ),
     )
 
@@ -304,6 +306,7 @@ async def test_route_and_refusal_entries_carry_their_fields(
         "route_confidence": "0.5",
         "route_escalated": "1",
         "route_task_class": "synthesis",
+        "route_policy_commit": "c0ffee",
         "route_served_model": "anthropic/haiku",
     }
     assert "price_basis" not in refusal

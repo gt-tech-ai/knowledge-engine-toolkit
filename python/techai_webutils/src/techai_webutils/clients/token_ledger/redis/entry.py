@@ -62,8 +62,8 @@ def stream_entry(usage: UsageRecord) -> dict[str, str]:
     """Return the usage stream entry's fields for ``usage``.
 
     The always-present fields first, then the optional ones (``pricing_model``,
-    ``price_basis``, ``reason``, ``binding`` and the route's) only when set, to keep
-    the stream small.
+    ``price_basis``, ``reason``, ``binding`` and the route's, ``route_policy_commit``
+    included) only when set, to keep the stream small.
 
     Args:
         usage: One call's usage.
@@ -105,5 +105,6 @@ def stream_entry(usage: UsageRecord) -> dict[str, str]:
             "route_escalated": flag(value=usage.route.escalated),
             "route_task_class": usage.route.task_class,
             "route_served_model": usage.route.served_model,
+            "route_policy_commit": usage.route.policy_commit,
         }
     return entry | {key: value for key, value in optional.items() if value}

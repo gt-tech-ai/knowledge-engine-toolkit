@@ -283,8 +283,9 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `core/interfaces/semantic_cache.served_from_cache()`, is one zero-token usage with
   `cache_hit=True` on the plain step. The Redis usage stream carries these as `step`,
   `latency_ms`, `cache_hit` and, when set, `pricing_model`, `price_basis` (`list`, `contract` or
-  `shadow`: the basis of the price that costed the call), `reason`, `binding` and `route_*`.
-  A refusal names the budget that refused: `QuotaExceededError.details` carries `binding`
+  `shadow`: the basis of the price that costed the call), `reason`, `binding` and `route_*`
+  (`route_policy_commit` is the commit of the stored routing policy the call was planned
+  under). A refusal names the budget that refused: `QuotaExceededError.details` carries `binding`
   (`<level>:<id>:<period>`) and, for a daily or monthly budget, `resets_at` (RFC 3339 UTC: the
   next midnight, or the next reset day at 00:00; a rolling-30-day budget has none, as spend
   frees day by day). The Redis ledger computes the reset where the limit and its `reset_day`
@@ -2040,14 +2041,20 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   `AiSpanEnricher` keys `gen_ai.system` on a gateway's `wrapped_provider`.
 - **Routing:** `core/types/routing.py` (capabilities, endpoint refs, routes, `RoutingPolicy`,
   plans) and `core/interfaces/routing.py` (`RouteClassifier`, `CandidateRanker`, `RoutePlanner`,
-  `RoutingPolicyStore`, `RouteDecisionSink`). `clients/model_gateway/routed` holds the
-  boot-validated catalog (each endpoint's `LlmConfig`, `fallback_model` stripped; a model
-  marked `distilled` must name the `evaluation` run that measured its quality), the
-  deterministic filter, the `config` policy store, `RefreshingPolicyStore` (a synchronous
+  `RoutingPolicyStore`, `CommittedPolicyStore`, `RouteDecisionSink`).
+  `clients/model_gateway/routed` holds the boot-validated catalog (each endpoint's
+  `LlmConfig`, `fallback_model` stripped; a model marked `distilled` must name the
+  `evaluation` run that measured its quality), the deterministic filter, the `config` policy store, `RefreshingPolicyStore` (a synchronous
   store over a snapshot an injected async loader refreshes on an interval; workspace, then
   tenant, then a fallback store; a failed refresh keeps the last snapshot and counts
   `routing_policy_refresh_total{outcome}`), which a caller passes as `policy_store` to
-  `new_model_gateway_from_config` in place of `routed.policy_store`, and the stage `Kind`s:
+  `new_model_gateway_from_config` in place of `routed.policy_store`. Its loader returns a
+  plain mapping or a `PolicySnapshot` (the policies and the commit each was stored at,
+  swapped together); `policy_with_commit` names the commit of the entry that answered (`""`
+  for the fallback), which makes it a `CommittedPolicyStore`. The gateway asks such a store
+  for both in one call and stamps `RouteDecision.policy_commit`; token accounting copies it
+  to `RouteRecord.policy_commit` and the usage stream writes `route_policy_commit`. Then the
+  stage `Kind`s:
   classifier `stub` /
   `embedding` (exemplars embedded once at the gateway's `__aenter__`; an embedder outage at
   request time degrades to the step's route) / `distilled` / `llm` / `tiered` (the learned

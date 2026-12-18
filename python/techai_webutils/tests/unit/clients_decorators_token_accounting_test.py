@@ -614,7 +614,8 @@ async def test_gateway_route_is_recorded_and_the_catalog_id_prices_the_call() ->
 
     **What it tests:**
       - the route decision the gateway left becomes ``UsageRecord.route`` with its
-        decider, reason, confidence, escalation, task class and served model
+        decider, reason, confidence, escalation, task class, served model and the
+        commit of the stored policy it was planned under
       - the cost uses the price of the catalog id (``pricing_model``), not ``model``
       - a decision left by an earlier call is not attributed to a call no gateway served
       - the record's ``price_basis`` is the basis of the price that costed the call:
@@ -642,6 +643,7 @@ async def test_gateway_route_is_recorded_and_the_catalog_id_prices_the_call() ->
                 reason="classified",
                 decider="overlord",
                 escalated=True,
+                policy_commit="c0ffee",
             )
         )
         return LLMResponse(
@@ -665,6 +667,7 @@ async def test_gateway_route_is_recorded_and_the_catalog_id_prices_the_call() ->
         escalated=True,
         task_class="synthesis",
         served_model="anthropic/haiku",
+        policy_commit="c0ffee",
     )
     assert (record.model, record.pricing_model) == ("sonnet", "anthropic/haiku")
     assert record.cost_usd == Decimal("0.000110")
@@ -681,7 +684,7 @@ def test_call_kind_values_are_the_stream_operation_names() -> None:
     """Test that the call kinds are the operation names the durable ledger accepts.
 
     **Why this test is important:**
-      - The aiops stream consumer validates ``operation`` against these exact strings.
+      - A stream consumer validates ``operation`` against these exact strings.
 
     **What it tests:**
       - each ``CallKind`` value

@@ -103,6 +103,7 @@ from techai_webutils.core.interfaces.model_gateway import (
     RouteDecision,
     set_route_decision,
 )
+from techai_webutils.core.interfaces.routing import CommittedPolicyStore
 from techai_webutils.core.types.routing import Plan, PlanInput, RouteRequirements
 from techai_webutils.foundation.logger import get_logger
 from techai_webutils.foundation.tokens.cost import estimate_cost, price_basis_of
@@ -130,7 +131,7 @@ if TYPE_CHECKING:
         RoutePlanCache,
         RoutePlanner,
     )
-    from techai_webutils.core.types.routing import CatalogEndpointRef
+    from techai_webutils.core.types.routing import CatalogEndpointRef, RoutingPolicy
 
 logger = get_logger(__name__)
 
@@ -444,7 +445,7 @@ class RoutedGateway(ModelGateway):
 
         """
         started = monotonic()
-        policy = self._policies.policy(ctx.tenant_id, ctx.workspace_id)
+        policy, policy_commit = self._policy_of(ctx)
         escalation = self._adaptive.settings_for(policy)
         filtered = filter_candidates(self._catalog.refs, policy, ctx, req)
         rejections = dict(filtered.rejections)
@@ -474,6 +475,7 @@ class RoutedGateway(ModelGateway):
             escalated=plan.reason == ESCALATED,
             escalation_reason=plan.escalation_reason,
             sticky=plan.reason == STICKY,
+            policy_commit=policy_commit,
             estimated_cost=self._cost(
                 decision.model_id, req.prompt_tokens, req.max_tokens
             ),
@@ -481,6 +483,23 @@ class RoutedGateway(ModelGateway):
         if self._shadow is not None and filtered.direct_model is None:
             self._shadow.submit(ctx, route_input, rejections, decision)
         return _Routed(plan.ordered, decision, plan, req, started, escalation)
+
+    def _policy_of(self, ctx: RouteContext) -> tuple[RoutingPolicy, str]:
+        """Return ``ctx``'s policy and the commit it was stored at.
+
+        A store that is a ``CommittedPolicyStore`` answers both from one snapshot;
+        any other store names no commit.
+
+        Args:
+            ctx: The call's route context.
+
+        Returns:
+            The policy, and its commit (``""`` when the store names none).
+
+        """
+        if isinstance(self._policies, CommittedPolicyStore):
+            return self._policies.policy_with_commit(ctx.tenant_id, ctx.workspace_id)
+        return self._policies.policy(ctx.tenant_id, ctx.workspace_id), ""
 
     def _publish(self, decision: RouteDecision, ctx: RouteContext) -> None:
         """Hand ``decision`` to the sink; count, never raise, a failure.
