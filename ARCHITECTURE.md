@@ -1114,6 +1114,30 @@ as a request.
   running. `Wait` blocks until all have returned; `Stop` cancels them and waits within its
   context.
 
+### Document import (`workflows/docimport`)
+
+Go `workflows/docimport` moves documents, kind by kind, from wherever they live onto a new store
+(the versioned document store, say). The consumer supplies the seams in `core`: a
+`DocumentBacklog` that lists the documents no import has reached, across every tenant, and counts
+them, and one `DocumentImporter` per kind that moves one document by id. The import has no tenant
+until it picks a document, so a backlog over a tenant-scoped database reads through a privileged
+lister (a `SECURITY DEFINER` function that returns ids and tenants only).
+
+- `New(decs, name, deps, Config)` builds the workflow, decorated under the caller's `name`
+  (`name.pass`, `name.import_one`). `Config` is `interval` and `batch` (defaults 10m and 20); a
+  non-positive value or an empty name is `INVALID_INPUT`.
+- `Pass` takes each kind in name order, lists up to `batch` documents, and imports each with
+  `ImportOne`: under the document's own tenant (`tenant.WithTenant`) and in its own transaction
+  (`ExecTx`). One failing document, listing or count does not stop the rest; every failure is
+  returned combined (`apperr.Combine`), each with its own code, after the others were tried.
+  `ImportOne` of a kind with no importer is `INVALID_INPUT` and opens no transaction.
+- An importer reports `imported`, `already_done` or `skipped` (it could not move the document and
+  recorded that, so the backlog stops offering it). The pass logs `document import: pass done`
+  with `imported`, `skipped` and `remaining`, and each skip at warn as `document import: document
+  skipped` with `code`, `kind`, `org_id` and `document_id`.
+- Run it on a `loop.Ticker` every `interval`, from one process (behind a leader election when the
+  service has replicas).
+
 ## Staged pipelines
 
 Go `first.Then(second)` (a method on `pipeline.Stage`) composes two pipelines into one, feeding
