@@ -82,7 +82,7 @@ func NewProtoKind(
 
 	return Kind{
 		Encode: layout.encode, Decode: layout.decode, Validate: layout.check,
-		Name: name, Domain: domain, Refs: nil,
+		Name: name, Domain: domain, Refs: nil, ValidateSave: nil, RollbackRefs: nil,
 	}, nil
 }
 

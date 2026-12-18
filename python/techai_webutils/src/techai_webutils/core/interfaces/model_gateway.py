@@ -154,6 +154,9 @@ class RouteDecision:
     failed, so the draft was sent unchecked); empty when no check ran."""
     sticky: bool = False
     """Whether the plan came from the conversation's sticky-plan cache."""
+    policy_commit: str = ""
+    """The commit of the stored routing policy the call was planned under; empty when
+    the policy came from configuration (or the store names no commits)."""
 
 
 RouteContextProvider = Callable[[], RouteContext]

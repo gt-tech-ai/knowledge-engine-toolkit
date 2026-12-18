@@ -210,6 +210,7 @@ def _route_record(decision: RouteDecision | None) -> RouteRecord | None:
         escalated=decision.escalated,
         task_class=decision.route,
         served_model=decision.model_id,
+        policy_commit=decision.policy_commit,
     )
 
 

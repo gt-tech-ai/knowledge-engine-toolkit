@@ -34,6 +34,7 @@
 //go:generate mockgen -destination=mock_deadletter.go -package=mocks github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces DeadLetterBackend
 //go:generate mockgen -destination=mock_dedup.go -package=mocks github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces Deduplicator
 //go:generate mockgen -destination=mock_docker.go -package=mocks github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces DockerClient
+//go:generate mockgen -destination=mock_document_import.go -package=mocks github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces DocumentImporter,DocumentBacklog,DocumentImportWorkflow
 //go:generate mockgen -destination=mock_event.go -package=mocks github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/events Event
 //go:generate mockgen -destination=mock_events.go -package=mocks github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces EventPublisher
 //go:generate mockgen -destination=mock_exec_job.go -package=mocks github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces AnyJob

@@ -114,6 +114,9 @@ class RouteRecord:
     served_model: str = ""
     """The catalog id (``provider/model``) of the model that served; the endpoint's own
     model id is ``endpoint_model`` on the route decision."""
+    policy_commit: str = ""
+    """The commit of the stored routing policy the call was planned under; empty when
+    the policy came from configuration."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

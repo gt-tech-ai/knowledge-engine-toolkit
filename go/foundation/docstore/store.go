@@ -48,6 +48,10 @@ type SaveRequest struct {
 	// Meta is free-form metadata stored on the commit.
 	Meta map[string]string
 
+	// Facts are caller-supplied facts a kind's ValidateSave reads (a lifecycle state,
+	// a save's origin); they are never stored.
+	Facts map[string]string
+
 	// Scope owns the document: its nodes, commits and refs. It is opaque.
 	Scope string
 
@@ -70,14 +74,18 @@ type SaveRequest struct {
 // Nodes are insert-only, so a lost race leaves harmless unreferenced nodes. When the
 // draft no longer names req.Parent, Save returns CodeConflict whose details carry the
 // current head under DetailHead; the caller rebases and saves again. An unknown kind is
-// CodeNotFound; a document the kind refuses is CodeInvalidInput.
+// CodeNotFound; a document the kind refuses is CodeInvalidInput. When the kind sets
+// ValidateSave, Save first reads the published document and hands it, with the
+// request's Facts, to the validator, whose error is returned unchanged with nothing
+// written. That read goes one node at a time, never concurrently, so Save stays safe
+// inside a transaction on a single connection.
 func (s *Store) Save(ctx context.Context, req *SaveRequest) (types.Hash, error) {
 	kind, err := s.registry.Kind(req.Kind)
 	if err != nil {
 		return types.Hash{}, err
 	}
 
-	tree, err := encodeDocument(&kind, req.Doc)
+	tree, err := s.checkedTree(ctx, &kind, req)
 	if err != nil {
 		return types.Hash{}, err
 	}
@@ -173,6 +181,26 @@ func (s *Store) Publish(
 	}
 
 	return s.forward(ctx, scope, ref, commit)
+}
+
+// checkedTree validates a save with its kind (Validate, then ValidateSave) and encodes
+// its document; nothing is written.
+func (s *Store) checkedTree(
+	ctx context.Context,
+	kind *Kind,
+	req *SaveRequest,
+) (Tree, error) {
+	tree, err := encodeDocument(kind, req.Doc)
+	if err != nil {
+		return Tree{}, err
+	}
+
+	err = s.validateSave(ctx, kind, req)
+	if err != nil {
+		return Tree{}, err
+	}
+
+	return tree, nil
 }
 
 // forward moves a ref to commit when it is unset or names an ancestor.
@@ -285,13 +313,21 @@ func (s *Store) move(
 		return err
 	}
 
-	head := ""
-
 	current, err := s.Head(ctx, scope, ref)
-	if err == nil {
+
+	return refConflict(ref, current, err)
+}
+
+// refConflict is the CodeConflict of a compare-and-swap that found ref elsewhere:
+// current is the ref's head as read, readErr the read's error. The head travels under
+// DetailHead, empty when the ref does not exist; a read failure other than CodeNotFound
+// is returned in its place.
+func refConflict(ref string, current types.Hash, readErr error) error {
+	head := ""
+	if readErr == nil {
 		head = current.String()
-	} else if !apperr.Is(err, apperr.CodeNotFound) {
-		return err
+	} else if !apperr.Is(readErr, apperr.CodeNotFound) {
+		return readErr
 	}
 
 	return apperr.WithDetails(

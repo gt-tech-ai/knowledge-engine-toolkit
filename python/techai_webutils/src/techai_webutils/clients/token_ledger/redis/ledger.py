@@ -32,10 +32,11 @@ workspace and user (``team:<id>``, ``workspace:<id>``, ``user:<id>``):
   ``price_basis`` (``list``, ``contract`` or ``shadow``), ``reason`` and ``binding`` (a
   refusal's), and the gateway's route as ``route_decider, route_reason,
   route_confidence, route_escalated`` (``1`` or ``0``), ``route_task_class,
-  route_served_model``. It is trimmed with ``XADD MAXLEN ~``; the durable ledger drains
-  it (at-least-once). A refused call (``record_refusal``) is a zero-token entry with
-  ``operation=refusal``, model ``none``, its ``step``, ``reason`` and ``binding``; it
-  touches no counter.
+  route_served_model, route_policy_commit`` (the commit of the stored routing policy the
+  call was planned under). It is trimmed with ``XADD MAXLEN ~``; the durable ledger
+  drains it (at-least-once). A refused call (``record_refusal``) is a zero-token entry
+  with ``operation=refusal``, model ``none``, its ``step``, ``reason`` and ``binding``;
+  it touches no counter.
 
 ``check_budget`` reads every node's limits for the three periods in one pipeline, then
 only the daily counters the present limits need, and **the most restrictive limit

@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"context"
+	"database/sql"
 	"strconv"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/docstore"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/stores/sqltx"
 )
 
 const (
@@ -30,6 +32,14 @@ const (
 	docstoreEpoch = "2026-10-01T09:00:00Z"
 	// docstoreHistory is how many commits the winner's history holds: it and the seed.
 	docstoreHistory = 2
+	// docstorePinClass is the rollback ref class of the kind; docstorePin is in it.
+	docstorePinClass = "pin/*"
+	docstorePin      = "pin/x"
+	// docstoreEdit is the message of an edit and the origin fact of a save.
+	docstoreEdit = "edit"
+	// docstoreTxBudget bounds the transaction test: a deadlock fails it instead of
+	// hanging the suite.
+	docstoreTxBudget = 30 * time.Second
 )
 
 // docstoreFile builds a descriptor document with one message named after the editor.
@@ -64,12 +74,29 @@ type docstoreResult struct {
 func newDocstore(t *testing.T) (*docstore.Store, time.Time) {
 	t.Helper()
 
-	nodes, refs, _ := newCASStores(t)
+	store, when, _ := newCheckedDocstore(t, nil)
+
+	return store, when
+}
+
+// newCheckedDocstore builds a store over a real Postgres whose descriptor kind declares
+// the docstorePinClass rollback refs and runs validate on every save, and returns it
+// with the seed commit's time and the database it runs on.
+func newCheckedDocstore(
+	t *testing.T,
+	validate func(context.Context, *docstore.SaveCheck) error,
+) (*docstore.Store, time.Time, *sql.DB) {
+	t.Helper()
+
+	nodes, refs, pool := newCASStores(t)
 
 	kind, err := docstore.NewProtoKind(docstoreKind, 1,
 		new(descriptorpb.FileDescriptorProto),
 		docstore.SplitField{Path: "message_type", Key: "name"})
 	require.NoError(t, err)
+
+	kind.RollbackRefs = []string{docstorePinClass}
+	kind.ValidateSave = validate
 
 	registry := docstore.NewRegistry()
 	require.NoError(t, registry.Register(&kind))
@@ -77,7 +104,36 @@ func newDocstore(t *testing.T) (*docstore.Store, time.Time) {
 	when, err := time.Parse(time.RFC3339, docstoreEpoch)
 	require.NoError(t, err)
 
-	return docstore.New(nodes, refs, registry), when
+	return docstore.New(nodes, refs, registry), when, pool
+}
+
+// saveChain saves one version per editor on the draft, each on top of the last, and
+// returns their commits, oldest first.
+func saveChain(
+	t *testing.T,
+	store *docstore.Store,
+	when time.Time,
+	editors ...string,
+) []types.Hash {
+	t.Helper()
+
+	var parent types.Hash
+
+	chain := make([]types.Hash, 0, len(editors))
+
+	for idx, editor := range editors {
+		head, err := store.Save(context.Background(), &docstore.SaveRequest{
+			Scope: docstoreScope, Kind: docstoreKind, Doc: docstoreFile(editor),
+			Parent: parent, Author: editor, Message: docstoreEdit, Meta: nil, Facts: nil,
+			At: when.Add(time.Duration(idx) * time.Hour),
+		})
+		require.NoError(t, err)
+
+		chain = append(chain, head)
+		parent = head
+	}
+
+	return chain
 }
 
 // raceSaves releases docstoreSavers saves from parent at once and returns each
@@ -105,6 +161,7 @@ func raceSaves(
 				context.Background(), &docstore.SaveRequest{
 					Scope: docstoreScope, Kind: docstoreKind, Doc: docstoreFile(editor),
 					Parent: parent, Author: editor, Message: "race", At: when, Meta: nil,
+					Facts: nil,
 				})
 		})
 	}
@@ -138,6 +195,7 @@ func TestDocstorePostgres_ConcurrentSaves(t *testing.T) {
 	parent, err := store.Save(ctx, &docstore.SaveRequest{
 		Scope: docstoreScope, Kind: docstoreKind, Doc: docstoreFile("seed"),
 		Parent: types.Hash{}, Author: "seed", Message: "first", At: when, Meta: nil,
+		Facts: nil,
 	})
 	require.NoError(t, err)
 
@@ -191,4 +249,129 @@ func assertWinner(t *testing.T, store *docstore.Store, parent, winner types.Hash
 	require.Len(t, history, docstoreHistory)
 	assert.Equal(t, []types.Hash{parent}, history[0].Parents)
 	assert.Equal(t, "seed", history[1].Author)
+}
+
+// TestDocstorePostgres_RollbackRefRace tests concurrent rollbacks on a real database.
+//
+// Why this test is important:
+//   - Rolling an environment back is an operator action two people can take at once;
+//     only real Postgres shows that the ref's compare-and-swap lets exactly one move win
+//     when every move starts from the same value and goes backward.
+//
+// What it tests:
+//   - docstoreSavers goroutines move docstorePin from the head of a three-commit history
+//     back to the second commit, released together: exactly one succeeds and every
+//     other is CodeConflict.
+//   - A later move from the second commit back to the first succeeds and the ref names
+//     it; moving it again onto the value it holds is nil (the ref store refuses a move
+//     that changes nothing, so the store must not issue one).
+func TestDocstorePostgres_RollbackRefRace(t *testing.T) {
+	t.Parallel()
+
+	store, when := newDocstore(t)
+	ctx := context.Background()
+	chain := saveChain(t, store, when, "first", "second", "third")
+	head := chain[len(chain)-1]
+
+	require.NoError(t, store.MoveRollbackRef(ctx, docstoreScope, docstoreKind,
+		docstorePin, types.Hash{}, head))
+
+	errs := make([]error, docstoreSavers)
+	start := make(chan struct{})
+
+	var group sync.WaitGroup
+
+	for idx := range docstoreSavers {
+		group.Go(func() {
+			<-start
+
+			errs[idx] = store.MoveRollbackRef(context.Background(), docstoreScope,
+				docstoreKind, docstorePin, head, chain[1])
+		})
+	}
+
+	close(start)
+	group.Wait()
+
+	won := 0
+
+	for idx, err := range errs {
+		if err == nil {
+			won++
+
+			continue
+		}
+
+		assert.True(t, apperr.Is(err, apperr.CodeConflict), "mover %d: %v", idx, err)
+	}
+
+	require.Equal(t, 1, won, "exactly one rollback wins")
+
+	current, err := store.Head(ctx, docstoreScope, docstorePin)
+	require.NoError(t, err)
+	require.Equal(t, chain[1], current)
+	require.NoError(t, store.MoveRollbackRef(ctx, docstoreScope, docstoreKind,
+		docstorePin, current, chain[0]))
+	require.NoError(t, store.MoveRollbackRef(ctx, docstoreScope, docstoreKind,
+		docstorePin, chain[0], chain[0]))
+
+	current, err = store.Head(ctx, docstoreScope, docstorePin)
+	require.NoError(t, err)
+	assert.Equal(t, chain[0], current)
+}
+
+// TestDocstorePostgres_ValidatedSaveInsideATransaction tests ValidateSave's read in a
+// transaction on one connection.
+//
+// Why this test is important:
+//   - A consumer saves inside its own transaction to keep the document and its other
+//     rows consistent; the published read ValidateSave needs must run on that
+//     transaction, one statement at a time, or a pool of one connection deadlocks.
+//
+// What it tests:
+//   - With the pool capped at one connection, a save run through sqltx.WithTransaction
+//     completes within docstoreTxBudget, its validator sees the published document,
+//     its commit and the facts, and the draft names the new commit after the commit.
+func TestDocstorePostgres_ValidatedSaveInsideATransaction(t *testing.T) {
+	t.Parallel()
+
+	var seen docstore.SaveCheck
+
+	store, when, pool := newCheckedDocstore(t,
+		func(_ context.Context, check *docstore.SaveCheck) error {
+			seen = *check
+
+			return nil
+		})
+	ctx, cancel := context.WithTimeout(context.Background(), docstoreTxBudget)
+	t.Cleanup(cancel)
+
+	released := saveChain(t, store, when, "released")[0]
+	require.NoError(t, store.Publish(ctx, docstoreScope, docstoreKind,
+		docstore.RefPublished, released))
+
+	pool.SetMaxOpenConns(1)
+
+	var saved types.Hash
+
+	err := sqltx.New(pool).WithTransaction(ctx, func(ctx context.Context) error {
+		var saveErr error
+
+		saved, saveErr = store.Save(ctx, &docstore.SaveRequest{
+			Scope: docstoreScope, Kind: docstoreKind, Doc: docstoreFile("edited"),
+			Parent: released, Author: "edited", Message: docstoreEdit, Meta: nil,
+			At: when.Add(time.Hour), Facts: map[string]string{"origin": docstoreEdit},
+		})
+
+		return saveErr
+	})
+	require.NoError(t, err)
+
+	assert.True(t, proto.Equal(docstoreFile("released"), seen.Published))
+	assert.Equal(t, released, seen.PublishedCommit)
+	assert.Equal(t, docstoreEdit, seen.Facts["origin"])
+
+	head, err := store.Head(ctx, docstoreScope, docstore.RefDraft)
+	require.NoError(t, err)
+	assert.Equal(t, saved, head)
 }

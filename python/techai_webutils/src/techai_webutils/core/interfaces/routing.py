@@ -8,7 +8,7 @@ cost-aware ranker, a remote planner) is a config change.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -118,6 +118,30 @@ class RoutingPolicyStore(Protocol):
 
         Returns:
             The workspace's policy, else the tenant's, else the default.
+
+        """
+        ...
+
+
+@runtime_checkable
+class CommittedPolicyStore(RoutingPolicyStore, Protocol):
+    """A policy store that also names the commit each stored policy was saved at.
+
+    The routed gateway checks for it at runtime and, when its store is one, records the
+    commit on the call's ``RouteDecision.policy_commit``.
+    """
+
+    def policy_with_commit(
+        self, tenant_id: str, workspace_id: str
+    ) -> tuple[RoutingPolicy, str]:
+        """Return the policy ``policy`` returns, with the commit it was stored at.
+
+        Args:
+            tenant_id: The tenant.
+            workspace_id: The workspace within the tenant.
+
+        Returns:
+            The policy, and its commit; ``""`` when the policy is the fallback's.
 
         """
         ...

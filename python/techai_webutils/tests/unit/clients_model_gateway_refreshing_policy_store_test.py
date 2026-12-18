@@ -12,10 +12,12 @@ from techai_webutils.clients.model_gateway.routed.policy_store import (
     routing_policy_store_from_config,
 )
 from techai_webutils.clients.model_gateway.routed.refreshing_policy_store import (
+    PolicySnapshot,
     RefreshingPolicyStore,
 )
 from techai_webutils.core.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
+from techai_webutils.core.interfaces.routing import CommittedPolicyStore
 from techai_webutils.core.types.routing import RoutingPolicy
 
 if TYPE_CHECKING:
@@ -117,7 +119,8 @@ async def test_failed_refresh_keeps_the_last_snapshot_and_counts() -> None:
     """Test that a loader error leaves the previous snapshot in place.
 
     **Why this test is important:**
-      - An aiops outage must not drop every tenant back to its config policy mid-flight.
+      - An outage of the policy owner must not drop every tenant back to its config
+        policy mid-flight.
 
     **What it tests:**
       - ``refresh`` does not raise when the loader does
@@ -221,8 +224,8 @@ async def test_startup_survives_a_failing_first_refresh() -> None:
     """Test that a failing first load neither blocks startup nor stops the loop.
 
     **Why this test is important:**
-      - Retrieval must boot while aiops is down, on the config policies, and pick stored
-        policies up once aiops is back.
+      - A service must boot while the policy owner is down, on the config policies, and
+        pick stored policies up once the owner is back.
 
     **What it tests:**
       - entering succeeds when the loader raises; lookups answer from the fallback
@@ -236,3 +239,107 @@ async def test_startup_survives_a_failing_first_refresh() -> None:
         assert store.policy("org-3", "ws").pin("generate") == "config/model"
         await ticks.tick()
         assert store.policy("org-3", "ws").pin("generate") == "db"
+
+
+@pytest.mark.asyncio
+async def test_policy_with_commit_names_the_commit_of_the_entry_that_answered() -> None:
+    """Test that each lookup names the commit of the entry that answered it.
+
+    **Why this test is important:**
+      - A usage record must name the stored version its call was planned under; naming
+        the workspace's commit for a tenant-wide answer, or any commit for the fallback,
+        would point an operator at the wrong version.
+
+    **What it tests:**
+      - a workspace hit gives its policy and its commit
+      - a tenant-wide hit gives the tenant policy and the tenant-wide commit
+      - a fallback answer gives the fallback's policy and ``""``
+      - ``policy`` answers the same policy as ``policy_with_commit``
+    """
+    loader = AsyncMock(
+        return_value=PolicySnapshot(
+            policies={
+                ("org-1", ""): _pinned("tenant/model"),
+                ("org-1", "ws-a"): _pinned("workspace/model"),
+            },
+            commits={("org-1", ""): "c-tenant", ("org-1", "ws-a"): "c-ws"},
+        )
+    )
+    store = RefreshingPolicyStore(loader, fallback=_FALLBACK, interval_s=30)
+    await store.refresh()
+
+    assert store.policy_with_commit("org-1", "ws-a") == (
+        _pinned("workspace/model"),
+        "c-ws",
+    )
+    assert store.policy_with_commit("org-1", "ws-b") == (
+        _pinned("tenant/model"),
+        "c-tenant",
+    )
+    fallback, commit = store.policy_with_commit("org-3", "ws-a")
+    assert (fallback.pin("generate"), commit) == ("config/model", "")
+    assert store.policy("org-1", "ws-a") == store.policy_with_commit("org-1", "ws-a")[0]
+
+
+@pytest.mark.asyncio
+async def test_a_mapping_loader_still_loads_and_names_no_commit() -> None:
+    """Test that a loader returning a plain mapping keeps working.
+
+    **Why this test is important:**
+      - Loaders written before snapshots return a mapping; the widened loader type must
+        not break them, and their policies carry no commit to name.
+
+    **What it tests:**
+      - the mapping's policies answer lookups, each with the commit ``""``
+    """
+    loader = AsyncMock(return_value={("org-1", ""): _pinned("tenant/model")})
+    store = RefreshingPolicyStore(loader, fallback=_FALLBACK, interval_s=30)
+    await store.refresh()
+
+    assert store.policy_with_commit("org-1", "ws-a") == (_pinned("tenant/model"), "")
+
+
+@pytest.mark.asyncio
+async def test_refresh_swaps_policies_and_commits_together() -> None:
+    """Test that a refresh replaces the policies and their commits as one.
+
+    **Why this test is important:**
+      - A reader must never pair one load's policy with another load's commit; a commit
+        dropped by the next load must stop being named.
+
+    **What it tests:**
+      - after a second load that keeps the policy but drops its commit, the lookup names
+        no commit
+      - the store keeps its own copy of the commits, so mutating the loader's mapping
+        changes nothing
+    """
+    commits = {("org-1", ""): "c-1"}
+    first = PolicySnapshot(policies={("org-1", ""): _pinned("a")}, commits=commits)
+    second = PolicySnapshot(policies={("org-1", ""): _pinned("a")})
+    store = RefreshingPolicyStore(
+        AsyncMock(side_effect=[first, second]), fallback=_FALLBACK, interval_s=30
+    )
+
+    await store.refresh()
+    commits["org-1", ""] = "mutated"
+    assert store.policy_with_commit("org-1", "")[1] == "c-1"
+
+    await store.refresh()
+    assert store.policy_with_commit("org-1", "") == (_pinned("a"), "")
+
+
+def test_refreshing_store_is_a_committed_policy_store() -> None:
+    """Test that the refreshing store satisfies the ``CommittedPolicyStore`` protocol.
+
+    **Why this test is important:**
+      - The routed gateway asks its store for commits only when the store is a
+        ``CommittedPolicyStore``; if the refreshing store stopped matching, every call
+        would silently record no commit.
+
+    **What it tests:**
+      - ``isinstance`` holds for the refreshing store and not for the config store
+    """
+    store = RefreshingPolicyStore(AsyncMock(), fallback=_FALLBACK, interval_s=30)
+
+    assert isinstance(store, CommittedPolicyStore)
+    assert not isinstance(_FALLBACK, CommittedPolicyStore)

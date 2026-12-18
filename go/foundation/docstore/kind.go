@@ -53,6 +53,16 @@ type Kind struct {
 	// Validate checks a document before it is saved; nil accepts every document.
 	Validate func(proto.Message) error
 
+	// ValidateSave checks a save against the published document and the facts the
+	// caller supplied (SaveCheck); nil accepts every save. Save runs it after Validate
+	// and before anything is written; its error is returned unchanged, code and
+	// details included, and nothing is written. Only a kind that sets it pays for the
+	// published read, which goes one node at a time (see Store.Save). The published
+	// document is as of that read: a Publish between the read and the draft's move goes
+	// unseen, so a rule that must hold against one needs the caller to serialize Save
+	// and Publish on the scope.
+	ValidateSave func(ctx context.Context, check *SaveCheck) error
+
 	// Name is the kind's registry key.
 	Name string
 
@@ -60,8 +70,16 @@ type Kind struct {
 	// encoding.
 	Domain types.Domain
 
-	// Refs names the refs besides RefPublished that Publish may move for this kind.
+	// Refs names the refs besides RefPublished that Publish may move for this kind,
+	// forward only.
 	Refs []string
+
+	// RollbackRefs names the refs, by pattern, that MoveRollbackRef may move to any
+	// commit in the document's history, backward included. A pattern is a non-empty
+	// prefix followed by "*", which matches any non-empty remainder, "/" included
+	// ("pin/*" matches "pin/eu/prod"). RefDraft, RefPublished and Refs stay forward
+	// only: no pattern may match them.
+	RollbackRefs []string
 }
 
 // Registry holds the kinds a Store can save and read, by name.
@@ -78,9 +96,10 @@ func NewRegistry() *Registry {
 	return &Registry{kinds: map[string]Kind{}, mu: sync.RWMutex{}}
 }
 
-// Register adds a kind. A kind with no name, Encode or Decode, an invalid domain or a
-// declared ref that is empty or RefDraft, and a name already registered, are
-// CodeInvalidInput.
+// Register adds a kind. A kind with no name, Encode or Decode, an invalid domain, a
+// declared ref that is empty or RefDraft, an unusable rollback ref pattern (see
+// Kind.RollbackRefs: one that matches RefDraft, RefPublished or a declared ref
+// included), and a name already registered, are CodeInvalidInput.
 func (r *Registry) Register(kind *Kind) error {
 	switch {
 	case kind.Name == "" || kind.Encode == nil || kind.Decode == nil:
@@ -91,11 +110,9 @@ func (r *Registry) Register(kind *Kind) error {
 			"docstore: kind "+kind.Name+" has an invalid domain")
 	}
 
-	for _, ref := range kind.Refs {
-		if ref == "" || ref == RefDraft {
-			return apperr.New(apperr.CodeInvalidInput,
-				"docstore: kind "+kind.Name+" declares an unusable ref")
-		}
+	err := checkRefs(kind)
+	if err != nil {
+		return err
 	}
 
 	r.mu.Lock()
@@ -109,6 +126,19 @@ func (r *Registry) Register(kind *Kind) error {
 	r.kinds[kind.Name] = *kind
 
 	return nil
+}
+
+// checkRefs refuses, with CodeInvalidInput, a declared ref that is empty or RefDraft,
+// and an unusable rollback ref pattern.
+func checkRefs(kind *Kind) error {
+	for _, ref := range kind.Refs {
+		if ref == "" || ref == RefDraft {
+			return apperr.New(apperr.CodeInvalidInput,
+				"docstore: kind "+kind.Name+" declares an unusable ref")
+		}
+	}
+
+	return checkRollbackRefs(kind)
 }
 
 // Kind returns the kind registered under name, or CodeNotFound.

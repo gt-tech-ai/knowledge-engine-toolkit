@@ -30,6 +30,7 @@ func ChartSpecKind() Kind {
 	return Kind{
 		Encode: encodeChartSpec, Decode: decodeChartSpec, Validate: checkChartSpec,
 		Name: chartSpecKindName, Domain: chartSpecDomain, Refs: nil,
+		ValidateSave: nil, RollbackRefs: nil,
 	}
 }
 

@@ -4,6 +4,49 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.110] - 2026-12-18
+
+### Added
+
+- Go: a docstore kind can declare rollback refs (`Kind.RollbackRefs`, prefix patterns of the
+  form `<prefix>*`, such as `pin/*`). `Store.MoveRollbackRef` moves one to any commit in the
+  draft head's history, backward included, by compare-and-swap: a lost race is `CONFLICT`
+  carrying the current head, a commit outside the history is `FAILED_PRECONDITION`, and
+  `draft`, `published`, a forward ref or an undeclared name is `INVALID_INPUT`. A move onto
+  the value the ref already holds writes nothing and succeeds. `Publish` refuses to move a
+  rollback ref.
+- Go: a docstore kind can set `Kind.ValidateSave`. Before a save writes anything, it gets a
+  `SaveCheck`: the document being saved, the decoded published document and its commit (nil
+  and zero when nothing is published), the scope and the request's new `SaveRequest.Facts`.
+  A returned error is passed through as it is and nothing is written. The published read
+  inside `Save` gets one node at a time, so a save inside a single-connection transaction
+  never issues concurrent statements. A kind without the hook reads nothing extra. The
+  published view is as of the read; a rule that must hold against a concurrent `Publish`
+  needs the consumer to serialize the two.
+- Go: `workflows/docimport` runs a document import pass. For each kind it has an importer
+  for, it lists up to `Config.Batch` documents from a cross-tenant `DocumentBacklog`,
+  imports each under its own tenant in its own transaction, and returns a
+  `types.DocumentImportPass` (imported, skipped and remaining counts). `ImportOne` sets the
+  document's tenant itself and refuses a document with no tenant. One failing
+  document does not hold back the rest: every failure is returned combined, each with its
+  own code. Its interfaces (`DocumentImporter`, `DocumentBacklog`,
+  `DocumentImportWorkflow`) live in `core/interfaces` and its types in `core/types`
+  (`DocumentRef`, `ImportOutcome`), with mocks in `tests/mocks`.
+- Python (`techai-webutils` 0.24.0): `PolicySnapshot` holds the routing policies and the
+  commit each tenant or workspace policy came from.
+  `RefreshingPolicyStore.policy_with_commit` and the `CommittedPolicyStore` protocol return
+  a policy with its commit. `RouteDecision.policy_commit` and `RouteRecord.policy_commit`
+  carry the commit, a shadow decision copies it, and the usage stream writes it as
+  `route_policy_commit` (left out when empty, as for a fallback policy).
+
+### Changed
+
+- Go: `docstore.Kind` gains `RollbackRefs` and `ValidateSave`, and `docstore.SaveRequest`
+  gains `Facts`. A consumer linting with `exhaustruct` names the new fields in its
+  literals; their zero values keep the old behavior.
+- Python (`techai-webutils` 0.24.0): a `PolicyLoader` may return a `PolicySnapshot` as well
+  as a plain mapping; a mapping still works and records no commit.
+
 ## [0.0.109] - 2026-12-17
 
 ### Fixed

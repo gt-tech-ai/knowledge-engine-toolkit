@@ -283,8 +283,9 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `core/interfaces/semantic_cache.served_from_cache()`, is one zero-token usage with
   `cache_hit=True` on the plain step. The Redis usage stream carries these as `step`,
   `latency_ms`, `cache_hit` and, when set, `pricing_model`, `price_basis` (`list`, `contract` or
-  `shadow`: the basis of the price that costed the call), `reason`, `binding` and `route_*`.
-  A refusal names the budget that refused: `QuotaExceededError.details` carries `binding`
+  `shadow`: the basis of the price that costed the call), `reason`, `binding` and `route_*`
+  (`route_policy_commit` is the commit of the stored routing policy the call was planned
+  under). A refusal names the budget that refused: `QuotaExceededError.details` carries `binding`
   (`<level>:<id>:<period>`) and, for a daily or monthly budget, `resets_at` (RFC 3339 UTC: the
   next midnight, or the next reset day at 00:00; a rolling-30-day budget has none, as spend
   frees day by day). The Redis ledger computes the reset where the limit and its `reset_day`
@@ -792,6 +793,33 @@ compares two commits' roots, descending only where hashes differ, one read call 
 names keyed paths (`message_type[name=Widget].field`). `History` pages first-parent commits newest
 first; `PathHistory` pages the commits that changed one path, one document walk per commit.
 
+A kind may also declare rollback refs, a class of refs named by pattern in `RollbackRefs`: a
+non-empty prefix and a trailing `*` that matches any non-empty remainder, `/` included (`pin/*`
+matches `pin/eu/prod`). `MoveRollbackRef(scope, kind, ref, from, to)` moves one by
+compare-and-swap from the value the caller read (zero creates it) to any commit in the draft
+head's history, the head itself and any ancestor, so it may move backward. A commit outside that
+history is `FAILED_PRECONDITION`, a lost race `CONFLICT` with `DetailHead`, and a ref the class
+does not match `INVALID_INPUT`. A move onto the value the ref already holds (`from == to`) writes
+nothing: it is nil when the ref names that commit and the lost race's `CONFLICT` when it does not,
+so a retried move succeeds. Forward-only refs and rollback refs never mix: `Register` refuses a
+pattern that matches `draft`, `published` or a declared ref, and `Publish` refuses a rollback ref.
+The rules are those of the kind the caller names (a commit records no kind). The history walk
+reads each generation's commits concurrently, so unlike `Save` a `MoveRollbackRef` does not belong
+inside a transaction on a single connection.
+
+A kind's `ValidateSave` checks a save against the released version. `Save` runs it after
+`Validate` and before anything is written, with a `SaveCheck`: the document, the decoded
+`published` document and its commit (nil and zero when nothing is published), the scope, and the
+request's `Facts` (caller-supplied, never stored, such as a lifecycle state or a save's origin).
+Its error is returned unchanged, code and details included, and nothing is written. The published
+read goes one node at a time, never concurrently, so a `Save` inside a transaction on a single
+connection cannot deadlock; it costs one read per node of the published document, and only kinds
+that set `ValidateSave` pay it. The published view is as of that read: only the draft moves by
+compare-and-swap, so a `Publish` that lands between the read and the draft's move goes unseen. A
+rule that must hold against a concurrent publish (say, "a published document changes only by an
+import") needs the consumer to serialize `Save` and `Publish` on the scope, such as with an
+advisory lock.
+
 ## Configuration
 
 Config selects; the composition root injects. Go `foundation/config` (Viper) layers `base.yaml` →
@@ -1094,6 +1122,32 @@ as a request.
   its own goroutine. A runner that returns an error is logged at error and the others keep
   running. `Wait` blocks until all have returned; `Stop` cancels them and waits within its
   context.
+
+### Document import (`workflows/docimport`)
+
+Go `workflows/docimport` moves documents, kind by kind, from wherever they live onto a new store
+(the versioned document store, say). The consumer supplies the seams in `core`: a
+`DocumentBacklog` that lists the documents no import has reached, across every tenant, and counts
+them, and one `DocumentImporter` per kind that moves one document by id. The import has no tenant
+until it picks a document, so a backlog over a tenant-scoped database reads through a privileged
+lister (a `SECURITY DEFINER` function that returns ids and tenants only).
+
+- `New(decs, name, deps, Config)` builds the workflow, decorated under the caller's `name`
+  (`name.pass`, `name.import_one`). `Config` is `interval` and `batch` (defaults 10m and 20); a
+  non-positive value or an empty name is `INVALID_INPUT`.
+- `Pass` takes each kind in name order, lists up to `batch` documents, and imports each with
+  `ImportOne`. `ImportOne` sets the document's own tenant on the context (`tenant.WithTenant`,
+  over whatever tenant the caller's context carried) and runs the import in its own transaction
+  (`ExecTx`). One failing document, listing or count does not stop the rest; every failure is
+  returned combined (`apperr.Combine`), each with its own code, after the others were tried.
+  `ImportOne` of a kind with no importer, or of a document with no tenant (the nil `OrgID`), is
+  `INVALID_INPUT` and opens no transaction.
+- An importer reports `imported`, `already_done` or `skipped` (it could not move the document and
+  recorded that, so the backlog stops offering it). The pass logs `document import: pass done`
+  with `imported`, `skipped` and `remaining`, and each skip at warn as `document import: document
+  skipped` with `code`, `kind`, `org_id` and `document_id`.
+- Run it on a `loop.Ticker` every `interval`, from one process (behind a leader election when the
+  service has replicas).
 
 ## Staged pipelines
 
@@ -1997,14 +2051,20 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   `AiSpanEnricher` keys `gen_ai.system` on a gateway's `wrapped_provider`.
 - **Routing:** `core/types/routing.py` (capabilities, endpoint refs, routes, `RoutingPolicy`,
   plans) and `core/interfaces/routing.py` (`RouteClassifier`, `CandidateRanker`, `RoutePlanner`,
-  `RoutingPolicyStore`, `RouteDecisionSink`). `clients/model_gateway/routed` holds the
-  boot-validated catalog (each endpoint's `LlmConfig`, `fallback_model` stripped; a model
-  marked `distilled` must name the `evaluation` run that measured its quality), the
-  deterministic filter, the `config` policy store, `RefreshingPolicyStore` (a synchronous
+  `RoutingPolicyStore`, `CommittedPolicyStore`, `RouteDecisionSink`).
+  `clients/model_gateway/routed` holds the boot-validated catalog (each endpoint's
+  `LlmConfig`, `fallback_model` stripped; a model marked `distilled` must name the
+  `evaluation` run that measured its quality), the deterministic filter, the `config` policy store, `RefreshingPolicyStore` (a synchronous
   store over a snapshot an injected async loader refreshes on an interval; workspace, then
   tenant, then a fallback store; a failed refresh keeps the last snapshot and counts
   `routing_policy_refresh_total{outcome}`), which a caller passes as `policy_store` to
-  `new_model_gateway_from_config` in place of `routed.policy_store`, and the stage `Kind`s:
+  `new_model_gateway_from_config` in place of `routed.policy_store`. Its loader returns a
+  plain mapping or a `PolicySnapshot` (the policies and the commit each was stored at,
+  swapped together); `policy_with_commit` names the commit of the entry that answered (`""`
+  for the fallback), which makes it a `CommittedPolicyStore`. The gateway asks such a store
+  for both in one call and stamps `RouteDecision.policy_commit`; token accounting copies it
+  to `RouteRecord.policy_commit` and the usage stream writes `route_policy_commit`. Then the
+  stage `Kind`s:
   classifier `stub` /
   `embedding` (exemplars embedded once at the gateway's `__aenter__`; an embedder outage at
   request time degrades to the step's route) / `distilled` / `llm` / `tiered` (the learned
