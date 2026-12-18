@@ -38,7 +38,8 @@ type DocumentImportWorkflow interface {
 	// tenant in its own transaction, and reports what it did.
 	Pass(ctx context.Context) (types.DocumentImportPass, error)
 
-	// ImportOne imports one document under ref's tenant in its own transaction, the
-	// step a pass takes for each document it lists.
+	// ImportOne imports one document under ref's tenant, whatever tenant ctx carries,
+	// in its own transaction, the step a pass takes for each document it lists. A ref
+	// with no tenant is refused.
 	ImportOne(ctx context.Context, ref types.DocumentRef) (types.ImportOutcome, error)
 }

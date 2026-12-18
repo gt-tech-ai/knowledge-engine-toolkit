@@ -313,13 +313,21 @@ func (s *Store) move(
 		return err
 	}
 
-	head := ""
-
 	current, err := s.Head(ctx, scope, ref)
-	if err == nil {
+
+	return refConflict(ref, current, err)
+}
+
+// refConflict is the CodeConflict of a compare-and-swap that found ref elsewhere:
+// current is the ref's head as read, readErr the read's error. The head travels under
+// DetailHead, empty when the ref does not exist; a read failure other than CodeNotFound
+// is returned in its place.
+func refConflict(ref string, current types.Hash, readErr error) error {
+	head := ""
+	if readErr == nil {
 		head = current.String()
-	} else if !apperr.Is(err, apperr.CodeNotFound) {
-		return err
+	} else if !apperr.Is(readErr, apperr.CodeNotFound) {
+		return readErr
 	}
 
 	return apperr.WithDetails(

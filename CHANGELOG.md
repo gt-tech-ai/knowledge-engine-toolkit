@@ -8,22 +8,26 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
-- Go: a docstore kind can declare rollback refs (`Kind.RollbackRefs`, exact names or a
-  `prefix/*` pattern). `Store.MoveRollbackRef` moves one to any commit in the draft head's
-  history, backward included, by compare-and-swap: a lost race is `CONFLICT` carrying the
-  current head, a commit outside the history is `FAILED_PRECONDITION`, and `draft`,
-  `published`, a forward ref or an undeclared name is `INVALID_INPUT`. `Publish` still
-  refuses to move a rollback ref.
+- Go: a docstore kind can declare rollback refs (`Kind.RollbackRefs`, prefix patterns of the
+  form `<prefix>*`, such as `pin/*`). `Store.MoveRollbackRef` moves one to any commit in the
+  draft head's history, backward included, by compare-and-swap: a lost race is `CONFLICT`
+  carrying the current head, a commit outside the history is `FAILED_PRECONDITION`, and
+  `draft`, `published`, a forward ref or an undeclared name is `INVALID_INPUT`. A move onto
+  the value the ref already holds writes nothing and succeeds. `Publish` refuses to move a
+  rollback ref.
 - Go: a docstore kind can set `Kind.ValidateSave`. Before a save writes anything, it gets a
   `SaveCheck`: the document being saved, the decoded published document and its commit (nil
   and zero when nothing is published), the scope and the request's new `SaveRequest.Facts`.
   A returned error is passed through as it is and nothing is written. The published read
   inside `Save` gets one node at a time, so a save inside a single-connection transaction
-  never issues concurrent statements. A kind without the hook reads nothing extra.
+  never issues concurrent statements. A kind without the hook reads nothing extra. The
+  published view is as of the read; a rule that must hold against a concurrent `Publish`
+  needs the consumer to serialize the two.
 - Go: `workflows/docimport` runs a document import pass. For each kind it has an importer
   for, it lists up to `Config.Batch` documents from a cross-tenant `DocumentBacklog`,
   imports each under its own tenant in its own transaction, and returns a
-  `types.DocumentImportPass` (imported, skipped and remaining counts). One failing
+  `types.DocumentImportPass` (imported, skipped and remaining counts). `ImportOne` sets the
+  document's tenant itself and refuses a document with no tenant. One failing
   document does not hold back the rest: every failure is returned combined, each with its
   own code. Its interfaces (`DocumentImporter`, `DocumentBacklog`,
   `DocumentImportWorkflow`) live in `core/interfaces` and its types in `core/types`

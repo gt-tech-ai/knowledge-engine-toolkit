@@ -12,6 +12,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/tenant"
@@ -125,18 +127,26 @@ func (w *Workflow) Pass(ctx context.Context) (types.DocumentImportPass, error) {
 	return w.Exec(ctx, opPass, w.runPass)
 }
 
-// ImportOne imports ref under its tenant (on ctx), in its own transaction, with the
-// importer for ref.Kind, and logs a skipped document. A kind with no importer is
-// CodeInvalidInput and opens no transaction.
+// ImportOne imports ref under ref.OrgID's tenant, which it sets on ctx over whatever
+// tenant ctx carried, in its own transaction, with the importer for ref.Kind, and logs
+// a skipped document. A kind with no importer, or a ref with no tenant (the nil
+// OrgID), is CodeInvalidInput with no outcome and opens no transaction.
 func (w *Workflow) ImportOne(
 	ctx context.Context,
 	ref types.DocumentRef,
 ) (types.ImportOutcome, error) {
 	importer, ok := w.importers[ref.Kind]
 	if !ok {
-		return types.ImportAlreadyDone, apperr.New(apperr.CodeInvalidInput,
+		return "", apperr.New(apperr.CodeInvalidInput,
 			"document import: no importer for kind "+ref.Kind)
 	}
+
+	if ref.OrgID == uuid.Nil {
+		return "", apperr.New(apperr.CodeInvalidInput,
+			"document import: document "+ref.ID.String()+" has no tenant")
+	}
+
+	ctx = tenant.WithTenant(ctx, ref.OrgID)
 
 	outcome, err := w.ExecTx(ctx, opImportOne,
 		func(ctx context.Context) (types.ImportOutcome, error) {
@@ -195,14 +205,14 @@ func (w *Workflow) passKind(
 	return pass, errs
 }
 
-// importAll imports each of refs under its own tenant, counting the outcomes, and
-// returns every failure after the other documents were tried.
+// importAll imports each of refs (ImportOne sets each one's tenant), counting the
+// outcomes, and returns every failure after the other documents were tried.
 func (w *Workflow) importAll(
 	ctx context.Context,
 	refs []types.DocumentRef,
 ) (pass types.DocumentImportPass, errs []error) {
 	for _, ref := range refs {
-		outcome, err := w.ImportOne(tenant.WithTenant(ctx, ref.OrgID), ref)
+		outcome, err := w.ImportOne(ctx, ref)
 		if err != nil {
 			errs = append(errs, err)
 		}

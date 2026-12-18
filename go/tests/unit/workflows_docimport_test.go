@@ -140,8 +140,8 @@ func TestDocimport_PassImportsEachDocumentUnderItsOwnTenant(t *testing.T) {
 //     moved, or the document would never reach its new store.
 //
 // What it tests:
-//   - ImportOne of a kind with no importer is CodeInvalidInput and opens no transaction
-//     (the transaction manager mock expects none).
+//   - ImportOne of a kind with no importer is CodeInvalidInput with no outcome and
+//     opens no transaction (the transaction manager mock expects none).
 func TestDocimport_RefusesAKindWithNoImporter(t *testing.T) {
 	t.Parallel()
 
@@ -150,8 +150,46 @@ func TestDocimport_RefusesAKindWithNoImporter(t *testing.T) {
 		map[string]interfaces.DocumentImporter{}, mocks.NewMockTransactionManager(ctrl),
 		fixtures.NopLogger())
 
-	_, err := flow.ImportOne(t.Context(), dimRef(dimSheets))
+	outcome, err := flow.ImportOne(t.Context(), dimRef(dimSheets))
 	assert.Equal(t, apperr.CodeInvalidInput, apperr.Code(err))
+	assert.Empty(t, outcome)
+}
+
+// TestDocimport_ImportOneRunsUnderTheRefsTenant tests ImportOne's tenant.
+//
+// Why this test is important:
+//   - ImportOne is public: a caller that re-imports one document from a request whose
+//     context carries another tenant must still import it under the document's own
+//     tenant, or one tenant's document would be written into another's scope; and a
+//     backlog row with no tenant must never open a transaction owned by nobody.
+//
+// What it tests:
+//   - Called on a context carrying another tenant, the importer runs under the ref's
+//     OrgID, in a transaction.
+//   - A ref with the nil OrgID is CodeInvalidInput with no outcome and opens no
+//     transaction (the transaction manager mock expects exactly the first).
+func TestDocimport_ImportOneRunsUnderTheRefsTenant(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	notes := mocks.NewMockDocumentImporter(ctrl)
+	flow := dimFlow(t, mocks.NewMockDocumentBacklog(ctrl),
+		map[string]interfaces.DocumentImporter{dimNotes: notes}, txManager(t, 1, nil),
+		fixtures.NopLogger())
+	ref := dimRef(dimNotes)
+
+	notes.EXPECT().Import(gomock.Any(), ref.ID).
+		DoAndReturn(dimImportsUnder(t, ref.OrgID, types.ImportedDocument))
+
+	outcome, err := flow.ImportOne(tenant.WithTenant(t.Context(), uuid.New()), ref)
+	require.NoError(t, err)
+	assert.Equal(t, types.ImportedDocument, outcome)
+
+	orphan := types.DocumentRef{ID: uuid.New(), OrgID: uuid.Nil, Kind: dimNotes}
+
+	outcome, err = flow.ImportOne(t.Context(), orphan)
+	assert.Equal(t, apperr.CodeInvalidInput, apperr.Code(err))
+	assert.Empty(t, outcome)
 }
 
 // TestDocimport_OneFailureDoesNotStopTheRest tests that failures are collected.

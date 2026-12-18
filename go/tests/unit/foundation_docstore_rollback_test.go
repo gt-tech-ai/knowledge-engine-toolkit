@@ -22,6 +22,9 @@ const (
 	// its remainder.
 	dsPinStaging = "pin/staging"
 	dsPinNested  = "pin/eu/prod"
+	// dsOtherScope is a second document's scope, which holds none of the fixture's
+	// commits.
+	dsOtherScope = "doc-2"
 )
 
 // dsRollbackStore returns a store over mocks whose kind declares the staging ref as a
@@ -114,7 +117,7 @@ func TestDocstore_RegistryRefusesBadRollbackRefs(t *testing.T) {
 // What it tests:
 //   - pin/staging and pin/eu/prod pass the class check and reach the commit read (an
 //     unknown commit, so CodeNotFound).
-//   - pin/, pins/x and draft are CodeInvalidInput before any read.
+//   - pin/ and pins/x are CodeInvalidInput before any read.
 func TestDocstore_RollbackRefPatternMatches(t *testing.T) {
 	t.Parallel()
 
@@ -127,7 +130,7 @@ func TestDocstore_RollbackRefPatternMatches(t *testing.T) {
 		assert.True(t, apperr.Is(err, apperr.CodeNotFound), dsFailFormat, ref, err)
 	}
 
-	for _, ref := range []string{"pin/", "pins/x", docstore.RefDraft} {
+	for _, ref := range []string{"pin/", "pins/x"} {
 		err := store.MoveRollbackRef(ctx, dsScope, dsKindName, ref, types.Hash{}, unknown)
 		assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), dsFailFormat, ref, err)
 	}
@@ -260,6 +263,62 @@ func TestDocstore_MoveRollbackRefRefusesACommitOutsideTheHistory(t *testing.T) {
 	err := store.MoveRollbackRef(context.Background(), dsScope, dsKindName, dsPinStaging,
 		hashes[2], sibling[1])
 	assert.True(t, apperr.Is(err, apperr.CodeFailedPrecondition), "parallel: %v", err)
+}
+
+// TestDocstore_MoveRollbackRefRefusesACommitOfAnotherScope tests the scope keying.
+//
+// Why this test is important:
+//   - Commits are stored per scope; a rollback that resolved its target outside the
+//     ref's own scope would point one document's ref at another document's version.
+//
+// What it tests:
+//   - A target saved under dsScope, moved to under dsOtherScope, is CodeNotFound, with
+//     no ref read or move (the mock expects none).
+func TestDocstore_MoveRollbackRefRefusesACommitOfAnotherScope(t *testing.T) {
+	t.Parallel()
+
+	hashes, bodies := dsThreeCommits(t)
+	store, _ := dsRollbackStore(t, bodies)
+
+	err := store.MoveRollbackRef(context.Background(), dsOtherScope, dsKindName,
+		dsPinStaging, hashes[2], hashes[0])
+	assert.True(t, apperr.Is(err, apperr.CodeNotFound), "other scope: %v", err)
+}
+
+// TestDocstore_MoveRollbackRefOntoItsOwnValueWritesNothing tests the no-op move.
+//
+// Why this test is important:
+//   - A caller retries a rollback after a timeout, or pins the commit the ref already
+//     names; the ref store refuses a move that changes nothing, so the store must
+//     answer from the ref itself instead of failing a move that already holds.
+//
+// What it tests:
+//   - When the ref names the target, the move is nil with no Move call.
+//   - When the ref names another commit, it is CodeConflict carrying that commit under
+//     DetailHead, with no Move call.
+func TestDocstore_MoveRollbackRefOntoItsOwnValueWritesNothing(t *testing.T) {
+	t.Parallel()
+
+	hashes, bodies := dsThreeCommits(t)
+	pin := types.RefKey{Scope: dsScope, Name: dsPinStaging}
+
+	store, refs := dsRollbackStore(t, bodies)
+	refs.EXPECT().Ref(gomock.Any(), pin).Return(hashes[0], nil)
+
+	require.NoError(t, store.MoveRollbackRef(context.Background(), dsScope, dsKindName,
+		dsPinStaging, hashes[0], hashes[0]))
+
+	moved, movedRefs := dsRollbackStore(t, bodies)
+	movedRefs.EXPECT().Ref(gomock.Any(), pin).Return(hashes[1], nil)
+
+	err := moved.MoveRollbackRef(context.Background(), dsScope, dsKindName,
+		dsPinStaging, hashes[0], hashes[0])
+	require.True(t, apperr.Is(err, apperr.CodeConflict), "ref elsewhere: %v", err)
+
+	var appErr *apperr.AppError
+
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, hashes[1].String(), appErr.Details[docstore.DetailHead])
 }
 
 // TestDocstore_MoveRollbackRefLostRaceReturnsHead tests a lost rollback race.

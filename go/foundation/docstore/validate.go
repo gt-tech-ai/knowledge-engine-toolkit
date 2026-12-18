@@ -24,7 +24,8 @@ type SaveCheck struct {
 	// Scope owns the document.
 	Scope string
 
-	// PublishedCommit is the commit RefPublished names; zero when there is none.
+	// PublishedCommit is the commit RefPublished names; zero when there is none. Like
+	// Published, it is as of the read, not locked for the save.
 	PublishedCommit types.Hash
 }
 

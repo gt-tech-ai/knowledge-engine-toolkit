@@ -260,10 +260,11 @@ func assertWinner(t *testing.T, store *docstore.Store, parent, winner types.Hash
 //
 // What it tests:
 //   - docstoreSavers goroutines move docstorePin from the head of a three-commit history
-//     to older commits, released together: exactly one succeeds and every other is
-//     CodeConflict.
-//   - A later move from the ref's current value back to the first commit succeeds, and
-//     the ref names it.
+//     back to the second commit, released together: exactly one succeeds and every
+//     other is CodeConflict.
+//   - A later move from the second commit back to the first succeeds and the ref names
+//     it; moving it again onto the value it holds is nil (the ref store refuses a move
+//     that changes nothing, so the store must not issue one).
 func TestDocstorePostgres_RollbackRefRace(t *testing.T) {
 	t.Parallel()
 
@@ -285,7 +286,7 @@ func TestDocstorePostgres_RollbackRefRace(t *testing.T) {
 			<-start
 
 			errs[idx] = store.MoveRollbackRef(context.Background(), docstoreScope,
-				docstoreKind, docstorePin, head, chain[idx%(len(chain)-1)])
+				docstoreKind, docstorePin, head, chain[1])
 		})
 	}
 
@@ -308,8 +309,11 @@ func TestDocstorePostgres_RollbackRefRace(t *testing.T) {
 
 	current, err := store.Head(ctx, docstoreScope, docstorePin)
 	require.NoError(t, err)
+	require.Equal(t, chain[1], current)
 	require.NoError(t, store.MoveRollbackRef(ctx, docstoreScope, docstoreKind,
 		docstorePin, current, chain[0]))
+	require.NoError(t, store.MoveRollbackRef(ctx, docstoreScope, docstoreKind,
+		docstorePin, chain[0], chain[0]))
 
 	current, err = store.Head(ctx, docstoreScope, docstorePin)
 	require.NoError(t, err)

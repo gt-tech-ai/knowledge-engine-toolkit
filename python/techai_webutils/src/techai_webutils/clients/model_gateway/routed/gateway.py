@@ -203,6 +203,13 @@ class RoutedGateway(ModelGateway):
         self._routes = options.routes
         self._default_route = options.default_route
         self._policies = options.policy_store
+        # Resolved once: a runtime Protocol check per routed call would cost a static
+        # attribute lookup per member on the hot path.
+        self._committed: CommittedPolicyStore | None = (
+            options.policy_store
+            if isinstance(options.policy_store, CommittedPolicyStore)
+            else None
+        )
         self._planner = options.planner
         self._provider_factory = options.provider_factory
         self._context = options.context_provider
@@ -487,8 +494,8 @@ class RoutedGateway(ModelGateway):
     def _policy_of(self, ctx: RouteContext) -> tuple[RoutingPolicy, str]:
         """Return ``ctx``'s policy and the commit it was stored at.
 
-        A store that is a ``CommittedPolicyStore`` answers both from one snapshot;
-        any other store names no commit.
+        A store that is a ``CommittedPolicyStore`` (resolved once, at construction)
+        answers both from one snapshot; any other store names no commit.
 
         Args:
             ctx: The call's route context.
@@ -497,8 +504,8 @@ class RoutedGateway(ModelGateway):
             The policy, and its commit (``""`` when the store names none).
 
         """
-        if isinstance(self._policies, CommittedPolicyStore):
-            return self._policies.policy_with_commit(ctx.tenant_id, ctx.workspace_id)
+        if self._committed is not None:
+            return self._committed.policy_with_commit(ctx.tenant_id, ctx.workspace_id)
         return self._policies.policy(ctx.tenant_id, ctx.workspace_id), ""
 
     def _publish(self, decision: RouteDecision, ctx: RouteContext) -> None:

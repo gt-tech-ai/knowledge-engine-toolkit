@@ -15,13 +15,17 @@ const rollbackWildcard = "*"
 // MoveRollbackRef moves a rollback ref of a kind (one its RollbackRefs match) by
 // compare-and-swap, from the value from to target, which may be any commit in the
 // document's history: the draft head or one of its ancestors, so the ref may move
-// backward. from is the value the caller read; the zero hash creates the ref, and
-// from == target is a no-op move. A ref the kind's RollbackRefs do not match, RefDraft
-// and RefPublished included, is CodeInvalidInput; an unknown target, or a scope with
-// no draft, is CodeNotFound; a target not in the draft head's history is
-// CodeFailedPrecondition; a lost race is CodeConflict carrying the ref's head under
-// DetailHead. Checking the history reads the draft's commits back to target, one
-// Getter call per generation (its Gets run concurrently).
+// backward. from is the value the caller read; the zero hash creates the ref. from ==
+// target is a no-op move that writes nothing: nil when the ref names target, the lost
+// race's CodeConflict when it does not, so a retried move succeeds. A ref the kind's
+// RollbackRefs do not match, RefDraft and RefPublished included, is CodeInvalidInput;
+// an unknown target, or a scope with no draft, is CodeNotFound; a target not in the
+// draft head's history is CodeFailedPrecondition; a lost race is CodeConflict carrying
+// the ref's head under DetailHead. The ref rules are those of the kind the caller
+// names: a commit records no kind, so the caller names the scope's own. Checking the
+// history reads the draft's commits back to target, one Getter call per generation
+// (its Gets run concurrently), so unlike Save it does not belong inside a transaction
+// on a single connection.
 func (s *Store) MoveRollbackRef(
 	ctx context.Context,
 	scope, kind, ref string,
@@ -35,6 +39,10 @@ func (s *Store) MoveRollbackRef(
 	if !registered.rollbackRef(ref) {
 		return apperr.New(apperr.CodeInvalidInput,
 			"docstore: kind "+kind+" has no rollback ref "+ref)
+	}
+
+	if from == target && !target.IsZero() {
+		return s.holds(ctx, scope, ref, target)
 	}
 
 	_, err = s.commit(ctx, scope, target)
@@ -53,6 +61,17 @@ func (s *Store) MoveRollbackRef(
 	}
 
 	return s.move(ctx, scope, ref, from, target)
+}
+
+// holds is the no-op move of ref onto target: nil when ref names target, the
+// CodeConflict a lost race returns when it does not. It writes nothing.
+func (s *Store) holds(ctx context.Context, scope, ref string, target types.Hash) error {
+	current, err := s.Head(ctx, scope, ref)
+	if err == nil && current == target {
+		return nil
+	}
+
+	return refConflict(ref, current, err)
 }
 
 // rollbackRef reports whether one of the kind's RollbackRefs matches name.

@@ -799,9 +799,13 @@ matches `pin/eu/prod`). `MoveRollbackRef(scope, kind, ref, from, to)` moves one 
 compare-and-swap from the value the caller read (zero creates it) to any commit in the draft
 head's history, the head itself and any ancestor, so it may move backward. A commit outside that
 history is `FAILED_PRECONDITION`, a lost race `CONFLICT` with `DetailHead`, and a ref the class
-does not match `INVALID_INPUT`. Forward-only refs and rollback refs never mix: `Register` refuses
-a pattern that matches `draft`, `published` or a declared ref, and `Publish` refuses a rollback
-ref.
+does not match `INVALID_INPUT`. A move onto the value the ref already holds (`from == to`) writes
+nothing: it is nil when the ref names that commit and the lost race's `CONFLICT` when it does not,
+so a retried move succeeds. Forward-only refs and rollback refs never mix: `Register` refuses a
+pattern that matches `draft`, `published` or a declared ref, and `Publish` refuses a rollback ref.
+The rules are those of the kind the caller names (a commit records no kind). The history walk
+reads each generation's commits concurrently, so unlike `Save` a `MoveRollbackRef` does not belong
+inside a transaction on a single connection.
 
 A kind's `ValidateSave` checks a save against the released version. `Save` runs it after
 `Validate` and before anything is written, with a `SaveCheck`: the document, the decoded
@@ -810,7 +814,11 @@ request's `Facts` (caller-supplied, never stored, such as a lifecycle state or a
 Its error is returned unchanged, code and details included, and nothing is written. The published
 read goes one node at a time, never concurrently, so a `Save` inside a transaction on a single
 connection cannot deadlock; it costs one read per node of the published document, and only kinds
-that set `ValidateSave` pay it.
+that set `ValidateSave` pay it. The published view is as of that read: only the draft moves by
+compare-and-swap, so a `Publish` that lands between the read and the draft's move goes unseen. A
+rule that must hold against a concurrent publish (say, "a published document changes only by an
+import") needs the consumer to serialize `Save` and `Publish` on the scope, such as with an
+advisory lock.
 
 ## Configuration
 
@@ -1128,10 +1136,12 @@ lister (a `SECURITY DEFINER` function that returns ids and tenants only).
   (`name.pass`, `name.import_one`). `Config` is `interval` and `batch` (defaults 10m and 20); a
   non-positive value or an empty name is `INVALID_INPUT`.
 - `Pass` takes each kind in name order, lists up to `batch` documents, and imports each with
-  `ImportOne`: under the document's own tenant (`tenant.WithTenant`) and in its own transaction
+  `ImportOne`. `ImportOne` sets the document's own tenant on the context (`tenant.WithTenant`,
+  over whatever tenant the caller's context carried) and runs the import in its own transaction
   (`ExecTx`). One failing document, listing or count does not stop the rest; every failure is
   returned combined (`apperr.Combine`), each with its own code, after the others were tried.
-  `ImportOne` of a kind with no importer is `INVALID_INPUT` and opens no transaction.
+  `ImportOne` of a kind with no importer, or of a document with no tenant (the nil `OrgID`), is
+  `INVALID_INPUT` and opens no transaction.
 - An importer reports `imported`, `already_done` or `skipped` (it could not move the document and
   recorded that, so the backlog stops offering it). The pass logs `document import: pass done`
   with `imported`, `skipped` and `remaining`, and each skip at warn as `document import: document

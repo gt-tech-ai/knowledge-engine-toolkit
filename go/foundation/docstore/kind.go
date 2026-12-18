@@ -57,7 +57,10 @@ type Kind struct {
 	// caller supplied (SaveCheck); nil accepts every save. Save runs it after Validate
 	// and before anything is written; its error is returned unchanged, code and
 	// details included, and nothing is written. Only a kind that sets it pays for the
-	// published read, which goes one node at a time (see Store.Save).
+	// published read, which goes one node at a time (see Store.Save). The published
+	// document is as of that read: a Publish between the read and the draft's move goes
+	// unseen, so a rule that must hold against one needs the caller to serialize Save
+	// and Publish on the scope.
 	ValidateSave func(ctx context.Context, check *SaveCheck) error
 
 	// Name is the kind's registry key.
