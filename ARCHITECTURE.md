@@ -266,7 +266,8 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `TokenLedger.check_budget` before the call and applies `foundation/tokens/policy.decide`
   (`shadow` serves and counts `ai_budget_would_exceed_total{org,outcome=served,reason}`; `soft`
   and `hard` count `outcome=refused`, append a zero-token `refusal` entry through
-  `TokenLedger.record_refusal(scope, step, reason, binding)`, then reject an
+  `TokenLedger.record_refusal(scope, step, reason, binding, enforcement)` (the
+  decision's `soft` or `hard` level, after any ceiling), then reject an
   exhausted budget with `QuotaExceededError` before the inner call (its message names the
   binding limit through `token_ledger.describe_binding`, `workspace w1 (monthly)`, else the
   org); a ledger error — raised, or a
@@ -318,6 +319,14 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `shadow` one; both count `ai_budget_limits_stale_total{org,outcome}`. An exhausted limit at the
   same or a stricter level still wins as `budget_exhausted`.
   Everything else fails open on a Redis error. `usage(scope, period)` totals the scope's deepest node.
+  **Enforcement ceilings cap the level.** The settings owner writes a hash per node,
+  `<prefix>:p:{org}:{level}:{id}`, field `ceiling` (`shadow`, `soft` or `hard`). `check_budget`
+  reads it in the limits pipeline, and `admit` on a refusal, on the scope's nodes plus a team
+  node for every team in `UsageScope.team_ids` (a caller is bound by each of its teams though
+  only `team_id` is charged). The strictest ceiling caps the decision's `enforcement` after the
+  deciding limit is chosen, stale ones included, so `binding` is unchanged; a missing or unknown
+  value is no ceiling and `hard` caps nothing. An unreadable ceiling on `admit` leaves the
+  refusal uncapped, the stricter answer.
   The key layout replaced the earlier per-window counters (`TokenLedgerConfig.window` is gone):
   counters start from zero at the first deploy, and the durable ledger's owner rebuilds them.
 - **Python — audit proxy.** `clients/decorators/audit_proxy.AuditProxy` runs the input
@@ -819,6 +828,38 @@ compare-and-swap, so a `Publish` that lands between the read and the draft's mov
 rule that must hold against a concurrent publish (say, "a published document changes only by an
 import") needs the consumer to serialize `Save` and `Publish` on the scope, such as with an
 advisory lock.
+
+### Settings (`foundation/settings`)
+
+`foundation/settings` resolves scoped settings and answers whether a caller may edit one. It does
+no I/O: the consumer's node graph and stored values arrive as `core/interfaces` `SettingsGraph`
+(`Applicable`, `Ancestors`, `Administers`, `Holds`) and `SettingsEntries` (`At`, where resource
+`"*"` reads every resource), with mockgen mocks in `tests/mocks`. A consumer declares its **axes**
+(`types.SettingsAxis`: node kinds root first; two axes may share their root, and a kind may be
+constraint-only) and its **keys** (`types.SettingsSpec`), and `NewRegistry` validates them all at
+once, so a key that breaks a rule fails at generation or boot with `INVALID_INPUT`.
+
+- A **default** lives on one axis: the deepest entry on the request's path wins, a lock at an
+  ancestor stops the walk (the entries below come back as `Shadowed`), and a lock-only entry locks
+  what is inherited, the registry default included.
+- A **constraint** may be set at any listed kind on any axis, and every applicable value is
+  enforced, folded by its operator: `strictest` (by `Order`: `lower`, `higher`, or `ancestor`,
+  where the value nearest the root binds), `union` and `intersection` over string sets, and `all`.
+  A resource-qualified intersection folds per resource: a node with no resource entry does not
+  restrict, a resource is in when every restricting node holds it or an earlier lock on it
+  guarantees it, and no restricting node is the universe (`ResolveSet`). Locks are judged per
+  axis, the shared root included in each.
+- `Engine.Resolve` returns the value with its provenance (`Source`, `LockedBy`, `Shadowed`,
+  `Applied`, `Binding`, the stored commits); `Key[T].Get` decodes it. `Engine.CanEdit` refuses in
+  a fixed order, `KEY_NOT_AT_NODE` → `NOT_NODE_ADMIN` → `LOCKED` → `BELOW_MIN_ROLE` (a key's
+  minimum role may admit its holders in place of administering the node), and
+  `Engine.CheckValue` refuses `LOOSER_THAN_ANCESTOR` for a tighten-only key's value its
+  ancestors would narrow, naming the binding ancestor.
+
+`Combine` is the fold alone. Python's `techai_webutils.foundation.settings.combine` folds the
+same way, for hot-path readers that receive entries a resolver already gathered;
+`testdata/settings/combine_vectors.json` drives both suites. The Redis token ledger's enforcement
+ceiling is one such reader (a `strictest` constraint, order `lower`, over `shadow < soft < hard`).
 
 ## Configuration
 
@@ -1964,6 +2005,10 @@ replays a queue.
 The transactional outbox (`stores/outbox`, `repos/outbox`, `workflows/outbox`, `clients/outbox`,
 `clients/outboxwake`) is Go-only: `techai-webutils` has no outbox store, relay or sink, so the
 relay's retry and park log lines have no Python counterpart.
+
+`foundation/settings` is Go-only but for its fold: Python has `foundation.settings.combine`
+(the four operators over pre-resolved entries, pinned by the shared vectors) and no registry,
+resolver or edit check, which run where the settings are written.
 
 ### Go parity gap
 

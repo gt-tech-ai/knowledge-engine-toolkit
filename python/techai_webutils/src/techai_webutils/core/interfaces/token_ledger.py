@@ -13,8 +13,8 @@ narrowed to a team, workspace and user); a caller asks ``check_budget`` before a
 
 Every usage names its call **kind** (``operation``: ``CallKind``) and, separately, the
 pipeline **step** that made it; a call the budget refused is recorded too
-(``record_refusal``), as a zero-token ``refusal`` entry carrying its machine reason and
-the binding limit.
+(``record_refusal``), as a zero-token ``refusal`` entry carrying its machine reason,
+the binding limit and, when known, the enforcement that refused it.
 
 Money is ``Decimal`` throughout, never ``float``.
 """
@@ -79,6 +79,10 @@ class UsageScope:
     """The workspace the call ran in, when known."""
     user_id: str | None = None
     """The end user, when known."""
+    team_ids: tuple[str, ...] = ()
+    """Every team of the caller, the charged ``team_id`` among them or not. Only the
+    enforcement ceiling read widens to them; counters and limits stay on ``team_id``.
+    Empty reads exactly the charged nodes."""
 
     def __post_init__(self) -> None:
         """Reject a scope with no organization (``INVALID_INPUT``).
@@ -162,6 +166,8 @@ class UsageRecord:
     """A refusal's machine reason (``budget_exhausted``, ``quota_exceeded``, …)."""
     binding: str = ""
     """A refusal's binding limit, ``<level>:<id>:<period>``."""
+    enforcement: Enforcement | None = None
+    """A refusal's enforcement: the level that refused, after any ceiling."""
 
 
 class Enforcement(StrEnum):
@@ -328,7 +334,12 @@ class TokenLedger(ManagedResource, ABC):
 
     @abstractmethod
     async def record_refusal(
-        self, scope: UsageScope, step: str, reason: str, binding: str
+        self,
+        scope: UsageScope,
+        step: str,
+        reason: str,
+        binding: str,
+        enforcement: Enforcement | None = None,
     ) -> None:
         """Record a call the budget refused, as a zero-token ``refusal`` entry.
 
@@ -340,6 +351,8 @@ class TokenLedger(ManagedResource, ABC):
             reason: The machine reason (``budget_exhausted``, ``quota_exceeded``, …).
             binding: The limit that refused, ``<level>:<id>:<period>``; empty when
                 unknown.
+            enforcement: The level that refused (``soft`` or ``hard``); ``None`` when
+                the decision carried none.
 
         """
 

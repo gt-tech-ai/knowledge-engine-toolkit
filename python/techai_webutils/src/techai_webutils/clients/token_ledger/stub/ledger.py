@@ -9,6 +9,7 @@ from typing import override
 
 from techai_webutils.core.interfaces.token_ledger import (
     BudgetDecision,
+    Enforcement,
     Period,
     TokenLedger,
     UsageRecord,
@@ -65,7 +66,12 @@ class StubTokenLedger(NoOpAsyncResource, TokenLedger):
 
     @override
     async def record_refusal(
-        self, scope: UsageScope, step: str, reason: str, binding: str
+        self,
+        scope: UsageScope,
+        step: str,
+        reason: str,
+        binding: str,
+        enforcement: Enforcement | None = None,
     ) -> None:
         """Discard the refusal.
 
@@ -74,6 +80,7 @@ class StubTokenLedger(NoOpAsyncResource, TokenLedger):
             step: The pipeline step that was refused.
             reason: The machine reason.
             binding: The limit that refused.
+            enforcement: The level that refused.
 
         """
 

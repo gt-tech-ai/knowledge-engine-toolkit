@@ -67,7 +67,11 @@ from techai_webutils.core.interfaces.token_ledger import (
 )
 from techai_webutils.foundation.logger.logger import get_logger
 from techai_webutils.foundation.tokens.cost import estimate_cost, price_basis_of
-from techai_webutils.foundation.tokens.policy import BudgetPolicy, decide
+from techai_webutils.foundation.tokens.policy import (
+    BudgetPolicy,
+    decide,
+    refusing_enforcement,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -76,6 +80,7 @@ if TYPE_CHECKING:
     from techai_webutils.core.interfaces.model_gateway import RouteDecision
     from techai_webutils.core.interfaces.token_ledger import (
         BudgetDecision,
+        Enforcement,
         TokenLedger,
         UsageScope,
         UsageScopeProvider,
@@ -400,7 +405,9 @@ class TokenAccountingProxy:
             )
         binding = decision.binding if decision is not None else ""
         resets_at = decision.resets_at if decision is not None else None
-        await self._record_refusal(scope, verdict.reason, binding)
+        await self._record_refusal(
+            scope, verdict.reason, binding, refusing_enforcement(decision)
+        )
         where = describe_binding(binding, scope.org_id)
         msg = (
             f"AI budget limits not refreshed for {where}"
@@ -415,17 +422,26 @@ class TokenAccountingProxy:
             resets_at=format_resets_at(resets_at),
         )
 
-    async def _record_refusal(self, scope: UsageScope, reason: str, binding: str) -> None:
+    async def _record_refusal(
+        self,
+        scope: UsageScope,
+        reason: str,
+        binding: str,
+        enforcement: Enforcement | None,
+    ) -> None:
         """Record the refused call on the ledger; log a failure, never raise it.
 
         Args:
             scope: Who the refused call was charged to.
             reason: The machine reason.
             binding: The limit that refused (empty when unknown).
+            enforcement: The level that refused, when the decision carried one.
 
         """
         try:
-            await self._ledger.record_refusal(scope, self._step, reason, binding)
+            await self._ledger.record_refusal(
+                scope, self._step, reason, binding, enforcement
+            )
         except Exception:
             self._logger.warning(
                 "budget refusal record failed", org_id=scope.org_id, exc_info=True

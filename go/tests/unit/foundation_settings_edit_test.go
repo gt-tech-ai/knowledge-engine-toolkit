@@ -1,0 +1,389 @@
+package unit_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+	"google.golang.org/protobuf/types/known/structpb"
+
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/settings"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/mocks"
+)
+
+// stCaller is the caller every edit check asks about.
+func stCaller() types.SettingsCaller { return types.SettingsCaller{ID: "caller"} }
+
+// stDecision is an expected decision.
+func stDecision(
+	reason types.SettingsEditReason,
+	by types.SettingsNode,
+	resource string,
+) types.SettingsEditDecision {
+	return types.SettingsEditDecision{
+		By:       by,
+		Resource: resource,
+		Reason:   reason,
+		Allowed:  reason == types.SettingsReasonNone,
+	}
+}
+
+// stAllowedDecision is the decision of an allowed edit.
+func stAllowedDecision() types.SettingsEditDecision {
+	return stDecision(types.SettingsReasonNone, types.SettingsNode{Kind: "", ID: ""}, "")
+}
+
+// stLockedLimitAt is a store with stLimit locked at node.
+func stLockedLimitAt(node types.SettingsNode) map[string][]types.SettingsEntry {
+	return map[string][]types.SettingsEntry{
+		stLimit: {stEntry(node, "", stNum(stTop), true, "")},
+	}
+}
+
+// stEditCase is one CanEdit case: the store, the key and node edited, whether the
+// caller administers the node and holds the writer role, and the decision expected.
+type stEditCase struct {
+	stored map[string][]types.SettingsEntry
+	key    string
+	node   types.SettingsNode
+	want   types.SettingsEditDecision
+	admin  bool
+	holds  bool
+}
+
+// TestSettings_CanEditRefusesInFixedOrder tests CanEdit's order of refusals.
+//
+// Why this test is important:
+//   - The console shows the refusal reason and the server enforces it; a caller who
+//     fails two rules must get the same reason every time, from both.
+//
+// What it tests:
+//   - A default at a constraint-only kind, or a constraint at a kind it does not list,
+//     is KEY_NOT_AT_NODE before any graph call.
+//   - A caller who neither administers the node nor holds a role that admits holders
+//     is NOT_NODE_ADMIN even when the key is also locked.
+//   - An administrator below a lock is LOCKED with By the locking ancestor, before the
+//     role check; a lock at the node itself does not refuse.
+//   - An administrator without the key's role is BELOW_MIN_ROLE; with it, allowed.
+func TestSettings_CanEditRefusesInFixedOrder(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	root, space, group, member := stR(), stS(), stG1(), stU()
+	keyNotAt, notAdmin := types.SettingsReasonKeyNotAtNode, types.SettingsReasonNotNodeAdmin
+	locked, belowRole := types.SettingsReasonLocked, types.SettingsReasonBelowMinRole
+	lockedAtRoot, lockedAtSpace := stLockedLimitAt(root), stLockedLimitAt(space)
+	cases := []stEditCase{
+		{nil, stLimit, group, stDecision(keyNotAt, group, ""), true, true},
+		{nil, stCeiling, member, stDecision(keyNotAt, member, ""), true, true},
+		{lockedAtRoot, stLimit, space, stDecision(notAdmin, space, ""), false, false},
+		{lockedAtRoot, stLimit, space, stDecision(locked, root, ""), true, false},
+		{lockedAtRoot, stLimit, root, stAllowedDecision(), true, false},
+		{lockedAtSpace, stLimit, space, stDecision(belowRole, space, ""), true, false},
+		{nil, stLimit, space, stAllowedDecision(), true, true},
+	}
+
+	for index, test := range cases {
+		world := stNew(t, test.stored)
+		world.graph.EXPECT().
+			Administers(gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(test.admin, nil).
+			AnyTimes()
+		world.graph.EXPECT().
+			Holds(gomock.Any(), gomock.Any(), gomock.Any(), stWriter).
+			Return(test.holds, nil).
+			AnyTimes()
+
+		got, err := world.engine.CanEdit(
+			ctx,
+			stCaller(),
+			test.node,
+			test.key,
+			"",
+			stNum(1),
+		)
+		require.NoError(t, err, index)
+		assert.Equal(t, test.want, got, "case %d", index)
+	}
+}
+
+// TestSettings_CanEditPassesErrorsThrough tests CanEdit's graph errors.
+//
+// Why this test is important:
+//   - A graph outage must not read as a refusal or a permission; the caller decides
+//     retry and status from the code.
+//
+// What it tests:
+//   - Administers, Holds and Ancestors errors come back with their codes.
+func TestSettings_CanEditPassesErrorsThrough(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	failing := []func(*mocks4Edit){
+		func(m *mocks4Edit) {
+			m.admin.Return(false, apperr.Unavailable("down"))
+		},
+		func(m *mocks4Edit) {
+			m.admin.Return(true, nil)
+			m.holds.Return(false, apperr.Unavailable("down"))
+		},
+	}
+
+	for index, arrange := range failing {
+		world := stNew(t, nil)
+		arrange(&mocks4Edit{
+			admin: world.graph.EXPECT().
+				Administers(gomock.Any(), gomock.Any(), gomock.Any()).
+				AnyTimes(),
+			holds: world.graph.EXPECT().
+				Holds(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				AnyTimes(),
+		})
+
+		_, err := world.engine.CanEdit(ctx, stCaller(), stS(), stLimit, "", stNum(1))
+		assert.True(t, apperr.Is(err, apperr.CodeUnavailable), "case %d: %v", index, err)
+	}
+
+	ctrl := gomock.NewController(t)
+	graph := mocks.NewMockSettingsGraph(ctrl)
+	graph.EXPECT().Administers(gomock.Any(), gomock.Any(), gomock.Any()).Return(true, nil)
+	graph.EXPECT().
+		Ancestors(gomock.Any(), stPlaces, stS()).
+		Return(nil, apperr.Timeout("slow"))
+
+	engine := settings.New(stRegistry(t), graph, mocks.NewMockSettingsEntries(ctrl))
+	_, err := engine.CanEdit(ctx, stCaller(), stS(), stLimit, "", stNum(1))
+	assert.True(t, apperr.Is(err, apperr.CodeTimeout), "ancestors: %v", err)
+}
+
+// mocks4Edit holds the Administers and Holds expectations a failing case arranges.
+type mocks4Edit struct {
+	// admin is the Administers expectation.
+	admin *gomock.Call
+	// holds is the Holds expectation.
+	holds *gomock.Call
+}
+
+// TestSettings_CanEditAdmitsAMinRoleHolder tests a role that admits its holders.
+//
+// Why this test is important:
+//   - A writer who does not administer a node may edit the keys that admit their role
+//     there, and nowhere else; asking the wrong question would widen or narrow who
+//     edits.
+//
+// What it tests:
+//   - At a space, a non-administrator holding the admitting role is allowed, Holds
+//     asked once; locked at the root, LOCKED with By the root; without the role,
+//     NOT_NODE_ADMIN.
+//   - At the root, where the key marks no role, Holds is never asked and a
+//     non-administrator is NOT_NODE_ADMIN.
+func TestSettings_CanEditAdmitsAMinRoleHolder(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	cases := []struct {
+		stored map[string][]types.SettingsEntry
+		want   types.SettingsEditDecision
+		holds  bool
+	}{
+		{nil, stAllowedDecision(), true},
+		{stLockedLimitAt(stR()), stDecision(types.SettingsReasonLocked, stR(), ""), true},
+		{nil, stDecision(types.SettingsReasonNotNodeAdmin, stS(), ""), false},
+	}
+
+	for index, test := range cases {
+		world := stNew(t, test.stored)
+		world.graph.EXPECT().
+			Administers(gomock.Any(), stCaller(), stS()).
+			Return(false, nil).
+			Times(1)
+		world.graph.EXPECT().
+			Holds(gomock.Any(), stCaller(), stS(), stWriter).
+			Return(test.holds, nil).
+			Times(1)
+
+		got, err := world.engine.CanEdit(ctx, stCaller(), stS(), stLimit, "", stNum(1))
+		require.NoError(t, err, index)
+		assert.Equal(t, test.want, got, "case %d", index)
+	}
+
+	world := stNew(t, nil)
+	world.graph.EXPECT().
+		Administers(gomock.Any(), stCaller(), stR()).
+		Return(false, nil).
+		Times(1)
+
+	got, err := world.engine.CanEdit(ctx, stCaller(), stR(), stLimit, "", stNum(1))
+	require.NoError(t, err)
+	assert.Equal(t, stDecision(types.SettingsReasonNotNodeAdmin, stR(), ""), got)
+}
+
+// stLockedM1 is a store with resource m1 of stAllowed locked at the root, and the space
+// restricting to m2.
+func stLockedM1() map[string][]types.SettingsEntry {
+	return map[string][]types.SettingsEntry{stAllowed: {
+		stEntry(stR(), stM1, nil, true, stLockCommit),
+		stEntry(stS(), stM2, stTrue(), false, ""),
+	}}
+}
+
+// TestSettings_LockPerResourceGuaranteesIt tests that a per-resource lock on a
+// qualified intersection keeps its resource in below the locking node.
+//
+// Why this test is important:
+//   - A lock on one resource must keep it available below the locking node, or the
+//     lock means nothing.
+//
+// What it tests:
+//   - A lock-only entry at the root guarantees its resource at a space that restricts
+//     without it: Resolve admits it, LockedBy the root, the omission Shadowed, no
+//     Binding, the lock's commit; the set holds it without the root restricting.
+func TestSettings_LockPerResourceGuaranteesIt(t *testing.T) {
+	t.Parallel()
+
+	world := stNew(t, stLockedM1())
+
+	guaranteed := world.resolve(t, stAllowed, stM1)
+	assert.True(t, guaranteed.Value.GetBoolValue())
+	assert.Equal(t, stR(), guaranteed.LockedBy)
+	assert.Empty(t, guaranteed.Binding)
+	require.Len(t, guaranteed.Shadowed, 1)
+	assert.Equal(t, stS(), guaranteed.Shadowed[0].Node)
+	assert.Equal(t, []string{stLockCommit}, guaranteed.Commits)
+
+	set, err := world.engine.ResolveSet(context.Background(), stRequest(), stAllowed)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{stM1, stM2}, keysOf(set.Members))
+}
+
+// TestSettings_CanEditKeepsALockedResource tests CanEdit below a per-resource lock.
+//
+// Why this test is important:
+//   - A lower node's edit is where a lock is first broken; refusing it at write keeps
+//     the locked resource in for everyone below.
+//
+// What it tests:
+//   - A write that leaves the locked resource out of a list that still restricts is
+//     LOCKED with By the root and the resource; adding the resource, or clearing the
+//     last one, is allowed, and so is the bare entry.
+//   - A node's first entry without the locked resource is LOCKED too.
+func TestSettings_CanEditKeepsALockedResource(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	world := stNew(t, stLockedM1())
+	world.graph.EXPECT().
+		Administers(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(true, nil).
+		AnyTimes()
+
+	lockedM1 := stDecision(types.SettingsReasonLocked, stR(), stM1)
+	edits := []struct {
+		value    *structpb.Value
+		resource string
+		want     types.SettingsEditDecision
+	}{
+		{stTrue(), stM3, lockedM1},
+		{stTrue(), stM1, stAllowedDecision()},
+		{nil, stM2, stAllowedDecision()},
+		{nil, "", stAllowedDecision()},
+	}
+
+	for _, edit := range edits {
+		got, err := world.engine.CanEdit(
+			ctx, stCaller(), stS(), stAllowed, edit.resource, edit.value,
+		)
+		require.NoError(t, err, edit.resource)
+		assert.Equal(t, edit.want, got, edit.resource)
+	}
+
+	fresh := stNew(t, map[string][]types.SettingsEntry{
+		stAllowed: {stEntry(stR(), stM1, nil, true, "")},
+	})
+	fresh.graph.EXPECT().
+		Administers(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(true, nil).
+		AnyTimes()
+
+	got, err := fresh.engine.CanEdit(ctx, stCaller(), stG1(), stAllowed, stM2, stTrue())
+	require.NoError(t, err)
+	assert.Equal(t, lockedM1, got, "a first entry without the locked one")
+}
+
+// TestSettings_CheckValueRefusesALooserValue tests the tighten-only value check.
+//
+// Why this test is important:
+//   - A tighten-only write the ancestors would narrow claims more than the node gets;
+//     refusing it at write keeps what an editor sees equal to what applies.
+//
+// What it tests:
+//   - Ancestor order: below "r1", "r2" and "" are refused with By the root, "r1" passes;
+//     below "", any value passes; at the root, anything passes.
+//   - A qualified intersection is checked per resource: a resource the root leaves out
+//     is refused naming it, one it holds or one a lock guarantees passes, and the bare
+//     entry passes.
+//   - A key without TightenOnly always passes; a value the codec refuses is
+//     CodeInvalidInput.
+func TestSettings_CheckValueRefusesALooserValue(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	text := structpb.NewStringValue
+	root, space, group := stR(), stS(), stG1()
+	looser := types.SettingsReasonLooserThanAncestor
+	allowed := stAllowedDecision()
+	world := stNew(t, map[string][]types.SettingsEntry{
+		stRegion: {stEntry(root, "", text("r1"), false, "")},
+		stAllowed: {
+			stEntry(root, stM1, stTrue(), false, ""),
+			stEntry(root, stM3, nil, true, ""),
+		},
+	})
+
+	checks := []struct {
+		key, resource string
+		node          types.SettingsNode
+		value         *structpb.Value
+		want          types.SettingsEditDecision
+	}{
+		{stRegion, "", space, text("r2"), stDecision(looser, root, "")},
+		{stRegion, "", space, text(""), stDecision(looser, root, "")},
+		{stRegion, "", space, text("r1"), allowed},
+		{stRegion, "", root, text("r9"), allowed},
+		{stAllowed, stM2, space, stTrue(), stDecision(looser, root, stM2)},
+		{stAllowed, stM1, space, stTrue(), allowed},
+		{stAllowed, stM3, group, stTrue(), allowed},
+		{stAllowed, "", space, nil, allowed},
+		{stLimit, "", space, stNum(stLimitMax), allowed},
+	}
+
+	for _, check := range checks {
+		got, err := world.engine.CheckValue(
+			ctx, check.node, check.key, check.resource, check.value,
+		)
+		require.NoError(t, err, check.key)
+		assert.Equal(
+			t,
+			check.want,
+			got,
+			"%s %s %v",
+			check.key,
+			check.resource,
+			check.value,
+		)
+	}
+
+	open := stNew(t, map[string][]types.SettingsEntry{
+		stRegion: {stEntry(root, "", text(""), false, "")},
+	})
+	got, err := open.engine.CheckValue(ctx, space, stRegion, "", text("r2"))
+	require.NoError(t, err)
+	assert.Equal(t, allowed, got)
+
+	_, err = world.engine.CheckValue(ctx, space, stRegion, "", stNum(1))
+	assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), "codec: %v", err)
+}

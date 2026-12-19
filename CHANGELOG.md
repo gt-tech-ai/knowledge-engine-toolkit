@@ -4,6 +4,33 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.111] - 2026-12-18
+
+### Added
+
+- Go: `foundation/settings` resolves scoped settings and answers whether a caller may edit one.
+  A consumer declares its axes (`types.SettingsAxis`) and keys (`types.SettingsSpec`: a
+  default on one axis, or a constraint folded by `strictest`, `union`, `intersection` or
+  `all`, optionally qualified by a resource), and `NewRegistry` refuses a spec set that
+  breaks a rule with `INVALID_INPUT`. `Engine.Resolve` returns the value with its provenance
+  (source, lock, shadowed and applied entries, binding, commits); `ResolveSet` answers a
+  resource-qualified key's members or the universe; `CanEdit` refuses in the fixed order
+  `KEY_NOT_AT_NODE`, `NOT_NODE_ADMIN`, `LOCKED`, `BELOW_MIN_ROLE`; `CheckValue` refuses
+  `LOOSER_THAN_ANCESTOR` for a tighten-only key. The node graph and stored values arrive as
+  the new `core/interfaces` `SettingsGraph` and `SettingsEntries`, with mocks in
+  `tests/mocks`. Codecs: `Integer`, `Number`, `Bool`, `Enum`, `Text`, `StringSet`.
+- Python (`techai-webutils` 0.25.0): `foundation.settings.combine` folds pre-resolved entries
+  exactly as Go `settings.Combine` does; `testdata/settings/combine_vectors.json` drives both
+  suites.
+- Python: the Redis token ledger caps a decision's `enforcement` at the strictest enforcement
+  ceiling stored on the scope's nodes (`<prefix>:p:{org}:{level}:{id}`, field `ceiling`),
+  on `check_budget` and on an `admit` refusal; `binding` is unchanged, a missing or unknown
+  ceiling is none, and `hard` caps nothing. `UsageScope.team_ids` names every team of the
+  caller, and each one's ceiling applies (counters and limits stay on `team_id`).
+- Python: `TokenLedger.record_refusal` takes an optional `enforcement`, written to the usage
+  stream as `enforcement` when set; both refusal decorators pass the decision's `soft` or
+  `hard` level (`foundation.tokens.policy.refusing_enforcement`).
+
 ## [0.0.110] - 2026-12-18
 
 ### Added

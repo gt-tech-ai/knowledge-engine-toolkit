@@ -506,7 +506,8 @@ async def test_per_budget_enforces_the_budget_level_under_a_shadow_policy() -> N
     **What it tests:**
       - a ``SHADOW`` policy serves an exhausted budget stored as ``soft``
       - the same policy with ``per_budget=True`` raises ``QuotaExceededError`` before the
-        inner call and records nothing
+        inner call, records no usage, and records the refusal with enforcement ``soft``
+      - under ``per_budget=True`` a decision a ceiling capped to ``shadow`` is served
     """
     soft_spent = dataclasses.replace(_SPENT, enforcement=Enforcement.SOFT)
 
@@ -541,10 +542,18 @@ async def test_per_budget_enforces_the_budget_level_under_a_shadow_policy() -> N
     refused_inner, refused_ledger = _llm(), _ledger(soft_spent)
     with pytest.raises(QuotaExceededError):
         _ = await wrap(refused_inner, refused_ledger, per_budget=True).complete(_MESSAGES)
+    capped = dataclasses.replace(_SPENT, enforcement=Enforcement.SHADOW)
+    capped_inner = _llm()
+    _ = await wrap(capped_inner, _ledger(capped), per_budget=True).complete(_MESSAGES)
 
     cast("MagicMock", cast("AsyncMock", served_inner.complete).assert_awaited_once)()
     cast("MagicMock", cast("AsyncMock", refused_inner.complete).assert_not_awaited)()
     cast("MagicMock", cast("AsyncMock", refused_ledger.record).assert_not_awaited)()
+    cast(
+        "MagicMock",
+        cast("AsyncMock", refused_ledger.record_refusal).assert_awaited_once_with,
+    )(_SCOPE, "generate", "budget_exhausted", "", Enforcement.SOFT)
+    cast("MagicMock", cast("AsyncMock", capped_inner.complete).assert_awaited_once)()
 
 
 @pytest.mark.asyncio
@@ -599,7 +608,7 @@ async def test_hard_refusal_is_counted_and_recorded_before_it_raises() -> None:
         ).assert_called_once_with,
     )(1.0, org="org-1", outcome="refused", reason="budget_exhausted")
     cast("MagicMock", cast("AsyncMock", ledger.record_refusal).assert_awaited_once_with)(
-        _SCOPE, "generate", "budget_exhausted", "workspace:ws-1:monthly"
+        _SCOPE, "generate", "budget_exhausted", "workspace:ws-1:monthly", None
     )
     cast("MagicMock", cast("AsyncMock", inner.complete).assert_not_awaited)()
 

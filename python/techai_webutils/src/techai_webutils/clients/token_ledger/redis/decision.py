@@ -1,15 +1,16 @@
 """Budget decisions of the Redis token ledger: limits, what is left, and the verdict.
 
 Pure functions over a ledger's reads: a ``Limit`` is one limits hash that caps tokens or
-cost, a ``Standing`` what is left of it, and ``decide`` picks the most restrictive.
+cost, a ``Standing`` what is left of it, and ``decide`` picks the most restrictive;
+``strictest_ceiling`` folds the nodes' enforcement ceilings and ``capped`` applies it.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from operator import itemgetter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from techai_webutils.clients.token_ledger.redis.scopes import (
     clamp_reset_day,
@@ -17,6 +18,7 @@ from techai_webutils.clients.token_ledger.redis.scopes import (
     window_days,
 )
 from techai_webutils.core.interfaces.token_ledger import BudgetDecision, Enforcement
+from techai_webutils.foundation.settings import CombineEntry, combine
 from techai_webutils.foundation.tokens.cost import MICRO_DOLLAR
 
 if TYPE_CHECKING:
@@ -104,6 +106,73 @@ def strictest_enforcement(
     """
     levels = [parse_enforcement(fields.get("enforcement")) for _, _, fields in read]
     return max(levels, key=lambda e: ENFORCEMENT_RANK[e], default=None)
+
+
+CEILING_RANKS = (Enforcement.SHADOW.value, Enforcement.SOFT.value, Enforcement.HARD.value)
+"""The ceiling values, loosest first: the strictest ceiling is the lowest."""
+
+
+def strictest_ceiling(read: list[tuple[ScopeNode, str | None]]) -> Enforcement | None:
+    """Return the strictest enforcement ceiling stored on any node read.
+
+    It folds the ``ceiling`` fields as the settings engine folds a ``strictest``
+    constraint with the order ``lower`` over ``shadow < soft < hard``; a missing or
+    unknown value is no ceiling.
+
+    Args:
+        read: Each node read with its stored ceiling, or ``None``.
+
+    Returns:
+        The strictest ceiling, or ``None`` when no node stores a known one.
+
+    """
+    entries = [
+        CombineEntry(node=node.key(), value=raw)
+        for node, raw in read
+        if raw in CEILING_RANKS
+    ]
+    folded = combine("strictest", entries, order="lower", ranks=CEILING_RANKS)
+    return None if folded.value is None else Enforcement(cast("str", folded.value))
+
+
+def cap_enforcement(
+    own: Enforcement | None, ceiling: Enforcement | None
+) -> Enforcement | None:
+    """Return ``own`` capped at ``ceiling``: the looser of the two.
+
+    A ceiling only ever lowers an enforcement: ``None`` or ``hard`` caps nothing, and a
+    decision with no enforcement of its own keeps none.
+
+    Args:
+        own: The decision's own enforcement.
+        ceiling: The strictest ceiling on the scope's nodes.
+
+    Returns:
+        The capped enforcement.
+
+    """
+    if own is None or ceiling is None:
+        return own
+    return own if ENFORCEMENT_RANK[own] <= ENFORCEMENT_RANK[ceiling] else ceiling
+
+
+def capped(decision: BudgetDecision, ceiling: Enforcement | None) -> BudgetDecision:
+    """Return ``decision`` with its enforcement capped at ``ceiling``.
+
+    Everything else (allowed, reason, binding, what is left) is unchanged.
+
+    Args:
+        decision: The decision the limits gave.
+        ceiling: The strictest ceiling on the scope's nodes.
+
+    Returns:
+        The capped decision.
+
+    """
+    enforcement = cap_enforcement(decision.enforcement, ceiling)
+    if enforcement == decision.enforcement:
+        return decision
+    return replace(decision, enforcement=enforcement)
 
 
 def decide(standings: list[Standing]) -> BudgetDecision:

@@ -22,6 +22,15 @@ workspace and user (``team:<id>``, ``workspace:<id>``, ``user:<id>``):
   expire. A marked limit whose limits hash is absent is **stale**: a ``hard`` one refuses
   the call (``limits_stale``) whatever the ledger-error policy says, a ``soft`` or
   ``shadow`` one is served and counted. An org with no marker behaves as before.
+- **Enforcement ceiling** — a hash per node, ``<prefix>:p:{org}:{level}:{id}``, with
+  the field ``ceiling`` (``shadow``, ``soft`` or ``hard``), written by the settings
+  owner. ``check_budget`` reads it in the limits pipeline and ``admit`` on a refusal, on
+  the scope's nodes and on a team node for every team in ``UsageScope.team_ids`` (the
+  caller is bound by each of its teams though only ``team_id`` is charged). The
+  strictest ceiling (``shadow`` < ``soft`` < ``hard``) caps the decision's
+  ``enforcement`` after the deciding limit is chosen, so ``binding`` is unchanged; a
+  missing or unknown value is no ceiling, ``hard`` caps nothing, and an unreadable
+  ceiling on ``admit`` leaves the refusal uncapped.
 - **Request counters** — ``<prefix>:r:{org}:{level}:{id}:{minute}``, one ``INCR`` per
   ``admit`` at each node that has an ``rpm``, expiring after 120 s.
 - **Usage stream** — ``TokenLedgerConfig.stream``; one entry per record with the fields
@@ -29,14 +38,14 @@ workspace and user (``team:<id>``, ``workspace:<id>``, ``user:<id>``):
   ``input_tokens, output_tokens, embed_tokens, cost_usd`` (decimal string),
   ``pricing_version, trace_id, step`` (the pipeline step), ``latency_ms, cache_hit``
   (``1`` or ``0``), ``ts`` (RFC 3339 UTC), plus — only when set — ``pricing_model``,
-  ``price_basis`` (``list``, ``contract`` or ``shadow``), ``reason`` and ``binding`` (a
-  refusal's), and the gateway's route as ``route_decider, route_reason,
+  ``price_basis`` (``list``, ``contract`` or ``shadow``), ``reason``, ``binding`` and
+  ``enforcement`` (a refusal's), and the gateway's route as ``route_decider, route_reason,
   route_confidence, route_escalated`` (``1`` or ``0``), ``route_task_class,
   route_served_model, route_policy_commit`` (the commit of the stored routing policy the
   call was planned under). It is trimmed with ``XADD MAXLEN ~``; the durable ledger
   drains it (at-least-once). A refused call (``record_refusal``) is a zero-token entry
-  with ``operation=refusal``, model ``none``, its ``step``, ``reason`` and ``binding``;
-  it touches no counter.
+  with ``operation=refusal``, model ``none``, its ``step``, ``reason``, ``binding``
+  and, when known, the ``enforcement`` that refused; it touches no counter.
 
 ``check_budget`` reads every node's limits for the three periods in one pipeline, then
 only the daily counters the present limits need, and **the most restrictive limit
@@ -67,10 +76,12 @@ from typing import TYPE_CHECKING, cast, final, override
 from techai_webutils.clients.token_ledger.redis.decision import (
     ENFORCEMENT_RANK,
     MICROS,
+    capped,
     decide,
     parse_enforcement,
     parse_limits,
     standing,
+    strictest_ceiling,
     strictest_enforcement,
 )
 from techai_webutils.clients.token_ledger.redis.entry import (
@@ -81,6 +92,7 @@ from techai_webutils.clients.token_ledger.redis.entry import (
 from techai_webutils.clients.token_ledger.redis.scopes import (
     COUNTER_TTL_DAYS,
     ScopeNode,
+    ceiling_nodes,
     clamp_reset_day,
     scope_nodes,
     window_days,
@@ -282,6 +294,19 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
         """
         return f"{self._config.redis_prefix}:m:{org}"
 
+    def _ceiling_key(self, org: str, node: ScopeNode) -> str:
+        """Return the key of ``node``'s enforcement-ceiling hash.
+
+        Args:
+            org: The organization.
+            node: The scope node.
+
+        Returns:
+            The ceiling hash key.
+
+        """
+        return f"{self._config.redis_prefix}:p:{org}:{node.key()}"
+
     def _rate_key(self, org: str, node: ScopeNode, now: datetime) -> str:
         """Return the request counter key of ``node`` for ``now``'s minute.
 
@@ -337,7 +362,12 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
 
     @override
     async def record_refusal(
-        self, scope: UsageScope, step: str, reason: str, binding: str
+        self,
+        scope: UsageScope,
+        step: str,
+        reason: str,
+        binding: str,
+        enforcement: Enforcement | None = None,
     ) -> None:
         """Append a zero-token ``refusal`` entry to the usage stream; never raises.
 
@@ -348,6 +378,8 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
             step: The pipeline step that was refused.
             reason: The machine reason (``budget_exhausted``, ``quota_exceeded``, …).
             binding: The limit that refused, ``<level>:<id>:<period>``.
+            enforcement: The level that refused (``soft`` or ``hard``); ``None`` when
+                the decision carried none.
 
         """
         entry = stream_entry(
@@ -361,6 +393,7 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
                 step=step,
                 reason=reason,
                 binding=binding,
+                enforcement=enforcement,
             )
         )
         try:
@@ -378,17 +411,23 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
             )
 
     async def _read_limits(
-        self, org: str, nodes: list[ScopeNode]
-    ) -> tuple[list[tuple[ScopeNode, Period, dict[str, str]]], list[_Stale]]:
-        """Read every node's limits hash and stale-limits marker in one pipeline.
+        self, org: str, nodes: list[ScopeNode], ceilings: list[ScopeNode]
+    ) -> tuple[
+        list[tuple[ScopeNode, Period, dict[str, str]]],
+        list[_Stale],
+        list[tuple[ScopeNode, str | None]],
+    ]:
+        """Read the limits, the stale-limits marker and the ceilings in one pipeline.
 
         Args:
             org: The organization.
             nodes: The scope's nodes.
+            ceilings: The nodes whose enforcement ceiling caps the decision.
 
         Returns:
-            Each (node, period) that has a limits hash, with its fields, and each one
-            the marker names whose limits hash is absent.
+            Each (node, period) that has a limits hash, with its fields; each one the
+            marker names whose limits hash is absent; and each ceiling node with its
+            stored ceiling, or ``None``.
 
         """
         pairs = [(node, period) for node in nodes for period in _PERIODS]
@@ -399,7 +438,14 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
                 self._marker_key(org),
                 *[f"{node.key()}:{period.value}" for node, period in pairs],
             )
-            *replies, marks = cast("list[object]", await pipe.execute())
+            for node in ceilings:
+                _ = pipe.hget(self._ceiling_key(org, node), "ceiling")
+            results = cast("list[object]", await pipe.execute())
+        replies, marks = results[: len(pairs)], results[len(pairs)]
+        stored = cast("list[bytes | str | None]", results[len(pairs) + 1 :])
+        read_ceilings = [
+            (node, text(raw)) for node, raw in zip(ceilings, stored, strict=True)
+        ]
         found: list[tuple[ScopeNode, Period, dict[str, str]]] = []
         stale: list[_Stale] = []
         marked = cast("list[bytes | str | None]", marks)
@@ -413,7 +459,28 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
             elif mark is not None:
                 level = parse_enforcement(text(mark))
                 stale.append(_Stale(f"{node.key()}:{period.value}", level))
-        return found, stale
+        return found, stale, read_ceilings
+
+    async def _read_ceilings(
+        self, org: str, nodes: list[ScopeNode]
+    ) -> Enforcement | None:
+        """Read the ceilings of ``nodes`` in one pipeline and fold them.
+
+        Args:
+            org: The organization.
+            nodes: The nodes whose enforcement ceiling caps the decision.
+
+        Returns:
+            The strictest ceiling, or ``None``.
+
+        """
+        async with self._redis.pipeline(transaction=False) as pipe:
+            for node in nodes:
+                _ = pipe.hget(self._ceiling_key(org, node), "ceiling")
+            stored = cast("list[bytes | str | None]", await pipe.execute())
+        return strictest_ceiling([
+            (node, text(raw)) for node, raw in zip(nodes, stored, strict=True)
+        ])
 
     async def _read_days(
         self, org: str, needed: dict[ScopeNode, set[date]]
@@ -486,7 +553,11 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
             )
 
     async def _evaluate(self, scope: UsageScope) -> BudgetDecision:
-        """Read the limits and the counters they need, and decide.
+        """Read the limits, the ceilings and the counters, and decide.
+
+        The decision's enforcement is capped at the strictest ceiling on the scope's
+        nodes and every team in ``team_ids``, after the deciding limit is chosen, so
+        ``binding`` is unchanged.
 
         Args:
             scope: The org, team, workspace and user making the call.
@@ -495,9 +566,31 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
             The budget decision.
 
         """
-        now = self._clock()
         org = scope.org_id
-        read, stale = await self._read_limits(org, scope_nodes(scope))
+        read, stale, ceilings = await self._read_limits(
+            org, scope_nodes(scope), ceiling_nodes(scope)
+        )
+        decision = await self._judge(org, read, stale)
+        return capped(decision, strictest_ceiling(ceilings))
+
+    async def _judge(
+        self,
+        org: str,
+        read: list[tuple[ScopeNode, Period, dict[str, str]]],
+        stale: list[_Stale],
+    ) -> BudgetDecision:
+        """Decide from the limits read and the counters they need.
+
+        Args:
+            org: The organization.
+            read: The limits hashes found.
+            stale: The marked limits whose hash is absent.
+
+        Returns:
+            The budget decision, before the ceiling.
+
+        """
+        now = self._clock()
         limits = parse_limits(read)
         worst = max(stale, key=lambda s: ENFORCEMENT_RANK[s.enforcement], default=None)
         if not limits:
@@ -574,7 +667,7 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
                 ))
         if over:
             node, enforcement = max(over, key=lambda o: ENFORCEMENT_RANK[o[1]])
-            return BudgetDecision(
+            refusal = BudgetDecision(
                 allowed=False,
                 reason=QUOTA_EXCEEDED_REASON,
                 remaining_tokens=None,
@@ -582,12 +675,39 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
                 enforcement=enforcement,
                 binding=f"{node.key()}:rpm",
             )
+            return await self._cap_refusal(org, scope, refusal)
         return BudgetDecision(
             allowed=True,
             reason="within_quota" if limited else "no_limit",
             remaining_tokens=None,
             remaining_cost_usd=None,
         )
+
+    async def _cap_refusal(
+        self, org: str, scope: UsageScope, refusal: BudgetDecision
+    ) -> BudgetDecision:
+        """Cap a quota refusal at the scope's strictest ceiling.
+
+        A Redis error leaves the refusal uncapped: a ceiling only loosens, so an
+        unreadable one keeps the stricter answer.
+
+        Args:
+            org: The organization.
+            scope: The org, team, workspace and user making the query.
+            refusal: The quota refusal.
+
+        Returns:
+            The capped refusal.
+
+        """
+        try:
+            ceiling = await self._read_ceilings(org, ceiling_nodes(scope))
+        except Exception:
+            self._logger.warning(
+                "token ceiling read failed; refusal uncapped", org_id=org, exc_info=True
+            )
+            return refusal
+        return capped(refusal, ceiling)
 
     async def _reset_day(self, org: str, node: ScopeNode, period: Period) -> int:
         """Return the reset day stored on ``node``'s monthly limits hash (1 by default).

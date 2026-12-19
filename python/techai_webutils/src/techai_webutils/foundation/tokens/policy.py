@@ -39,7 +39,14 @@ from techai_webutils.core.interfaces.token_ledger import (
 if TYPE_CHECKING:
     from techai_webutils.core.interfaces.token_ledger import BudgetDecision
 
-__all__ = ["BudgetPolicy", "Enforcement", "OnLedgerError", "Verdict", "decide"]
+__all__ = [
+    "BudgetPolicy",
+    "Enforcement",
+    "OnLedgerError",
+    "Verdict",
+    "decide",
+    "refusing_enforcement",
+]
 """``Enforcement`` is re-exported from core, so importers of this module keep working."""
 
 
@@ -138,3 +145,21 @@ def decide(
     return Verdict(
         serve=level is Enforcement.SHADOW, would_exceed=True, reason=decision.reason
     )
+
+
+def refusing_enforcement(decision: BudgetDecision | None) -> Enforcement | None:
+    """Return the enforcement a refusal records: the decision's, when it refuses.
+
+    It is the budget's own level after any ceiling; ``shadow`` never refuses, so it,
+    like a decision with no level, records none.
+
+    Args:
+        decision: The budget decision that refused, or ``None`` when none was read.
+
+    Returns:
+        ``soft`` or ``hard``, else ``None``.
+
+    """
+    if decision is None or decision.enforcement is Enforcement.SHADOW:
+        return None
+    return decision.enforcement

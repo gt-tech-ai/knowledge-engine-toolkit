@@ -25,6 +25,7 @@ _OVER = BudgetDecision(
     remaining_tokens=None,
     remaining_cost_usd=None,
     binding="workspace:w-1:rpm",
+    enforcement=Enforcement.HARD,
     resets_at=datetime(2026, 12, 13, 9, 31, tzinfo=UTC),
 )
 _OK = BudgetDecision(
@@ -78,7 +79,8 @@ async def test_hard_over_quota_counts_records_and_raises() -> None:
         when it resets (the caller names the refusing scope from them), its message
         naming the quota's scope and window
       - ``ai_budget_would_exceed_total`` rises by 1 with ``outcome="refused"``
-      - ``record_refusal`` is awaited once with the step ``query`` and the binding
+      - ``record_refusal`` is awaited once with the step ``query``, the binding and the
+        quota's ``hard`` enforcement
       - a ``record_refusal`` that raises does not replace the error
     """
     ledger = _ledger(_OVER)
@@ -103,7 +105,7 @@ async def test_hard_over_quota_counts_records_and_raises() -> None:
         org="org-1", outcome="refused", reason="quota_exceeded"
     )
     cast("AsyncMock", ledger.record_refusal).assert_awaited_once_with(
-        _SCOPE, "query", "quota_exceeded", "workspace:w-1:rpm"
+        _SCOPE, "query", "quota_exceeded", "workspace:w-1:rpm", Enforcement.HARD
     )
 
 
