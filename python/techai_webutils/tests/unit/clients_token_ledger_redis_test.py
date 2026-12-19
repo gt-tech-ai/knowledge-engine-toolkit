@@ -5,9 +5,11 @@ The async Redis client is mocked.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -22,6 +24,13 @@ from techai_webutils.clients.token_ledger import (
     token_ledger_from_config,
 )
 from techai_webutils.clients.token_ledger.redis import RedisTokenLedger
+from techai_webutils.clients.token_ledger.redis.decision import strictest_ceiling
+from techai_webutils.clients.token_ledger.redis.scopes import (
+    Level,
+    ScopeNode,
+    ceiling_nodes,
+    scope_nodes,
+)
 from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
 from techai_webutils.core.interfaces.token_ledger import (
     BudgetDecision,
@@ -35,6 +44,9 @@ _COST_MICROS_HALF_EVEN = 14
 
 _NOW = datetime(2026, 10, 9, 15, 30, tzinfo=UTC)
 _SCOPE = UsageScope(org_id="org-1", team_id="t-1", workspace_id="w-1", user_id="u-1")
+_VECTORS = (
+    Path(__file__).resolve().parents[4] / "testdata" / "settings" / "combine_vectors.json"
+)
 
 
 def _record() -> UsageRecord:
@@ -263,6 +275,35 @@ async def test_record_refusal_failure_never_raises_and_is_counted() -> None:
     cast("MagicMock", failed.inc).assert_called_once_with()
 
 
+@pytest.mark.asyncio
+async def test_record_refusal_carries_its_enforcement() -> None:
+    """Test that a refusal's stream entry carries the enforcement that refused it.
+
+    **Why this test is important:**
+      - Under a ceiling the level that refused can differ from the budget's own; the
+        durable ledger and the refusal panel need the level that applied.
+
+    **What it tests:**
+      - with ``Enforcement.SOFT`` the entry has ``enforcement`` = ``soft``
+      - with no enforcement the entry has no ``enforcement`` field
+    """
+    client, _ = _client()
+    client.xadd = AsyncMock(return_value=b"1-0")
+    ledger = RedisTokenLedger(
+        client, TokenLedgerConfig(kind=TokenLedgerKind.REDIS), clock=lambda: _NOW
+    )
+
+    await ledger.record_refusal(
+        _SCOPE, "generate", "budget_exhausted", "org:-:monthly", Enforcement.SOFT
+    )
+    await ledger.record_refusal(_SCOPE, "generate", "budget_exhausted", "org:-:monthly")
+
+    calls = cast("AsyncMock", client.xadd).await_args_list
+    soft, unset = (cast("dict[str, str]", call.args[1]) for call in calls)
+    assert soft["enforcement"] == "soft"
+    assert "enforcement" not in unset
+
+
 _SCOPE_NODES = 4
 _PERIODS_PER_NODE = 3
 
@@ -272,17 +313,21 @@ def _limits_then_counters(
     marker: dict[int, bytes] | None = None,
     *,
     nodes: int = _SCOPE_NODES,
+    ceilings: list[bytes | None] | None = None,
 ) -> MagicMock:
     """Make the next two pipelines return limits (by index), then empty counters.
 
     The limits pipeline reads every (node, period) of the scope (org, team, workspace,
-    user by daily, monthly, rolling) and then the org's stale-limits marker for the same
-    bindings; the counters pipeline answers zeros.
+    user by daily, monthly, rolling), then the org's stale-limits marker for the same
+    bindings, then each ceiling node's ``ceiling`` field; the counters pipeline answers
+    zeros.
 
     Args:
         limits: The limits hash by position in that order; the rest are empty.
         marker: The marker field's value by the same position; the rest are absent.
         nodes: How many scope nodes the call has.
+        ceilings: Each ceiling node's stored ceiling; by default none on each of the
+            ``nodes`` scope nodes.
 
     Returns:
         The pipeline mock.
@@ -292,10 +337,12 @@ def _limits_then_counters(
     pipe.__aenter__ = AsyncMock(return_value=pipe)
     pipe.__aexit__ = AsyncMock(return_value=None)
     size = nodes * _PERIODS_PER_NODE
+    stored = [None] * nodes if ceilings is None else ceilings
     pipe.execute = AsyncMock(
         side_effect=[
             [limits.get(i, {}) for i in range(size)]
-            + [[(marker or {}).get(i) for i in range(size)]],
+            + [[(marker or {}).get(i) for i in range(size)]]
+            + list(stored),
             [[b"0", b"0", b"0", b"0"]] * _MONTH_DAYS_SO_FAR,
         ]
     )
@@ -593,3 +640,205 @@ async def test_an_exhausted_limit_at_least_as_strict_as_a_stale_one_wins() -> No
     )
     assert (stale.reason, stale.binding) == ("limits_stale", "team:t-1:monthly")
     assert (roomy.reason, roomy.remaining_tokens) == ("limits_stale", 1000)
+
+
+_TEAMS_SCOPE = replace(_SCOPE, team_ids=("t-1", "t2"))
+"""``_SCOPE`` whose caller also belongs to team ``t2``: five ceiling nodes."""
+
+
+def test_ceiling_nodes_add_every_team_once() -> None:
+    """Test that the ceiling nodes are the charged nodes plus each further team, once.
+
+    **Why this test is important:**
+      - A caller in several teams is bound by every team's ceiling though only one team
+        is charged; a missing team lets its ceiling be bypassed, a repeated one reads
+        the same key twice.
+
+    **What it tests:**
+      - with no ``team_ids`` the ceiling nodes equal ``scope_nodes``
+      - ``team_ids`` ``("t-1", "t2")`` adds only ``team:t2``, after the charged nodes
+    """
+    assert ceiling_nodes(_SCOPE) == scope_nodes(_SCOPE)
+    assert ceiling_nodes(_TEAMS_SCOPE) == [
+        *scope_nodes(_SCOPE),
+        ScopeNode("team", "t2"),
+    ]
+
+
+def _scope_node(name: str) -> ScopeNode:
+    """Read a vector's ``"<level>:<id>"`` node as a ledger scope node.
+
+    Args:
+        name: The vector's node, such as ``group:t2``.
+
+    Returns:
+        The scope node; levels the ledger lacks read as a team.
+
+    """
+    level, node_id = name.split(":", 1)
+    levels: dict[str, Level] = {
+        "root": "org",
+        "space": "workspace",
+        "member": "user",
+    }
+    return ScopeNode(levels.get(level, "team"), node_id)
+
+
+def test_ledger_ceiling_matches_combine_vectors() -> None:
+    """Test that the ledger folds ceilings exactly as the shared settings vectors say.
+
+    **Why this test is important:**
+      - The ceiling is a settings constraint resolved in Go and enforced here; the
+        vectors both languages read keep the two from picking different ceilings.
+
+    **What it tests:**
+      - for each vector marked ``ceiling``, ``strictest_ceiling`` returns its expected
+        value (``None`` when it has none)
+    """
+    vectors = cast(
+        "list[dict[str, object]]", json.loads(_VECTORS.read_text(encoding="utf-8"))
+    )
+    cases = [v for v in vectors if v.get("ceiling")]
+    assert cases
+    for vector in cases:
+        entries = cast("list[dict[str, str]]", vector["entries"])
+        read: list[tuple[ScopeNode, str | None]] = [
+            (_scope_node(e["node"]), e.get("value")) for e in entries
+        ]
+        expect = cast("dict[str, object]", vector["expect"])["value"]
+        got = strictest_ceiling(read)
+        assert (None if got is None else got.value) == expect, vector["name"]
+
+
+def _ledger(client: MagicMock) -> RedisTokenLedger:
+    """Build a Redis ledger on ``client`` at ``_NOW``.
+
+    Args:
+        client: The mocked Redis client.
+
+    Returns:
+        The ledger.
+
+    """
+    return RedisTokenLedger(
+        client, TokenLedgerConfig(kind=TokenLedgerKind.REDIS), clock=lambda: _NOW
+    )
+
+
+async def _check_with_ceilings(
+    ceilings: list[bytes | None],
+    limits: dict[int, dict[bytes, bytes]],
+    marker: dict[int, bytes] | None = None,
+) -> BudgetDecision:
+    """Check ``_TEAMS_SCOPE``'s budget with ``ceilings`` stored on its five nodes.
+
+    Args:
+        ceilings: The ``ceiling`` field of org, team t-1, workspace, user and team t2.
+        limits: The limits hash by position.
+        marker: The stale-limits marker by position.
+
+    Returns:
+        The budget decision.
+
+    """
+    client, _ = _client()
+    cast("MagicMock", client.pipeline).return_value = _limits_then_counters(
+        limits, marker, ceilings=ceilings
+    )
+    return await _ledger(client).check_budget(_TEAMS_SCOPE)
+
+
+_ORG_MONTHLY = 1
+"""Position of org-monthly among the limits hashes read for ``_SCOPE``."""
+
+
+@pytest.mark.asyncio
+async def test_check_budget_caps_at_the_strictest_ceiling() -> None:
+    """Test that a budget decision's enforcement is capped at the strictest ceiling.
+
+    **Why this test is important:**
+      - An admin who sets a team to shadow must see that team's calls served even when
+        a hard budget above is exhausted; the cap must not move which budget binds.
+
+    **What it tests:**
+      - org ``hard``, workspace ``soft`` and team t2 ``shadow`` ceilings over an
+        exhausted hard org budget refuse with enforcement ``shadow`` and binding
+        ``org:-:monthly`` unchanged, carrying the ceiling ``shadow`` for the policy
+      - with no ceiling the refusal stays ``hard`` and carries none; a ``hard``
+        ceiling caps nothing
+      - a stale binding is capped too; a malformed ceiling (``loud``) is none
+    """
+    exhausted = {_ORG_MONTHLY: {b"tokens": b"0", b"enforcement": b"hard"}}
+    none: list[bytes | None] = [None] * 5
+
+    capped = await _check_with_ceilings(
+        [b"hard", None, b"soft", None, b"shadow"], exhausted
+    )
+    uncapped = await _check_with_ceilings(none, exhausted)
+    hard = await _check_with_ceilings([b"hard", *none[1:]], exhausted)
+    malformed = await _check_with_ceilings([b"loud", *none[1:]], exhausted)
+    stale = await _check_with_ceilings([b"soft", *none[1:]], {}, {_TEAM_MONTHLY: b"hard"})
+
+    assert (capped.allowed, capped.binding, capped.enforcement, capped.ceiling) == (
+        False,
+        "org:-:monthly",
+        Enforcement.SHADOW,
+        Enforcement.SHADOW,
+    )
+    assert (uncapped.enforcement, uncapped.ceiling) == (Enforcement.HARD, None)
+    assert hard.enforcement == Enforcement.HARD
+    assert malformed.enforcement == Enforcement.HARD
+    assert (stale.reason, stale.enforcement) == ("limits_stale", Enforcement.SOFT)
+
+
+_ADMIT_REPLY = [b"1", b"2", b"hard"] + [b"0", b"0", b""] * 3
+"""The admit script's reply: the org is over a hard rpm of 1; no other node is limited."""
+
+
+async def _admit_with_ceilings(ceiling_read: list[object] | Exception) -> BudgetDecision:
+    """Admit ``_TEAMS_SCOPE`` with the ceiling pipeline answering ``ceiling_read``.
+
+    Args:
+        ceiling_read: The ceilings of org, team t-1, workspace, user and team t2, or
+            the error the pipeline raises.
+
+    Returns:
+        The quota decision.
+
+    """
+    client, _ = _client()
+    cast("MagicMock", client.register_script).return_value = AsyncMock(
+        return_value=_ADMIT_REPLY
+    )
+    pipe = _pipeline(client, [])
+    pipe.execute = AsyncMock(
+        side_effect=ceiling_read
+        if isinstance(ceiling_read, Exception)
+        else [ceiling_read]
+    )
+    return await _ledger(client).admit(_TEAMS_SCOPE)
+
+
+@pytest.mark.asyncio
+async def test_admit_caps_at_the_strictest_ceiling() -> None:
+    """Test that a quota refusal is capped at the strictest ceiling, and fails stricter.
+
+    **Why this test is important:**
+      - The request quota and the budget share one ceiling; an unreadable ceiling must
+        keep the stricter answer, since a ceiling only ever loosens.
+
+    **What it tests:**
+      - an org over a ``hard`` rpm with team t2's ceiling ``soft`` refuses with
+        ``quota_exceeded``, binding ``org:-:rpm``, enforcement ``soft``
+      - when the ceiling read raises, the refusal stays ``hard``
+    """
+    capped = await _admit_with_ceilings([None, None, None, None, b"soft"])
+    failed = await _admit_with_ceilings(RedisConnectionError("down"))
+
+    assert (capped.allowed, capped.reason, capped.binding, capped.enforcement) == (
+        False,
+        "quota_exceeded",
+        "org:-:rpm",
+        Enforcement.SOFT,
+    )
+    assert failed.enforcement == Enforcement.HARD

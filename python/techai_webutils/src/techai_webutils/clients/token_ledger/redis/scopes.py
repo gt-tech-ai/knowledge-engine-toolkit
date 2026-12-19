@@ -2,7 +2,8 @@
 
 A call's ``UsageScope`` belongs to up to four **nodes** (the org, its team, its workspace
 and its user); every node keeps its own daily counters and its own limits, and a period is
-a sum of those days. This module is the pure part of that layout: which nodes a scope has
+a sum of those days. The enforcement ceiling is read on those nodes and on every further
+team of the caller. This module is the pure part of that layout: which nodes a scope has
 and which days a period covers.
 """
 
@@ -76,6 +77,30 @@ def scope_nodes(scope: UsageScope) -> list[ScopeNode]:
         nodes.append(ScopeNode("workspace", scope.workspace_id))
     if scope.user_id:
         nodes.append(ScopeNode("user", scope.user_id))
+    return nodes
+
+
+def ceiling_nodes(scope: UsageScope) -> list[ScopeNode]:
+    """Return the nodes whose enforcement ceiling caps ``scope``'s decisions.
+
+    They are ``scope_nodes`` plus a team node for every team in ``scope.team_ids``,
+    each node once: a call is bound by the ceiling of every team its caller belongs to,
+    though it charges only one. A team node sits under ``scope.org_id``, so a team of
+    another organization is never read; ``team_ids`` itself is trusted, and must come
+    from the caller's own memberships (see ``UsageScope.team_ids``).
+
+    Args:
+        scope: Who the call is charged to, with every team of the caller.
+
+    Returns:
+        The charged nodes, then each further team, in ``team_ids`` order.
+
+    """
+    nodes = scope_nodes(scope)
+    for team in scope.team_ids:
+        node = ScopeNode("team", team)
+        if team and node not in nodes:
+            nodes.append(node)
     return nodes
 
 

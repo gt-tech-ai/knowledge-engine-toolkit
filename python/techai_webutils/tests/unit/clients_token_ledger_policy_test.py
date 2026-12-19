@@ -19,6 +19,8 @@ from techai_webutils.foundation.tokens.policy import (
     OnLedgerError,
     Verdict,
     decide,
+    effective_enforcement,
+    refusing_enforcement,
 )
 
 _ALLOWED = BudgetDecision(
@@ -304,3 +306,70 @@ def test_a_stale_budget_refuses_only_at_hard_whatever_the_ledger_error_policy_sa
         would_exceed=False,
         reason=LIMITS_STALE_REASON,
     )
+
+
+_STRICT_ORDER = (Enforcement.SHADOW, Enforcement.SOFT, Enforcement.HARD)
+"""Every level, loosest first."""
+
+
+@pytest.mark.parametrize("ceiling", [None, *Enforcement])
+@pytest.mark.parametrize("policy_level", list(Enforcement))
+@pytest.mark.parametrize("budget_level", _LEVELS)
+@pytest.mark.parametrize("per_budget", [False, True])
+def test_a_ceiling_caps_whichever_level_applies(
+    ceiling: Enforcement | None,
+    policy_level: Enforcement,
+    budget_level: Enforcement | None,
+    *,
+    per_budget: bool,
+) -> None:
+    """Test that the enforcement ceiling caps the level ``decide`` applies.
+
+    **Why this test is important:**
+      - An owner sets a node's ceiling to ``shadow`` to stop refusing its calls; a cap on
+        the budget's stored level alone would do nothing under ``per_budget=False``, or
+        for a limit that stores no level, and the node would still be refused.
+
+    **What it tests:**
+      - the effective level is the looser of the ceiling and the level that would apply
+        without it (the budget's under ``per_budget`` when it has one, else the policy's)
+      - an exhausted budget is served exactly when that level is ``shadow``
+      - ``refusing_enforcement`` names that level for a refusal, and nothing when served
+
+    Args:
+        ceiling: The strictest ceiling on the scope's nodes.
+        policy_level: The policy's level.
+        budget_level: The budget's own level.
+        per_budget: Whether each budget sets its level.
+
+    """
+    policy = BudgetPolicy(enforcement=policy_level, per_budget=per_budget)
+    uncapped = budget_level if per_budget and budget_level is not None else policy_level
+    effective = (
+        uncapped if ceiling is None else min(uncapped, ceiling, key=_STRICT_ORDER.index)
+    )
+    decision = dataclasses.replace(_EXHAUSTED, enforcement=budget_level, ceiling=ceiling)
+
+    verdict = decide(policy, decision, None)
+
+    assert effective_enforcement(policy, decision) is effective
+    assert verdict.serve is (effective is Enforcement.SHADOW)
+    expected = None if verdict.serve else effective
+    assert refusing_enforcement(policy, decision) is expected
+
+
+def test_a_ledger_error_refusal_records_no_enforcement() -> None:
+    """Test that a refusal caused by a ledger error records no enforcement.
+
+    **Why this test is important:**
+      - A fail-closed refusal is the deployment's choice about an unreachable ledger,
+        not a budget's level; naming one would blame a budget nobody exhausted.
+
+    **What it tests:**
+      - no decision, and a failed-open decision that claims ``hard``, record ``None``
+    """
+    hard = BudgetPolicy(enforcement=Enforcement.HARD, per_budget=True)
+
+    assert refusing_enforcement(hard, None) is None
+    failed_open = dataclasses.replace(_FAILED_OPEN, enforcement=Enforcement.HARD)
+    assert refusing_enforcement(hard, failed_open) is None

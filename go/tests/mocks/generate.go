@@ -78,6 +78,7 @@
 //go:generate mockgen -destination=mock_s3_api.go -package=mocks -mock_names=API=MockS3API github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/storage/s3 API
 //go:generate mockgen -destination=mock_secretsmanager_api.go -package=mocks github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/secrets/awssm SecretsManagerAPI
 //go:generate mockgen -destination=mock_secret_source.go -package=mocks github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces Source
+//go:generate mockgen -destination=mock_settings.go -package=mocks github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces SettingsGraph,SettingsEntries
 //go:generate mockgen -destination=mock_service.go -package=mocks github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces Service
 //go:generate mockgen -destination=mock_sqs_api.go -package=mocks github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/messaging/sqs API
 //go:generate mockgen -destination=mock_storage.go -package=mocks github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces StorageClient

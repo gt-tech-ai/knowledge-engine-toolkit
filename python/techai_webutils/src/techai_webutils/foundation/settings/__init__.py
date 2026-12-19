@@ -1,0 +1,16 @@
+"""The settings combine half: the four constraint operators over pre-resolved entries.
+
+This is not configuration (``techai_webutils.foundation.config.settings`` is). Readers
+on the hot path receive entries a resolver already gathered and fold them here exactly
+as the Go settings engine (``go/foundation/settings``) does; resolve with provenance and
+the edit check are Go-only.
+"""
+
+from techai_webutils.foundation.settings.combine import (
+    Combined,
+    CombineEntry,
+    CombineSpec,
+    combine,
+)
+
+__all__ = ["CombineEntry", "CombineSpec", "Combined", "combine"]

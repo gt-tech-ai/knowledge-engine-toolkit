@@ -19,11 +19,15 @@ from techai_webutils.core.interfaces.token_ledger import (
     format_resets_at,
 )
 from techai_webutils.foundation.logger.logger import get_logger
-from techai_webutils.foundation.tokens.policy import decide
+from techai_webutils.foundation.tokens.policy import decide, refusing_enforcement
 
 if TYPE_CHECKING:
     from techai_webutils.core.interfaces.metrics import MetricsProvider
-    from techai_webutils.core.interfaces.token_ledger import TokenLedger, UsageScope
+    from techai_webutils.core.interfaces.token_ledger import (
+        Enforcement,
+        TokenLedger,
+        UsageScope,
+    )
     from techai_webutils.foundation.tokens.policy import BudgetPolicy
 
 logger = get_logger("quota_gate")
@@ -77,7 +81,13 @@ async def admit_or_raise(
         return
     binding = decision.binding if decision else ""
     resets_at = decision.resets_at if decision else None
-    await _record_refusal(ledger, scope, step, verdict.reason, binding)
+    await _record_refusal(
+        ledger,
+        scope,
+        step,
+        (verdict.reason, binding),
+        refusing_enforcement(policy, decision),
+    )
     msg = f"AI request quota exceeded for {describe_binding(binding, scope.org_id)}"
     raise QuotaExceededError(
         msg,
@@ -89,7 +99,11 @@ async def admit_or_raise(
 
 
 async def _record_refusal(
-    ledger: TokenLedger, scope: UsageScope, step: str, reason: str, binding: str
+    ledger: TokenLedger,
+    scope: UsageScope,
+    step: str,
+    why: tuple[str, str],
+    enforcement: Enforcement | None,
 ) -> None:
     """Record the refusal on the ledger; log a failure, never raise it.
 
@@ -97,12 +111,13 @@ async def _record_refusal(
         ledger: Records the refusal.
         scope: Who the refused query was charged to.
         step: The step to record it under.
-        reason: The machine reason.
-        binding: The quota that refused (empty when unknown).
+        why: The machine reason and the quota that refused (empty when unknown).
+        enforcement: The level that refused, when the decision carried one.
 
     """
+    reason, binding = why
     try:
-        await ledger.record_refusal(scope, step, reason, binding)
+        await ledger.record_refusal(scope, step, reason, binding, enforcement)
     except Exception:
         logger.warning(
             "request refusal record failed", org_id=scope.org_id, exc_info=True
