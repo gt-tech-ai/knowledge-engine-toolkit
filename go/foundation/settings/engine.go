@@ -7,6 +7,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
 )
@@ -104,11 +105,21 @@ func (e *Engine) ResolveSet(
 	return set, err
 }
 
-// scope reads the request's applicable nodes once.
+// scope reads the request's applicable nodes once. An axis the graph omits has no
+// nodes; an axis name the registry does not declare is CodeInternal (the graph and the
+// registry disagree).
 func (e *Engine) scope(ctx context.Context, req types.SettingsContext) (scope, error) {
 	applicable, err := e.graph.Applicable(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+
+	for name := range applicable {
+		if _, known := e.reg.Axis(name); !known {
+			return nil, apperr.New(
+				apperr.CodeInternal, "settings: the graph returned unknown axis "+name,
+			)
+		}
 	}
 
 	out := make(scope, len(e.reg.axes))
@@ -177,6 +188,7 @@ func (e *Engine) nodesOf(spec *types.SettingsSpec, inScope scope) []types.Settin
 
 // read fetches the key's entries at nodes and orders them: by node, as nodes lists
 // them, then by resource. Entries at other nodes or for another resource are dropped.
+// It works on a copy: the store's reply is never changed.
 func (e *Engine) read(
 	ctx context.Context,
 	spec *types.SettingsSpec,
@@ -192,10 +204,13 @@ func (e *Engine) read(
 		return nil, err
 	}
 
-	entries = slices.DeleteFunc(entries, func(entry types.SettingsEntry) bool {
-		return !slices.Contains(nodes, entry.Node) ||
-			(resource != allResources && entry.Resource != resource)
-	})
+	entries = slices.DeleteFunc(
+		slices.Clone(entries),
+		func(entry types.SettingsEntry) bool {
+			return !slices.Contains(nodes, entry.Node) ||
+				(resource != allResources && entry.Resource != resource)
+		},
+	)
 
 	slices.SortStableFunc(entries, func(a, b types.SettingsEntry) int {
 		return cmp.Or(

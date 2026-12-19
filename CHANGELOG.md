@@ -19,17 +19,22 @@ All notable changes to this project are recorded here. The format follows
   `LOOSER_THAN_ANCESTOR` for a tighten-only key. The node graph and stored values arrive as
   the new `core/interfaces` `SettingsGraph` and `SettingsEntries`, with mocks in
   `tests/mocks`. Codecs: `Integer`, `Number`, `Bool`, `Enum`, `Text`, `StringSet`.
-- Python (`techai-webutils` 0.25.0): `foundation.settings.combine` folds pre-resolved entries
-  exactly as Go `settings.Combine` does; `testdata/settings/combine_vectors.json` drives both
+- Python (`techai-webutils` 0.25.0): `foundation.settings.combine(spec, entries)` folds
+  pre-resolved entries under a `CombineSpec` (operator, order, ranks, resource kind,
+  lockability) exactly as Go `settings.Combine` does; `testdata/settings/combine_vectors.json` drives both
   suites.
 - Python: the Redis token ledger caps a decision's `enforcement` at the strictest enforcement
   ceiling stored on the scope's nodes (`<prefix>:p:{org}:{level}:{id}`, field `ceiling`),
   on `check_budget` and on an `admit` refusal; `binding` is unchanged, a missing or unknown
-  ceiling is none, and `hard` caps nothing. `UsageScope.team_ids` names every team of the
-  caller, and each one's ceiling applies (counters and limits stay on `team_id`).
+  ceiling is none, and `hard` caps nothing. The decision carries the ceiling
+  (`BudgetDecision.ceiling`), and `foundation.tokens.policy.decide` caps whatever level it
+  applies at it (`effective_enforcement`): the policy's own, or the budget's under
+  `per_budget`. `UsageScope.team_ids` names every team of the caller, and each one's
+  ceiling applies (counters and limits stay on `team_id`); it only loosens, so derive it on
+  the server from the caller's memberships, never from request input.
 - Python: `TokenLedger.record_refusal` takes an optional `enforcement`, written to the usage
-  stream as `enforcement` when set; both refusal decorators pass the decision's `soft` or
-  `hard` level (`foundation.tokens.policy.refusing_enforcement`).
+  stream as `enforcement` when set; both refusal decorators pass the level that refused,
+  `soft` or `hard` (`foundation.tokens.policy.refusing_enforcement(policy, decision)`).
 
 ## [0.0.110] - 2026-12-18
 

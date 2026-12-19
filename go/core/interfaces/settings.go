@@ -8,9 +8,11 @@ import (
 
 // SettingsGraph is the consumer's node graph the settings engine (foundation/settings)
 // reads: which nodes apply to a request, the ancestors of a node, and who may act at
-// one. Every error it returns reaches the engine's caller with its code unchanged.
+// one. Every error it returns reaches the engine's caller with its code unchanged. The
+// engine never changes a slice it returns.
 type SettingsGraph interface {
-	// Applicable returns the nodes that apply to req, per axis name, root first.
+	// Applicable returns the nodes that apply to req, per axis name, root first. An
+	// axis left out has no nodes; every name must be an axis of the registry.
 	Applicable(
 		ctx context.Context, req types.SettingsContext,
 	) (map[string][]types.SettingsNode, error)
@@ -33,7 +35,8 @@ type SettingsGraph interface {
 	) (bool, error)
 }
 
-// SettingsEntries is the read side of the consumer's settings values store.
+// SettingsEntries is the read side of the consumer's settings values store. The engine
+// never changes a slice it returns.
 type SettingsEntries interface {
 	// At returns the entries of key at nodes for resource, in any order; resource "*"
 	// returns every resource of the key, the bare entry included.

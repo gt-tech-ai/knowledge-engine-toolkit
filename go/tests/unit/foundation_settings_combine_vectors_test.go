@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/settings"
 )
@@ -34,7 +35,10 @@ type combineExpect struct {
 	Value json.RawMessage `json:"value"`
 	// Binding are the indexes of the binding entries.
 	Binding []int `json:"binding"`
-	// Universe is the universe flag.
+	// Error is set when Combine must refuse the case with CodeInvalidInput.
+	Error bool `json:"error"`
+
+	// Universe is the expected universe flag.
 	Universe bool `json:"universe"`
 }
 
@@ -53,6 +57,9 @@ type combineVector struct {
 	Entries []combineEntry `json:"entries"`
 	// Expect is the expected fold.
 	Expect combineExpect `json:"expect"`
+
+	// Lockable marks a key whose locked entries count as locks.
+	Lockable bool `json:"lockable"`
 }
 
 // vectorBoolCodec names the Bool codec in a shared case.
@@ -129,7 +136,8 @@ func combineEntries(tb testing.TB, vector *combineVector) []types.SettingsEntry 
 //
 // What it tests:
 //   - For each case of testdata/settings/combine_vectors.json, Combine returns the
-//     expected value (null for no value), universe flag and binding indexes.
+//     expected value (null for no value), universe flag and binding indexes, or, for
+//     a case that expects an error, refuses it with CodeInvalidInput.
 func TestSettings_CombineMatchesSharedVectors(t *testing.T) {
 	t.Parallel()
 
@@ -157,8 +165,15 @@ func TestSettings_CombineMatchesSharedVectors(t *testing.T) {
 		spec.Op = types.SettingsOperator(vector.Op)
 		spec.Order = types.SettingsOrder(vector.Order)
 		spec.ResourceKind = vector.ResourceKind
+		spec.Lockable = vector.Lockable
 
 		got, err := settings.Combine(&spec, combineEntries(t, vector))
+		if vector.Expect.Error {
+			assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), vector.Name)
+
+			continue
+		}
+
 		require.NoError(t, err, vector.Name)
 
 		want := combineValue(t, vector.Expect.Value)

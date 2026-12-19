@@ -15,6 +15,17 @@ func allowed() types.SettingsEditDecision {
 	return refused(types.SettingsReasonNone, types.SettingsNode{Kind: "", ID: ""}, "")
 }
 
+// failed is the decision returned beside an error: never allowed, so a caller that
+// reads the decision before the error still refuses the edit.
+func failed(err error) (types.SettingsEditDecision, error) {
+	return types.SettingsEditDecision{
+		By:       types.SettingsNode{Kind: "", ID: ""},
+		Resource: "",
+		Reason:   types.SettingsReasonNone,
+		Allowed:  false,
+	}, err
+}
+
 // refused is a refusal for reason, caused by node, about resource.
 func refused(
 	reason types.SettingsEditReason, node types.SettingsNode, resource string,
@@ -32,14 +43,17 @@ func refused(
 // node's kind), NOT_NODE_ADMIN (the caller neither administers the node nor holds a
 // role that admits holders there), LOCKED (an ancestor locked the key; on a qualified
 // intersection, the write would leave a locked resource out of a set that still
-// restricts), BELOW_MIN_ROLE (the caller lacks the key's role at the node).
+// restricts), BELOW_MIN_ROLE (the caller lacks the key's role at the node). A holder a
+// role admits may write anything an administrator may, a lock included; a consumer
+// that wants only administrators to lock checks that before calling. On an error the
+// decision is never allowed.
 func (e *Engine) CanEdit(
 	ctx context.Context, caller types.SettingsCaller, node types.SettingsNode,
 	key, resource string, value *structpb.Value,
 ) (types.SettingsEditDecision, error) {
 	spec, err := e.editable(key, resource)
 	if err != nil {
-		return allowed(), err
+		return failed(err)
 	}
 
 	if !e.reg.settableAt(spec, node.Kind) {
@@ -47,13 +61,21 @@ func (e *Engine) CanEdit(
 	}
 
 	admin, byRole, err := e.administers(ctx, caller, node, spec)
-	if err != nil || !admin {
-		return refused(types.SettingsReasonNotNodeAdmin, node, resource), err
+	if err != nil {
+		return failed(err)
+	}
+
+	if !admin {
+		return refused(types.SettingsReasonNotNodeAdmin, node, resource), nil
 	}
 
 	decision, err := e.lockCheck(ctx, spec, node, resource, value)
-	if err != nil || !decision.Allowed || byRole {
-		return decision, err
+	if err != nil {
+		return failed(err)
+	}
+
+	if !decision.Allowed || byRole {
+		return decision, nil
 	}
 
 	return e.roleCheck(ctx, caller, node, spec, resource)
@@ -64,7 +86,9 @@ func (e *Engine) CanEdit(
 // with By the binding ancestor (the zero node for the registry default), when folding
 // the ancestors' entries with value changes it. A key without TightenOnly, a clear, a
 // node with no ancestors and the bare entry always pass; on a qualified intersection
-// the check is per resource. A value the codec refuses is CodeInvalidInput.
+// the check is per resource. It takes no caller: it follows a passing CanEdit and is
+// not an authorization check. A value the codec refuses is CodeInvalidInput. On an
+// error the decision is never allowed.
 func (e *Engine) CheckValue(
 	ctx context.Context,
 	node types.SettingsNode,
@@ -72,18 +96,22 @@ func (e *Engine) CheckValue(
 	value *structpb.Value,
 ) (types.SettingsEditDecision, error) {
 	spec, err := e.editable(key, resource)
-	if err != nil || !spec.TightenOnly || value == nil {
-		return allowed(), err
+	if err != nil {
+		return failed(err)
+	}
+
+	if !spec.TightenOnly || value == nil {
+		return allowed(), nil
 	}
 
 	value, err = normalized(spec, value)
 	if err != nil {
-		return allowed(), err
+		return failed(err)
 	}
 
 	perAxis, err := e.ancestorsOf(ctx, spec, node)
 	if err != nil {
-		return allowed(), err
+		return failed(err)
 	}
 
 	if isQualifiedIntersection(spec) {
@@ -141,8 +169,12 @@ func (e *Engine) roleCheck(
 	}
 
 	holds, err := e.graph.Holds(ctx, caller, node, role.Name)
-	if err != nil || !holds {
-		return refused(types.SettingsReasonBelowMinRole, node, resource), err
+	if err != nil {
+		return failed(err)
+	}
+
+	if !holds {
+		return refused(types.SettingsReasonBelowMinRole, node, resource), nil
 	}
 
 	return allowed(), nil
@@ -184,11 +216,12 @@ func walksAxis(
 	return spec.Kind != types.SettingsDefault || axis.Name == spec.Axis
 }
 
-// settableOnly keeps the nodes the key may be set at.
+// settableOnly keeps the nodes the key may be set at, in a new slice: the graph's
+// reply is never changed.
 func (e *Engine) settableOnly(
 	spec *types.SettingsSpec, nodes []types.SettingsNode,
 ) []types.SettingsNode {
-	return slices.DeleteFunc(nodes, func(node types.SettingsNode) bool {
+	return slices.DeleteFunc(slices.Clone(nodes), func(node types.SettingsNode) bool {
 		return !e.reg.settableAt(spec, node.Kind)
 	})
 }
@@ -206,7 +239,7 @@ func (e *Engine) lockCheck(
 
 	perAxis, err := e.ancestorsOf(ctx, spec, node)
 	if err != nil {
-		return allowed(), err
+		return failed(err)
 	}
 
 	if spec.Kind == types.SettingsDefault {
@@ -228,7 +261,7 @@ func (e *Engine) defaultLock(
 	for _, ancestors := range perAxis {
 		entries, err := e.read(ctx, spec, ancestors, resource)
 		if err != nil {
-			return allowed(), err
+			return failed(err)
 		}
 
 		if at := firstLocked(entries); at >= 0 {
@@ -254,7 +287,7 @@ func (e *Engine) resourceLock(
 ) (types.SettingsEditDecision, error) {
 	own, err := e.read(ctx, spec, []types.SettingsNode{node}, allResources)
 	if err != nil {
-		return allowed(), err
+		return failed(err)
 	}
 
 	held := heldAfter(own, resource, value)
@@ -265,7 +298,7 @@ func (e *Engine) resourceLock(
 	for _, ancestors := range perAxis {
 		entries, err := e.read(ctx, spec, ancestors, allResources)
 		if err != nil {
-			return allowed(), err
+			return failed(err)
 		}
 
 		if at := lockedOutside(entries, held); at >= 0 {
@@ -335,7 +368,7 @@ func (e *Engine) checkNarrowed(
 
 	entries, err := e.read(ctx, spec, ancestors, resource)
 	if err != nil {
-		return allowed(), err
+		return failed(err)
 	}
 
 	return narrowed(spec, entries, node, resource, value)
@@ -380,8 +413,12 @@ func narrowed(
 	fold.ResourceKind = ""
 
 	combined, err := Combine(&fold, probe)
-	if err != nil || proto.Equal(combined.Value, value) {
-		return allowed(), err
+	if err != nil {
+		return failed(err)
+	}
+
+	if proto.Equal(combined.Value, value) {
+		return allowed(), nil
 	}
 
 	for _, i := range combined.Binding {
@@ -412,10 +449,10 @@ func (e *Engine) checkResource(
 	for _, ancestors := range perAxis {
 		entries, err := e.read(ctx, spec, ancestors, allResources)
 		if err != nil {
-			return allowed(), err
+			return failed(err)
 		}
 
-		if node, ok := leftOut(entries, resource); ok {
+		if node, ok := leftOut(entries, resource, spec.Lockable); ok {
 			return refused(types.SettingsReasonLooserThanAncestor, node, resource), nil
 		}
 	}
@@ -424,17 +461,17 @@ func (e *Engine) checkResource(
 }
 
 // leftOut returns the first restricting ancestor that leaves resource out with no lock
-// guaranteeing it. A lock on the resource at any ancestor of the axis guarantees it.
+// guaranteeing it, judged as the fold judges it: the ancestor's own lock, or a lock
+// above it, keeps the resource in; a lock below it does not.
 func leftOut(
-	entries []types.SettingsEntry, resource string,
+	entries []types.SettingsEntry, resource string, lockable bool,
 ) (types.SettingsNode, bool) {
-	restr := readRestriction(entries)
-	if len(restr.locks[resource]) == 0 {
-		for _, node := range restr.order {
-			if _, held := restr.holds[node][resource]; !held &&
-				!restr.guaranteed(resource, node) {
-				return node, true
-			}
+	restr := readRestriction(entries, lockable)
+
+	for _, node := range restr.order {
+		if _, held := restr.holds[node][resource]; !held &&
+			!restr.guaranteed(resource, node) {
+			return node, true
 		}
 	}
 

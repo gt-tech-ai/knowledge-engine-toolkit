@@ -6,6 +6,11 @@ as the Go settings engine (``go/foundation/settings``) does; resolve with proven
 the edit check are Go-only.
 """
 
-from techai_webutils.foundation.settings.combine import Combined, CombineEntry, combine
+from techai_webutils.foundation.settings.combine import (
+    Combined,
+    CombineEntry,
+    CombineSpec,
+    combine,
+)
 
-__all__ = ["CombineEntry", "Combined", "combine"]
+__all__ = ["CombineEntry", "CombineSpec", "Combined", "combine"]

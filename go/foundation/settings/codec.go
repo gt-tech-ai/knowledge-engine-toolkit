@@ -17,7 +17,7 @@ func invalid(codec, why string) error {
 	return apperr.New(apperr.CodeInvalidInput, "settings: "+codec+" codec: "+why)
 }
 
-// numberIn reads a number value within [minimum, maximum].
+// numberIn reads a number value within [minimum, maximum]; NaN is refused.
 func numberIn(
 	codec string,
 	value *structpb.Value,
@@ -25,6 +25,10 @@ func numberIn(
 ) (float64, error) {
 	number, ok := value.GetKind().(*structpb.Value_NumberValue)
 	if !ok {
+		return 0, invalid(codec, "not a number")
+	}
+
+	if math.IsNaN(number.NumberValue) {
 		return 0, invalid(codec, "not a number")
 	}
 

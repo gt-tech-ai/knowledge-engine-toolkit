@@ -18,8 +18,9 @@ from techai_webutils.clients.token_ledger.redis.scopes import (
     window_days,
 )
 from techai_webutils.core.interfaces.token_ledger import BudgetDecision, Enforcement
-from techai_webutils.foundation.settings import CombineEntry, combine
+from techai_webutils.foundation.settings import CombineEntry, CombineSpec, combine
 from techai_webutils.foundation.tokens.cost import MICRO_DOLLAR
+from techai_webutils.foundation.tokens.policy import cap_enforcement
 
 if TYPE_CHECKING:
     from datetime import date, datetime
@@ -131,35 +132,17 @@ def strictest_ceiling(read: list[tuple[ScopeNode, str | None]]) -> Enforcement |
         for node, raw in read
         if raw in CEILING_RANKS
     ]
-    folded = combine("strictest", entries, order="lower", ranks=CEILING_RANKS)
+    spec = CombineSpec(op="strictest", order="lower", ranks=CEILING_RANKS)
+    folded = combine(spec, entries)
     return None if folded.value is None else Enforcement(cast("str", folded.value))
 
 
-def cap_enforcement(
-    own: Enforcement | None, ceiling: Enforcement | None
-) -> Enforcement | None:
-    """Return ``own`` capped at ``ceiling``: the looser of the two.
-
-    A ceiling only ever lowers an enforcement: ``None`` or ``hard`` caps nothing, and a
-    decision with no enforcement of its own keeps none.
-
-    Args:
-        own: The decision's own enforcement.
-        ceiling: The strictest ceiling on the scope's nodes.
-
-    Returns:
-        The capped enforcement.
-
-    """
-    if own is None or ceiling is None:
-        return own
-    return own if ENFORCEMENT_RANK[own] <= ENFORCEMENT_RANK[ceiling] else ceiling
-
-
 def capped(decision: BudgetDecision, ceiling: Enforcement | None) -> BudgetDecision:
-    """Return ``decision`` with its enforcement capped at ``ceiling``.
+    """Return ``decision`` carrying ``ceiling``, its stored enforcement capped at it.
 
-    Everything else (allowed, reason, binding, what is left) is unchanged.
+    The budget policy caps the level it applies at ``ceiling`` too, so a ceiling binds
+    with or without a stored level. Everything else (allowed, reason, binding, what is
+    left) is unchanged; no ceiling leaves the decision as it was.
 
     Args:
         decision: The decision the limits gave.
@@ -169,10 +152,13 @@ def capped(decision: BudgetDecision, ceiling: Enforcement | None) -> BudgetDecis
         The capped decision.
 
     """
-    enforcement = cap_enforcement(decision.enforcement, ceiling)
-    if enforcement == decision.enforcement:
+    if ceiling is None:
         return decision
-    return replace(decision, enforcement=enforcement)
+    return replace(
+        decision,
+        enforcement=cap_enforcement(decision.enforcement, ceiling),
+        ceiling=ceiling,
+    )
 
 
 def decide(standings: list[Standing]) -> BudgetDecision:

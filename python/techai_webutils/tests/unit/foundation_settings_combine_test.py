@@ -7,7 +7,12 @@ from typing import cast
 import pytest
 
 from techai_webutils.core.errors import AppError, ErrorCode
-from techai_webutils.foundation.settings import CombineEntry, combine
+from techai_webutils.foundation.settings import (
+    Combined,
+    CombineEntry,
+    CombineSpec,
+    combine,
+)
 
 _VECTORS = (
     Path(__file__).resolve().parents[4] / "testdata" / "settings" / "combine_vectors.json"
@@ -33,6 +38,17 @@ def _entries(vector: dict[str, object]) -> list[CombineEntry]:
     ]
 
 
+def _fold(vector: dict[str, object]) -> Combined:
+    spec = CombineSpec(
+        op=cast("str", vector["op"]),
+        order=cast("str | None", vector.get("order")),
+        ranks=cast("list[str] | None", vector.get("ranks")),
+        resource_kind=cast("str", vector.get("resource_kind", "")),
+        lockable=cast("bool", vector.get("lockable", False)),
+    )
+    return combine(spec, _entries(vector))
+
+
 def test_combine_matches_go_vectors() -> None:
     """Test that ``combine`` folds every shared vector exactly as Go ``Combine`` does.
 
@@ -42,20 +58,20 @@ def test_combine_matches_go_vectors() -> None:
 
     **What it tests:**
       - for each case in ``testdata/settings/combine_vectors.json`` (also read by the Go
-        suite), the value, universe flag and binding indexes match ``expect``.
+        suite), the value, universe flag and binding indexes match ``expect``; a case
+        that expects an error raises an ``AppError`` coded ``INVALID_INPUT``.
     """
     vectors = _vectors()
     assert vectors
     for vector in vectors:
         expect = cast("dict[str, object]", vector["expect"])
-        got = combine(
-            cast("str", vector["op"]),
-            _entries(vector),
-            order=cast("str | None", vector.get("order")),
-            ranks=cast("list[str] | None", vector.get("ranks")),
-            resource_kind=cast("str", vector.get("resource_kind", "")),
-        )
         name = vector["name"]
+        if expect.get("error"):
+            with pytest.raises(AppError) as raised:
+                _ = _fold(vector)
+            assert raised.value.code == ErrorCode.INVALID_INPUT, name
+            continue
+        got = _fold(vector)
         assert got.value == expect["value"], name
         assert got.universe == expect["universe"], name
         assert list(got.binding) == expect["binding"], name
@@ -76,5 +92,7 @@ def test_unknown_operator_is_refused(op: str, order: str | None) -> None:
         ``AppError`` coded ``INVALID_INPUT``.
     """
     with pytest.raises(AppError) as raised:
-        _ = combine(op, [CombineEntry(node="root:r", value=1)], order=order)
+        _ = combine(
+            CombineSpec(op=op, order=order), [CombineEntry(node="root:r", value=1)]
+        )
     assert raised.value.code == ErrorCode.INVALID_INPUT

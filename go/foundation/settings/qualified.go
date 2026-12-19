@@ -45,7 +45,7 @@ func entriesAt(
 // restricts reports whether any node on any axis restricts the key.
 func restricts(perAxis [][]types.SettingsEntry) bool {
 	for _, entries := range perAxis {
-		if len(readRestriction(entries).order) > 0 {
+		if len(readRestriction(entries, false).order) > 0 {
 			return true
 		}
 	}
@@ -65,9 +65,9 @@ func omission(node types.SettingsNode, resource string) types.SettingsEntry {
 }
 
 // resolveQualified resolves one resource of a qualified intersection: it is in when
-// every restricting node holds it or a lock above guarantees it. Applied are the
-// restricting nodes with whether each holds it, Binding the ones that leave it out,
-// Shadowed the omissions a lock overrides.
+// every restricting node holds it or a lock (its own, or one above) guarantees it.
+// Applied are the restricting nodes with whether each holds it, Binding the ones that
+// leave it out, Shadowed the omissions a lock overrides.
 func resolveQualified(
 	spec *types.SettingsSpec, perAxis [][]types.SettingsEntry, resource string,
 ) types.SettingsResolved {
@@ -76,7 +76,7 @@ func resolveQualified(
 	var seen []types.SettingsNode
 
 	for _, entries := range perAxis {
-		seen = applyAxis(&res, entries, seen)
+		seen = applyAxis(&res, entries, spec.Lockable, seen)
 	}
 
 	res.Value = structpb.NewBoolValue(len(res.Binding) == 0)
@@ -87,9 +87,10 @@ func resolveQualified(
 // applyAxis records one axis's restricting nodes not seen on an earlier axis, and its
 // first lock on the resource when none binds yet; it returns the nodes seen so far.
 func applyAxis(
-	res *types.SettingsResolved, entries []types.SettingsEntry, seen []types.SettingsNode,
+	res *types.SettingsResolved, entries []types.SettingsEntry, lockable bool,
+	seen []types.SettingsNode,
 ) []types.SettingsNode {
-	restr := readRestriction(entries)
+	restr := readRestriction(entries, lockable)
 
 	for _, node := range restr.order {
 		if !slices.Contains(seen, node) {

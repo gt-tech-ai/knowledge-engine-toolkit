@@ -23,8 +23,15 @@ func NewKey[T any](name string, decode func(value *structpb.Value) (T, error)) K
 // Name is the key's name, for Engine.Resolve.
 func (k Key[T]) Name() string { return k.name }
 
-// Get reads resolved's value as T; a mistyped value is CodeInvalidInput.
+// Get reads resolved's value as T. A value resolved for another key, or a mistyped
+// value, is CodeInvalidInput.
 func (k Key[T]) Get(resolved *types.SettingsResolved) (T, error) {
+	if resolved.Key != k.name {
+		var zero T
+
+		return zero, refuseKey(k.name, "read a value resolved for "+resolved.Key)
+	}
+
 	return k.decode(resolved.Value)
 }
 

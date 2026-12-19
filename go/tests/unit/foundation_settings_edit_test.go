@@ -15,6 +15,9 @@ import (
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/mocks"
 )
 
+// stCaseOf labels a table case by its index.
+const stCaseOf = "case %d"
+
 // stCaller is the caller every edit check asks about.
 func stCaller() types.SettingsCaller { return types.SettingsCaller{ID: "caller"} }
 
@@ -107,7 +110,7 @@ func TestSettings_CanEditRefusesInFixedOrder(t *testing.T) {
 			stNum(1),
 		)
 		require.NoError(t, err, index)
-		assert.Equal(t, test.want, got, "case %d", index)
+		assert.Equal(t, test.want, got, stCaseOf, index)
 	}
 }
 
@@ -118,7 +121,9 @@ func TestSettings_CanEditRefusesInFixedOrder(t *testing.T) {
 //     retry and status from the code.
 //
 // What it tests:
-//   - Administers, Holds and Ancestors errors come back with their codes.
+//   - Administers, Holds and Ancestors errors come back with their codes, and the
+//     decision beside each is never allowed: a caller that reads the decision first
+//     still refuses.
 func TestSettings_CanEditPassesErrorsThrough(t *testing.T) {
 	t.Parallel()
 
@@ -144,8 +149,9 @@ func TestSettings_CanEditPassesErrorsThrough(t *testing.T) {
 				AnyTimes(),
 		})
 
-		_, err := world.engine.CanEdit(ctx, stCaller(), stS(), stLimit, "", stNum(1))
+		got, err := world.engine.CanEdit(ctx, stCaller(), stS(), stLimit, "", stNum(1))
 		assert.True(t, apperr.Is(err, apperr.CodeUnavailable), "case %d: %v", index, err)
+		assert.False(t, got.Allowed, stCaseOf, index)
 	}
 
 	ctrl := gomock.NewController(t)
@@ -156,8 +162,9 @@ func TestSettings_CanEditPassesErrorsThrough(t *testing.T) {
 		Return(nil, apperr.Timeout("slow"))
 
 	engine := settings.New(stRegistry(t), graph, mocks.NewMockSettingsEntries(ctrl))
-	_, err := engine.CanEdit(ctx, stCaller(), stS(), stLimit, "", stNum(1))
+	got, err := engine.CanEdit(ctx, stCaller(), stS(), stLimit, "", stNum(1))
 	assert.True(t, apperr.Is(err, apperr.CodeTimeout), "ancestors: %v", err)
+	assert.False(t, got.Allowed, "ancestors")
 }
 
 // mocks4Edit holds the Administers and Holds expectations a failing case arranges.
@@ -208,7 +215,7 @@ func TestSettings_CanEditAdmitsAMinRoleHolder(t *testing.T) {
 
 		got, err := world.engine.CanEdit(ctx, stCaller(), stS(), stLimit, "", stNum(1))
 		require.NoError(t, err, index)
-		assert.Equal(t, test.want, got, "case %d", index)
+		assert.Equal(t, test.want, got, stCaseOf, index)
 	}
 
 	world := stNew(t, nil)
@@ -386,4 +393,86 @@ func TestSettings_CheckValueRefusesALooserValue(t *testing.T) {
 
 	_, err = world.engine.CheckValue(ctx, space, stRegion, "", stNum(1))
 	assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), "codec: %v", err)
+}
+
+// TestSettings_CheckValueJudgesLocksAsTheFoldDoes tests that the value check and the
+// resolve agree on what a lock guarantees.
+//
+// Why this test is important:
+//   - A write the value check passes but the resolve then excludes claims a resource
+//     the node never gets; the check must judge each lock exactly as the fold does.
+//
+// What it tests:
+//   - The root restricts to m2 and m3 after a group locked m1 below it: a member's
+//     write of m1 is LOOSER_THAN_ANCESTOR by the root, and the member's resolve of m1
+//     is out, bound by the root.
+func TestSettings_CheckValueJudgesLocksAsTheFoldDoes(t *testing.T) {
+	t.Parallel()
+
+	world := stNew(t, map[string][]types.SettingsEntry{stAllowed: {
+		stEntry(stR(), stM2, stTrue(), false, ""),
+		stEntry(stR(), stM3, stTrue(), false, ""),
+		stEntry(stG1(), stM1, stTrue(), true, ""),
+	}})
+
+	got, err := world.engine.CheckValue(
+		context.Background(), stU(), stAllowed, stM1, stTrue(),
+	)
+	require.NoError(t, err)
+	assert.Equal(
+		t, stDecision(types.SettingsReasonLooserThanAncestor, stR(), stM1), got,
+	)
+
+	resolved := world.resolve(t, stAllowed, stM1)
+	assert.False(t, resolved.Value.GetBoolValue())
+	assert.Contains(t, resolved.Binding, stR())
+}
+
+// TestSettings_CheckValueNarrowsByEveryOperator tests the tighten-only check on the
+// strictest-lower and all operators, and over the registry default.
+//
+// Why this test is important:
+//   - The value check folds with the key's own operator; a check that only knew the
+//     ancestor order would pass a ceiling raised above its parent's, or a flag turned
+//     back on below a node that turned it off.
+//
+// What it tests:
+//   - Strictest lower: below a root ceiling of stMid, stTop is LOOSER_THAN_ANCESTOR By
+//     the root and stLow passes.
+//   - All: below a root that turned the flag off, true is LOOSER_THAN_ANCESTOR By the
+//     root and false passes.
+//   - With no ancestor entry the registry default is the base: a ceiling above it is
+//     LOOSER_THAN_ANCESTOR By the zero node, one below it passes.
+func TestSettings_CheckValueNarrowsByEveryOperator(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	root, zero := stR(), types.SettingsNode{Kind: "", ID: ""}
+	looser := types.SettingsReasonLooserThanAncestor
+	turnedOff := structpb.NewBoolValue(false)
+	set := stNew(t, map[string][]types.SettingsEntry{
+		stCeiling: {stEntry(root, "", stNum(stMid), false, "")},
+		stFlag:    {stEntry(root, "", turnedOff, false, "")},
+	})
+	unset := stNew(t, nil)
+
+	checks := []struct {
+		world *stWorld
+		value *structpb.Value
+		key   string
+		want  types.SettingsEditDecision
+	}{
+		{set, stNum(stTop), stCeiling, stDecision(looser, root, "")},
+		{set, stNum(stLow), stCeiling, stAllowedDecision()},
+		{set, stTrue(), stFlag, stDecision(looser, root, "")},
+		{set, turnedOff, stFlag, stAllowedDecision()},
+		{unset, stNum(stLow), stCeiling, stDecision(looser, zero, "")},
+		{unset, stNum(stSeven), stCeiling, stAllowedDecision()},
+	}
+
+	for _, check := range checks {
+		got, err := check.world.engine.CheckValue(ctx, stS(), check.key, "", check.value)
+		require.NoError(t, err, check.key)
+		assert.Equal(t, check.want, got, "%s %v", check.key, check.value)
+	}
 }

@@ -763,8 +763,9 @@ async def test_check_budget_caps_at_the_strictest_ceiling() -> None:
     **What it tests:**
       - org ``hard``, workspace ``soft`` and team t2 ``shadow`` ceilings over an
         exhausted hard org budget refuse with enforcement ``shadow`` and binding
-        ``org:-:monthly`` unchanged
-      - with no ceiling the refusal stays ``hard``; a ``hard`` ceiling caps nothing
+        ``org:-:monthly`` unchanged, carrying the ceiling ``shadow`` for the policy
+      - with no ceiling the refusal stays ``hard`` and carries none; a ``hard``
+        ceiling caps nothing
       - a stale binding is capped too; a malformed ceiling (``loud``) is none
     """
     exhausted = {_ORG_MONTHLY: {b"tokens": b"0", b"enforcement": b"hard"}}
@@ -778,12 +779,13 @@ async def test_check_budget_caps_at_the_strictest_ceiling() -> None:
     malformed = await _check_with_ceilings([b"loud", *none[1:]], exhausted)
     stale = await _check_with_ceilings([b"soft", *none[1:]], {}, {_TEAM_MONTHLY: b"hard"})
 
-    assert (capped.allowed, capped.binding, capped.enforcement) == (
+    assert (capped.allowed, capped.binding, capped.enforcement, capped.ceiling) == (
         False,
         "org:-:monthly",
         Enforcement.SHADOW,
+        Enforcement.SHADOW,
     )
-    assert uncapped.enforcement == Enforcement.HARD
+    assert (uncapped.enforcement, uncapped.ceiling) == (Enforcement.HARD, None)
     assert hard.enforcement == Enforcement.HARD
     assert malformed.enforcement == Enforcement.HARD
     assert (stale.reason, stale.enforcement) == ("limits_stale", Enforcement.SOFT)

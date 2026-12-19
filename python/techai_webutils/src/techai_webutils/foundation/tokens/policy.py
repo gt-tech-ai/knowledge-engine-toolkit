@@ -20,8 +20,11 @@ A ledger error is a raised ``check_budget`` *or* a decision whose reason is
 overrides the soft/hard default; ``shadow`` never rejects. With ``per_budget`` set, an
 exhausted budget uses the enforcement its owner stored on it
 (``BudgetDecision.enforcement``) when the decision carries one; ledger errors keep the
-policy's own. A rejection is a coded ``QuotaExceededError`` raised by the caller, before
-the model call.
+policy's own. Whatever level applies is then capped at the decision's enforcement
+ceiling (``BudgetDecision.ceiling``), with or without ``per_budget``: a ``shadow``
+ceiling on a node serves its calls even under a ``hard`` policy. A rejection is a coded
+``QuotaExceededError`` raised by the caller, before the model call, and the refusal
+records the level that refused (``refusing_enforcement``).
 """
 
 from __future__ import annotations
@@ -44,7 +47,9 @@ __all__ = [
     "Enforcement",
     "OnLedgerError",
     "Verdict",
+    "cap_enforcement",
     "decide",
+    "effective_enforcement",
     "refusing_enforcement",
 ]
 """``Enforcement`` is re-exported from core, so importers of this module keep working."""
@@ -105,6 +110,56 @@ class Verdict:
     ``ledger_error_fail_open`` or ``ledger_error_fail_closed``."""
 
 
+_STRICTNESS = {Enforcement.SHADOW: 0, Enforcement.SOFT: 1, Enforcement.HARD: 2}
+"""How strictly each level enforces: a ceiling caps a level that ranks above it."""
+
+
+def cap_enforcement(
+    own: Enforcement | None, ceiling: Enforcement | None
+) -> Enforcement | None:
+    """Return ``own`` capped at ``ceiling``: the looser of the two.
+
+    A ceiling only ever lowers an enforcement: ``None`` or ``hard`` caps nothing, and
+    ``None`` for ``own`` stays ``None``.
+
+    Args:
+        own: The level to cap.
+        ceiling: The strictest ceiling, or ``None``.
+
+    Returns:
+        The capped level.
+
+    """
+    if own is None or ceiling is None:
+        return own
+    return own if _STRICTNESS[own] <= _STRICTNESS[ceiling] else ceiling
+
+
+def effective_enforcement(policy: BudgetPolicy, decision: BudgetDecision) -> Enforcement:
+    """Return the level that judges an exhausted or stale ``decision``.
+
+    It is the budget's own level under ``per_budget`` when the decision carries one,
+    else the policy's, then capped at the decision's ceiling.
+
+    Args:
+        policy: The budget policy.
+        decision: The ledger's decision.
+
+    Returns:
+        The level that applies.
+
+    """
+    level = policy.enforcement
+    if policy.per_budget and decision.enforcement is not None:
+        level = decision.enforcement
+    if (
+        decision.ceiling is not None
+        and _STRICTNESS[decision.ceiling] < _STRICTNESS[level]
+    ):
+        return decision.ceiling
+    return level
+
+
 def decide(
     policy: BudgetPolicy, decision: BudgetDecision | None, error: Exception | None
 ) -> Verdict:
@@ -133,9 +188,7 @@ def decide(
         return Verdict(serve=False, would_exceed=False, reason="ledger_error_fail_closed")
     if decision.allowed:
         return Verdict(serve=True, would_exceed=False, reason=decision.reason)
-    level = policy.enforcement
-    if policy.per_budget and decision.enforcement is not None:
-        level = decision.enforcement
+    level = effective_enforcement(policy, decision)
     if decision.reason == LIMITS_STALE_REASON:
         return Verdict(
             serve=level is not Enforcement.HARD,
@@ -147,19 +200,24 @@ def decide(
     )
 
 
-def refusing_enforcement(decision: BudgetDecision | None) -> Enforcement | None:
-    """Return the enforcement a refusal records: the decision's, when it refuses.
+def refusing_enforcement(
+    policy: BudgetPolicy, decision: BudgetDecision | None
+) -> Enforcement | None:
+    """Return the enforcement a refusal records: the level that refused.
 
-    It is the budget's own level after any ceiling; ``shadow`` never refuses, so it,
-    like a decision with no level, records none.
+    It is ``effective_enforcement``, the one ``decide`` judged the call by; a ledger
+    error (no decision, or a failed-open one) refused by policy records none, and
+    ``shadow`` never refuses.
 
     Args:
+        policy: The budget policy that refused.
         decision: The budget decision that refused, or ``None`` when none was read.
 
     Returns:
         ``soft`` or ``hard``, else ``None``.
 
     """
-    if decision is None or decision.enforcement is Enforcement.SHADOW:
+    if decision is None or decision.reason == LEDGER_UNAVAILABLE_REASON:
         return None
-    return decision.enforcement
+    level = effective_enforcement(policy, decision)
+    return None if level is Enforcement.SHADOW else level

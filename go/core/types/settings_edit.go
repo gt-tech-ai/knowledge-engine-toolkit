@@ -11,7 +11,9 @@ type SettingsRole struct {
 
 // SettingsSet is the set-valued resolve of a resource-qualified key.
 type SettingsSet struct {
-	// Members are the resources in the result, each with its own provenance.
+	// Members are the resources in the result, each with its own provenance. Under
+	// Universe it is a partial listing: only the resources some entry names, while every
+	// other resource is in as well.
 	Members map[string]SettingsResolved
 
 	// Universe is true when nothing restricts the key: every resource is in.

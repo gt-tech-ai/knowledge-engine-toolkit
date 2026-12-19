@@ -1,6 +1,7 @@
 package unit_test
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,7 +25,8 @@ const (
 	stMember types.SettingsNodeKind = "member"
 	// stLimit is a lockable integer default on places.
 	stLimit = "k.limit"
-	// stCeiling is a strictest constraint (lower binds) on root, space and group.
+	// stCeiling is a tighten-only strictest constraint (lower binds) on root, space and
+	// group, defaulting to stLimitDefault.
 	stCeiling = "k.ceiling"
 	// stList is a union constraint over string sets.
 	stList = "k.list"
@@ -32,7 +34,7 @@ const (
 	stAllowed = "k.allowed"
 	// stRegion is a tighten-only strictest constraint with the ancestor order.
 	stRegion = "k.region"
-	// stFlag is an all constraint over booleans.
+	// stFlag is a tighten-only all constraint over booleans.
 	stFlag = "k.flag"
 	// stNote is a text default on people.
 	stNote = "k.note"
@@ -92,10 +94,11 @@ func stSpecs() []types.SettingsSpec {
 	ceiling := stSpec(
 		stCeiling,
 		types.SettingsConstraint,
-		settings.Integer(0, stLimitMax, stLimitMax),
+		settings.Integer(0, stLimitMax, stLimitDefault),
 	)
 
 	ceiling.Op, ceiling.Order = types.SettingsStrictest, types.SettingsOrderLower
+	ceiling.TightenOnly = true
 	ceiling.Nodes = []types.SettingsNodeKind{stRoot, stSpace, stGroup}
 
 	list := stSpec(stList, types.SettingsConstraint, settings.StringSet())
@@ -119,7 +122,8 @@ func stSpecs() []types.SettingsSpec {
 
 	flag := stSpec(stFlag, types.SettingsConstraint, settings.Bool(true))
 
-	flag.Op, flag.Nodes = types.SettingsAll, []types.SettingsNodeKind{
+	flag.Op, flag.TightenOnly = types.SettingsAll, true
+	flag.Nodes = []types.SettingsNodeKind{
 		stRoot,
 		stSpace,
 		stGroup,
@@ -160,38 +164,74 @@ func stBreak(name string, edit func(*types.SettingsSpec)) []types.SettingsSpec {
 	return specs
 }
 
+// stBroken is a broken copy of the valid set and the key its refusal must name.
+type stBroken struct {
+	key   string
+	specs []types.SettingsSpec
+}
+
+// stBroke is the valid set with the key named name changed by edit, expecting a
+// refusal naming that key.
+func stBroke(name string, edit func(*types.SettingsSpec)) stBroken {
+	return stBroken{key: name, specs: stBreak(name, edit)}
+}
+
+// stBrokenAxes are fixture axes that break a rule, by the axis the refusal must name.
+func stBrokenAxes() map[string][]types.SettingsAxis {
+	rootOnly, repeated, shared := stAxes(), stAxes(), stAxes()
+
+	rootOnly[1].ConstraintOnly = []types.SettingsNodeKind{stRoot}
+	repeated[1].Path = []types.SettingsNodeKind{stRoot, stGroup, stGroup}
+	shared[1].Path = []types.SettingsNodeKind{stRoot, stSpace, stMember}
+
+	return map[string][]types.SettingsAxis{
+		"constraint-only root": rootOnly,
+		"repeated kind":        repeated,
+		"kind beyond the root": shared,
+	}
+}
+
 // stBrokenDefaults are copies of the valid set whose default key breaks a rule.
-func stBrokenDefaults() map[string][]types.SettingsSpec {
-	return map[string][]types.SettingsSpec{
-		"default without axis": stBreak(
+func stBrokenDefaults() map[string]stBroken {
+	return map[string]stBroken{
+		"default without axis": stBroke(
 			stLimit,
 			func(s *types.SettingsSpec) { s.Axis = "" },
 		),
-		"default unknown axis": stBreak(
+		"default unknown axis": stBroke(
 			stLimit,
 			func(s *types.SettingsSpec) { s.Axis = stElsewhere },
 		),
-		"default constraint-only": stBreak(stLimit, func(s *types.SettingsSpec) {
+		"default constraint-only": stBroke(stLimit, func(s *types.SettingsSpec) {
 			s.Axis, s.Nodes = stPeople, []types.SettingsNodeKind{stGroup}
 		}),
-		"default foreign kind": stBreak(
+		"default foreign kind": stBroke(
 			stLimit,
 			func(s *types.SettingsSpec) { s.Nodes = []types.SettingsNodeKind{stMember} },
 		),
-		"default tighten-only": stBreak(
+		"default tighten-only": stBroke(
 			stLimit,
 			func(s *types.SettingsSpec) { s.TightenOnly = true },
 		),
-		"duplicate key": append(stSpecs(), stSpecs()[0]),
-		"no codec": stBreak(
+		"duplicate key": {key: stLimit, specs: append(stSpecs(), stSpecs()[0])},
+		"codec without default": stBroke(stFlag, func(s *types.SettingsSpec) {
+			codec := *s.Codec
+
+			codec.Default = nil
+			s.Codec = &codec
+		}),
+		"codec default refused": stBroke(stLimit, func(s *types.SettingsSpec) {
+			s.Codec = settings.Integer(0, stLimitMax, stLimitMax+1)
+		}),
+		"no codec": stBroke(
 			stFlag,
 			func(s *types.SettingsSpec) { s.Codec = nil },
 		),
-		"no name": stBreak(
+		"no name": {key: "", specs: stBreak(
 			stFlag,
 			func(s *types.SettingsSpec) { s.Name = "" },
-		),
-		"unknown key kind": stBreak(
+		)},
+		"unknown key kind": stBroke(
 			stFlag,
 			func(s *types.SettingsSpec) { s.Kind = "maybe" },
 		),
@@ -199,44 +239,44 @@ func stBrokenDefaults() map[string][]types.SettingsSpec {
 }
 
 // stBrokenConstraints are copies of the valid set whose constraint key breaks a rule.
-func stBrokenConstraints() map[string][]types.SettingsSpec {
-	return map[string][]types.SettingsSpec{
-		"constraint no operator": stBreak(
+func stBrokenConstraints() map[string]stBroken {
+	return map[string]stBroken{
+		"constraint no operator": stBroke(
 			stCeiling,
 			func(s *types.SettingsSpec) { s.Op = "" },
 		),
-		"constraint no nodes": stBreak(
+		"constraint no nodes": stBroke(
 			stCeiling,
 			func(s *types.SettingsSpec) { s.Nodes = nil },
 		),
-		"constraint unknown kind": stBreak(stCeiling, func(s *types.SettingsSpec) {
+		"constraint unknown kind": stBroke(stCeiling, func(s *types.SettingsSpec) {
 			s.Nodes = []types.SettingsNodeKind{stElsewhere}
 		}),
-		"constraint lockable": stBreak(
+		"constraint lockable": stBroke(
 			stCeiling,
 			func(s *types.SettingsSpec) { s.Lockable = true },
 		),
-		"union lockable": stBreak(stList, func(s *types.SettingsSpec) {
+		"union lockable": stBroke(stList, func(s *types.SettingsSpec) {
 			s.Lockable, s.ResourceKind = true, stResourceKind
 		}),
-		"union tighten-only": stBreak(
+		"union tighten-only": stBroke(
 			stList,
 			func(s *types.SettingsSpec) { s.TightenOnly = true },
 		),
-		"strictest no order": stBreak(
+		"strictest no order": stBroke(
 			stCeiling,
 			func(s *types.SettingsSpec) { s.Order = "" },
 		),
-		"unknown operator": stBreak(
+		"unknown operator": stBroke(
 			stCeiling,
 			func(s *types.SettingsSpec) { s.Op = "most" },
 		),
-		"holder role off key": stBreak(stCeiling, func(s *types.SettingsSpec) {
+		"holder role off key": stBroke(stCeiling, func(s *types.SettingsSpec) {
 			s.MinRoles = map[types.SettingsNodeKind]types.SettingsRole{
 				stMember: {Name: stWriter, AdmitsHolder: true},
 			}
 		}),
-		"role without name": stBreak(stCeiling, func(s *types.SettingsSpec) {
+		"role without name": stBroke(stCeiling, func(s *types.SettingsSpec) {
 			s.MinRoles = map[types.SettingsNodeKind]types.SettingsRole{
 				stRoot: {Name: "", AdmitsHolder: false},
 			}
@@ -254,6 +294,7 @@ func stBrokenConstraints() map[string][]types.SettingsSpec {
 //   - The valid fixture set builds and finds its keys and axes; an unknown key is
 //     CodeInvalidInput.
 //   - A default naming a subset of its axis path builds.
+//   - Spec returns a copy: changing its roles or nodes changes nothing in the registry.
 func TestSettings_RegistryFindsItsKeys(t *testing.T) {
 	t.Parallel()
 
@@ -276,6 +317,14 @@ func TestSettings_RegistryFindsItsKeys(t *testing.T) {
 
 	_, err = settings.NewRegistry(stAxes(), subset)
 	require.NoError(t, err, "a default may name a subset of its path")
+
+	spec.MinRoles[stSpace] = types.SettingsRole{Name: "", AdmitsHolder: false}
+	spec.Nodes = append(spec.Nodes, stMember)
+
+	again, err := reg.Spec(stLimit)
+	require.NoError(t, err)
+	assert.Equal(t, stWriter, again.MinRoles[stSpace].Name, "a copy, not the registry's")
+	assert.Empty(t, again.Nodes)
 }
 
 // TestSettings_RegistryRefusesIncompleteSpecs tests NewRegistry's axis discipline.
@@ -288,32 +337,37 @@ func TestSettings_RegistryFindsItsKeys(t *testing.T) {
 //   - Every broken copy (a default with no or an unknown axis, on a constraint-only or
 //     foreign kind, or tighten-only; a constraint with no operator, no nodes or an
 //     unknown kind; a lock outside a resource-qualified intersection; tighten-only on a
-//     union; strictest with no order; a duplicate; no codec; a holder role at a kind the
-//     key cannot be set at; an unknown key kind) is CodeInvalidInput.
-//   - An axis whose root is constraint-only is CodeInvalidInput naming the axis.
+//     union; strictest with no order; a duplicate; no codec, a codec with no default or
+//     a default its codec refuses; a holder role at a kind the key cannot be set at; an
+//     unknown key kind) is CodeInvalidInput naming the key.
+//   - An axis whose root is constraint-only, whose path repeats a kind, or that shares a
+//     kind other than the root with another axis is CodeInvalidInput naming the axis.
 func TestSettings_RegistryRefusesIncompleteSpecs(t *testing.T) {
 	t.Parallel()
 
-	for _, broken := range []map[string][]types.SettingsSpec{
+	for _, broken := range []map[string]stBroken{
 		stBrokenDefaults(), stBrokenConstraints(),
 	} {
-		for name, specs := range broken {
-			_, err := settings.NewRegistry(stAxes(), specs)
-			assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), "%s: %v", name, err)
+		for name, test := range broken {
+			_, err := settings.NewRegistry(stAxes(), test.specs)
+			require.Error(t, err, name)
+			assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), stNamedErr, name, err)
+			assert.Contains(t, err.Error(), "settings: key "+test.key+": ", name)
 		}
 	}
 
-	badAxes := stAxes()
-
-	badAxes[1].ConstraintOnly = []types.SettingsNodeKind{stRoot}
-
-	_, err := settings.NewRegistry(badAxes, stSpecs())
-	require.Error(t, err)
-	assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), "root: %v", err)
-	assert.Contains(t, err.Error(), stPeople)
+	for name, axes := range stBrokenAxes() {
+		_, err := settings.NewRegistry(axes, stSpecs())
+		require.Error(t, err, name)
+		assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), stNamedErr, name, err)
+		assert.Contains(t, err.Error(), "settings: axis "+stPeople+": ", name)
+	}
 }
 
 const (
+	// stNamedErr labels an error assertion by its case name.
+	stNamedErr = "%s: %v"
+
 	// stElsewhere names an axis or node kind no fixture declares.
 	stElsewhere = "elsewhere"
 
@@ -353,10 +407,10 @@ func stCodecCases(enum *types.SettingsCodec) []stCodecCase {
 
 	return []stCodecCase{
 		{settings.Integer(0, stLimitMax, 1), number(stInRange), []*structpb.Value{
-			number(stLimitMax + 1), number(stFraction), text("5"),
+			number(stLimitMax + 1), number(stFraction), text("5"), number(math.NaN()),
 		}},
 		{settings.Number(0, 1, 0), number(stHalf), []*structpb.Value{
-			number(stTwo), flag(true),
+			number(stTwo), flag(true), number(math.NaN()),
 		}},
 		{settings.Bool(false), flag(true), []*structpb.Value{number(1)}},
 		{enum, text(stHard), []*structpb.Value{text("loud")}},
@@ -373,9 +427,11 @@ func stCodecCases(enum *types.SettingsCodec) []stCodecCase {
 //
 // What it tests:
 //   - Integer, Number, Bool, Enum, Text and StringSet accept a valid value and refuse
-//     an out-of-bounds or mistyped one with CodeInvalidInput.
+//     an out-of-bounds or mistyped one (NaN for the number codecs) with
+//     CodeInvalidInput.
 //   - StringSet normalizes to a sorted list without duplicates; Enum and Bool order
 //     their values (false below true, enums by declared rank).
+//   - Combine refuses a spec with no codec with CodeInvalidInput, never a panic.
 func TestSettings_CodecsNormalizeAndRefuse(t *testing.T) {
 	t.Parallel()
 
@@ -390,7 +446,7 @@ func TestSettings_CodecsNormalizeAndRefuse(t *testing.T) {
 			assert.True(
 				t,
 				apperr.Is(err, apperr.CodeInvalidInput),
-				"%s: %v",
+				stNamedErr,
 				test.codec.Name,
 				err,
 			)
@@ -409,24 +465,66 @@ func TestSettings_CodecsNormalizeAndRefuse(t *testing.T) {
 		settings.Bool(true).
 			Compare(structpb.NewBoolValue(false), structpb.NewBoolValue(true)),
 	)
+
+	codecless := stSpec(stCeiling, types.SettingsConstraint, nil)
+
+	codecless.Op, codecless.Order = types.SettingsStrictest, types.SettingsOrderLower
+
+	_, err = settings.Combine(&codecless, nil)
+	assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), "no codec: %v", err)
 }
 
-// TestSettings_KeyReadsATypedValue tests a typed Key over a resolved value.
-//
-// Why this test is important:
-//   - Product code reads settings through typed keys; a mistyped stored value must
-//     surface as a coded error, not a zero value.
-//
-// What it tests:
-//   - An integer key reads a number value; a string value is CodeInvalidInput.
-func TestSettings_KeyReadsATypedValue(t *testing.T) {
-	t.Parallel()
+// stTypedRead is one typed accessor with a value it reads and one it refuses.
+type stTypedRead struct {
+	read func(value *structpb.Value) (any, error)
+	good *structpb.Value
+	bad  *structpb.Value
+	want any
+}
 
+// stTypedReads are the typed accessors, by name.
+func stTypedReads() map[string]stTypedRead {
+	return map[string]stTypedRead{
+		"int value": {
+			read: func(v *structpb.Value) (any, error) { return settings.IntValue(v) },
+			good: structpb.NewNumberValue(stSeven),
+			bad:  structpb.NewStringValue("7"),
+			want: int64(stSeven),
+		},
+		"float value": {
+			read: func(v *structpb.Value) (any, error) { return settings.FloatValue(v) },
+			good: structpb.NewNumberValue(stHalf),
+			bad:  structpb.NewBoolValue(true),
+			want: stHalf,
+		},
+		"bool value": {
+			read: func(v *structpb.Value) (any, error) { return settings.BoolValue(v) },
+			good: structpb.NewBoolValue(true),
+			bad:  structpb.NewNumberValue(1),
+			want: true,
+		},
+		"string value": {
+			read: func(v *structpb.Value) (any, error) { return settings.StringValue(v) },
+			good: structpb.NewStringValue(stItemA),
+			bad:  structpb.NewNumberValue(1),
+			want: stItemA,
+		},
+		"strings value": {
+			read: func(v *structpb.Value) (any, error) { return settings.StringsValue(v) },
+			good: stStrings(stItemA),
+			bad:  structpb.NewStringValue(stItemA),
+			want: []string{stItemA},
+		},
+	}
+}
+
+// stResolvedFor is a resolved value of key with no provenance.
+func stResolvedFor(key string, value *structpb.Value) types.SettingsResolved {
 	none := types.SettingsNode{Kind: "", ID: ""}
-	key := settings.NewKey(stLimit, settings.IntValue)
-	resolved := types.SettingsResolved{
-		Value:    structpb.NewNumberValue(stSeven),
-		Key:      stLimit,
+
+	return types.SettingsResolved{
+		Value:    value,
+		Key:      key,
 		Resource: "",
 		Shadowed: nil,
 		Applied:  nil,
@@ -435,14 +533,47 @@ func TestSettings_KeyReadsATypedValue(t *testing.T) {
 		Source:   none,
 		LockedBy: none,
 	}
+}
 
-	got, err := key.Get(&resolved)
+// TestSettings_KeyReadsATypedValue tests a typed Key over a resolved value.
+//
+// Why this test is important:
+//   - Product code reads settings through typed keys; a mistyped stored value, or a
+//     value resolved for another key, must surface as a coded error, not a zero value
+//     or another key's setting.
+//
+// What it tests:
+//   - Key.Name is the key's name; an integer key reads its own number value.
+//   - Key.Get on a value resolved for another key is CodeInvalidInput naming both keys.
+//   - Every typed accessor reads its own kind and refuses another with CodeInvalidInput.
+func TestSettings_KeyReadsATypedValue(t *testing.T) {
+	t.Parallel()
+
+	key := settings.NewKey(stLimit, settings.IntValue)
+	assert.Equal(t, stLimit, key.Name())
+
+	own := stResolvedFor(stLimit, structpb.NewNumberValue(stSeven))
+
+	got, err := key.Get(&own)
 	require.NoError(t, err)
 	assert.Equal(t, int64(stSeven), got)
 
-	resolved.Value = structpb.NewStringValue("7")
-	_, err = key.Get(&resolved)
-	assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), "mistyped: %v", err)
+	other := stResolvedFor(stCeiling, structpb.NewNumberValue(stSeven))
+
+	_, err = key.Get(&other)
+	require.Error(t, err)
+	assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), "other key: %v", err)
+	assert.Contains(t, err.Error(), stLimit)
+	assert.Contains(t, err.Error(), stCeiling)
+
+	for name, test := range stTypedReads() {
+		value, err := test.read(test.good)
+		require.NoError(t, err, name)
+		assert.Equal(t, test.want, value, name)
+
+		_, err = test.read(test.bad)
+		assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), stNamedErr, name, err)
+	}
 }
 
 // stStrings builds a list value of strings.

@@ -183,7 +183,8 @@ func (w *stWorld) resolve(t *testing.T, key, resource string) types.SettingsReso
 //   - A lock at the root wins, names LockedBy, and shadows the entry below it.
 //   - A lock-only entry locks the registry default.
 //   - No entry gives the codec default with the zero Source.
-//   - A constraint-only node on the path is skipped even when the store returns it.
+//   - The default walk never asks the store for a constraint-only node: a group entry
+//     on the people path, which the store would return if asked, does not win.
 func TestSettings_ResolveDefaultWalksTheAxis(t *testing.T) {
 	t.Parallel()
 
@@ -279,7 +280,7 @@ func TestSettings_ResolveConstraintFoldsEveryValue(t *testing.T) {
 	assert.Equal(t, []types.SettingsNode{stR()}, region.Binding)
 
 	none := stNew(t, nil).resolve(t, stCeiling, "")
-	assert.InDelta(t, stLimitMax, none.Value.GetNumberValue(), 0)
+	assert.InDelta(t, stLimitDefault, none.Value.GetNumberValue(), 0)
 	assert.Empty(t, none.Binding)
 }
 
@@ -463,6 +464,59 @@ func TestSettings_ResolveQualifiedSetsHoldTheirMembers(t *testing.T) {
 	assert.ElementsMatch(t, []string{stM1, stM2}, keysOf(set.Members))
 	assert.False(t, denied.resolve(t, stDenied, stM3).Value.GetBoolValue())
 	assert.True(t, denied.resolve(t, stDenied, stM2).Value.GetBoolValue())
+}
+
+// TestSettings_ResolveLeavesTheStoresReplyAlone tests what Resolve does with the
+// slices its collaborators return.
+//
+// Why this test is important:
+//   - A consumer's graph or store may answer from a cached slice; an engine that
+//     filters or sorts it in place corrupts the next request's answer.
+//   - A graph and a registry that disagree on an axis name must fail loudly, not
+//     resolve everything to registry defaults.
+//
+// What it tests:
+//   - A store reply out of order and naming a node the engine did not ask for
+//     resolves as if filtered and ordered, and the reply is unchanged afterwards.
+//   - An axis name the registry does not declare is CodeInternal.
+func TestSettings_ResolveLeavesTheStoresReplyAlone(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	reply := []types.SettingsEntry{
+		stEntry(stG1(), "", structpb.NewStringValue("group"), false, ""),
+		stEntry(stU(), "", structpb.NewStringValue("member"), false, ""),
+		stEntry(stR(), "", structpb.NewStringValue("root"), false, ""),
+	}
+	before := slices.Clone(reply)
+
+	ctrl := gomock.NewController(t)
+	graph := mocks.NewMockSettingsGraph(ctrl)
+	store := mocks.NewMockSettingsEntries(ctrl)
+
+	graph.EXPECT().
+		Applicable(gomock.Any(), gomock.Any()).
+		Return(stApplicable(), nil).
+		Times(1)
+	store.EXPECT().
+		At(gomock.Any(), gomock.Any(), stNote, "").
+		Return(reply, nil).
+		Times(1)
+
+	engine := settings.New(stRegistry(t), graph, store)
+	got, err := engine.Resolve(ctx, stRequest(), stNote, "")
+	require.NoError(t, err)
+	assert.Equal(t, "member", got.Value.GetStringValue())
+	assert.Equal(t, stU(), got.Source)
+	assert.Equal(t, before, reply)
+
+	graph.EXPECT().
+		Applicable(gomock.Any(), gomock.Any()).
+		Return(map[string][]types.SettingsNode{stElsewhere: {stR()}}, nil).
+		Times(1)
+
+	_, err = engine.Resolve(ctx, stRequest(), stNote, "")
+	assert.True(t, apperr.Is(err, apperr.CodeInternal), "unknown axis: %v", err)
 }
 
 // keysOf lists a map's keys.

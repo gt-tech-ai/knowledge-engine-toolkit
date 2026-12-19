@@ -406,7 +406,7 @@ class TokenAccountingProxy:
         binding = decision.binding if decision is not None else ""
         resets_at = decision.resets_at if decision is not None else None
         await self._record_refusal(
-            scope, verdict.reason, binding, refusing_enforcement(decision)
+            scope, verdict.reason, binding, refusing_enforcement(self._policy, decision)
         )
         where = describe_binding(binding, scope.org_id)
         msg = (

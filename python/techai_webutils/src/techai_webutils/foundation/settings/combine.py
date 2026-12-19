@@ -44,6 +44,27 @@ class CombineEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class CombineSpec:
+    """The part of a constraint key's spec the fold reads, as Go's ``SettingsSpec``.
+
+    Attributes:
+        op: ``strictest``, ``union``, ``intersection`` or ``all``.
+        order: For ``strictest``: ``lower``, ``higher`` or ``ancestor``.
+        ranks: Orders string values lowest first (an enum); others compare naturally,
+            ``False`` below ``True``.
+        resource_kind: Set for a resource-qualified key.
+        lockable: Whether locked entries count as locks (a lockable key).
+
+    """
+
+    op: str
+    order: str | None = None
+    ranks: Sequence[str] | None = None
+    resource_kind: str = ""
+    lockable: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class Combined:
     """The fold of a key's entries.
 
@@ -63,49 +84,42 @@ class Combined:
 _NO_VALUE = Combined(value=None)
 
 
-def combine(
-    op: str,
-    entries: Sequence[CombineEntry],
-    *,
-    order: str | None = None,
-    ranks: Sequence[str] | None = None,
-    resource_kind: str = "",
-) -> Combined:
+def combine(spec: CombineSpec, entries: Sequence[CombineEntry]) -> Combined:
     """Fold a constraint key's entries, root first, by its operator.
 
     Entries with no value are skipped, except on a resource-qualified intersection,
     where a node restricts when it holds at least one resource, a resource is in when
-    every restricting node holds it or a lock on it earlier in the entries guarantees
-    it, and no restricting node is the universe. ``strictest`` binds every entry equal
+    every restricting node holds it or a lock guarantees it there (the node's own lock,
+    or one earlier in the entries; locks count only when ``spec.lockable``), and no
+    restricting node is the universe. ``strictest`` binds every entry equal
     to the result, except the ancestor order, where the first non-empty value binds;
     ``union`` binds every non-empty set, ``intersection`` every set, ``all`` its false
     values (or every value when none is false).
 
     Args:
-        op: ``strictest``, ``union``, ``intersection`` or ``all``.
+        spec: The key's operator, order, ranks, resource kind and lockability.
         entries: The applicable entries, root first.
-        order: For ``strictest``: ``lower``, ``higher`` or ``ancestor``.
-        ranks: Orders string values lowest first (an enum); others compare naturally,
-            ``False`` below ``True``.
-        resource_kind: Set for a resource-qualified key.
 
     Returns:
         The folded value, universe flag and binding indexes.
 
     Raises:
-        InvalidInputError: On an unknown operator, or ``strictest`` with no valid order.
+        InvalidInputError: On an unknown operator, ``strictest`` with no valid order, or
+            a string value outside ``ranks``.
 
     """
-    qualified = bool(resource_kind)
-    if op == _STRICTEST:
-        return _strictest(entries, order, ranks)
-    if op == _UNION:
+    qualified = bool(spec.resource_kind)
+    if spec.op == _STRICTEST:
+        return _strictest(entries, spec.order, spec.ranks)
+    if spec.op == _UNION:
         return _qualified_union(entries) if qualified else _union(entries)
-    if op == _INTERSECTION:
-        return _qualified_intersection(entries) if qualified else _intersection(entries)
-    if op == _ALL:
+    if spec.op == _INTERSECTION:
+        if qualified:
+            return _qualified_intersection(entries, lockable=spec.lockable)
+        return _intersection(entries)
+    if spec.op == _ALL:
         return _all(entries)
-    msg = f"settings: unknown operator {op}"
+    msg = f"settings: unknown operator {spec.op}"
     raise InvalidInputError(msg)
 
 
@@ -133,8 +147,14 @@ def _rank(value: object, ranks: Sequence[str] | None) -> tuple[float, str]:
     Returns:
         A key that sorts values in the key's order.
 
+    Raises:
+        InvalidInputError: When ``value`` is a string outside ``ranks``.
+
     """
     if ranks is not None and isinstance(value, str):
+        if value not in ranks:
+            msg = f"settings: value {value!r} is not one of {', '.join(ranks)}"
+            raise InvalidInputError(msg)
         return (float(ranks.index(value)), "")
     if isinstance(value, bool | int | float):
         return (float(value), "")
@@ -204,7 +224,9 @@ def _qualified_union(entries: Sequence[CombineEntry]) -> Combined:
     return Combined(value=sorted({entries[i].resource for i in binding}), binding=binding)
 
 
-def _qualified_intersection(entries: Sequence[CombineEntry]) -> Combined:
+def _qualified_intersection(
+    entries: Sequence[CombineEntry], *, lockable: bool
+) -> Combined:
     first: dict[str, int] = {}
     holds: dict[str, set[str]] = {}
     locks: dict[str, list[tuple[str, int]]] = {}
@@ -214,19 +236,21 @@ def _qualified_intersection(entries: Sequence[CombineEntry]) -> Combined:
         _ = first.setdefault(entry.node, i)
         if not entry.resource:
             continue
-        if entry.locked:
+        if entry.locked and lockable:
             locks.setdefault(entry.resource, []).append((entry.node, i))
         if entry.value is not None:
             holds.setdefault(entry.node, set()).add(entry.resource)
             binding.append(i)
-        if (entry.locked or entry.value is not None) and entry.resource not in resources:
+        if (
+            (entry.locked and lockable) or entry.value is not None
+        ) and entry.resource not in resources:
             resources.append(entry.resource)
     if not holds:
         return Combined(value=None, universe=True)
 
     def guaranteed(resource: str, node: str) -> bool:
         return any(
-            lock_node != node and index < first[node]
+            lock_node == node or index < first[node]
             for lock_node, index in locks.get(resource, [])
         )
 

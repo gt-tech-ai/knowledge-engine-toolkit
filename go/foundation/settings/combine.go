@@ -5,6 +5,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/types"
 )
 
@@ -33,18 +34,22 @@ func noValue() Combined {
 // guarantees it, and no restricting node is the universe. Strictest binds every entry
 // equal to the result, except the ancestor order, where the first non-empty value
 // binds; union binds every non-empty set, intersection every set, all its false values
-// (or every value when none is false). An unknown operator, or strictest with no valid
-// order, is CodeInvalidInput.
+// (or every value when none is false). Locks count only on a Lockable spec; a lock on a
+// resource guarantees it at its own node and at every node whose first entry comes
+// after it. A spec with no codec, an unknown operator, strictest with no valid order,
+// or an entry value the codec refuses (a stored enum value no longer declared, NaN) is
+// CodeInvalidInput.
 func Combine(spec *types.SettingsSpec, entries []types.SettingsEntry) (Combined, error) {
+	err := combinable(spec, entries)
+	if err != nil {
+		return noValue(), err
+	}
+
 	qualified := spec.ResourceKind != ""
 
 	switch spec.Op {
 	case types.SettingsStrictest:
-		if !slices.Contains(orders(), spec.Order) {
-			return noValue(), refuseKey(spec.Name, "strictest needs an order")
-		}
-
-		return strictest(spec, entries), nil
+		return ordered(spec, entries)
 	case types.SettingsUnion:
 		if qualified {
 			return qualifiedUnion(entries), nil
@@ -53,7 +58,7 @@ func Combine(spec *types.SettingsSpec, entries []types.SettingsEntry) (Combined,
 		return union(entries), nil
 	case types.SettingsIntersection:
 		if qualified {
-			return qualifiedIntersection(entries), nil
+			return qualifiedIntersection(entries, spec.Lockable), nil
 		}
 
 		return intersection(entries), nil
@@ -62,6 +67,30 @@ func Combine(spec *types.SettingsSpec, entries []types.SettingsEntry) (Combined,
 	default:
 		return noValue(), refuseKey(spec.Name, "unknown operator "+string(spec.Op))
 	}
+}
+
+// combinable refuses a spec with no codec, and an entry value the key's codec does not
+// accept: a fold over a value the registry no longer declares would rank it
+// arbitrarily.
+func combinable(spec *types.SettingsSpec, entries []types.SettingsEntry) error {
+	if spec.Codec == nil {
+		return refuseKey(spec.Name, "needs a codec")
+	}
+
+	for at := range entries {
+		if entries[at].Value == nil {
+			continue
+		}
+
+		_, err := spec.Codec.Normalize(entries[at].Value)
+		if err != nil {
+			return apperr.Wrap(
+				err, apperr.CodeInvalidInput, "settings: key "+spec.Name+" stored value",
+			)
+		}
+	}
+
+	return nil
 }
 
 // valued are the indexes of the entries that carry a value.
@@ -89,6 +118,15 @@ func isEmpty(value *structpb.Value) bool {
 	default:
 		return false
 	}
+}
+
+// ordered folds a strictest key, refusing one with no valid order.
+func ordered(spec *types.SettingsSpec, entries []types.SettingsEntry) (Combined, error) {
+	if !slices.Contains(orders(), spec.Order) {
+		return noValue(), refuseKey(spec.Name, "strictest needs an order")
+	}
+
+	return strictest(spec, entries), nil
 }
 
 // strictest keeps the strictest value by the key's order.
@@ -239,9 +277,10 @@ func qualifiedUnion(entries []types.SettingsEntry) Combined {
 	return Combined{Value: stringList(names), Binding: binding, Universe: false}
 }
 
-// qualifiedIntersection folds a resource-qualified intersection over its resources.
-func qualifiedIntersection(entries []types.SettingsEntry) Combined {
-	restr := readRestriction(entries)
+// qualifiedIntersection folds a resource-qualified intersection over its resources;
+// locks count only when lockable.
+func qualifiedIntersection(entries []types.SettingsEntry, lockable bool) Combined {
+	restr := readRestriction(entries, lockable)
 	if len(restr.order) == 0 {
 		return Combined{Value: nil, Binding: nil, Universe: true}
 	}
@@ -281,10 +320,13 @@ type restriction struct {
 
 	// binding are the indexes of the restricting entries.
 	binding []int
+
+	// lockable says whether locked entries count as locks.
+	lockable bool
 }
 
-// readRestriction indexes entries by node, resource and lock.
-func readRestriction(entries []types.SettingsEntry) *restriction {
+// readRestriction indexes entries by node, resource and, when lockable, lock.
+func readRestriction(entries []types.SettingsEntry, lockable bool) *restriction {
 	restr := &restriction{
 		holds:     map[types.SettingsNode]map[string]int{},
 		first:     map[types.SettingsNode]int{},
@@ -292,6 +334,7 @@ func readRestriction(entries []types.SettingsEntry) *restriction {
 		order:     nil,
 		resources: nil,
 		binding:   nil,
+		lockable:  lockable,
 	}
 
 	for at := range entries {
@@ -311,7 +354,7 @@ func (r *restriction) add(entry *types.SettingsEntry, index int) {
 		return
 	}
 
-	if entry.Locked {
+	if entry.Locked && r.lockable {
 		r.locks[entry.Resource] = append(
 			r.locks[entry.Resource], lockAt{node: entry.Node, index: index},
 		)
@@ -344,11 +387,11 @@ func (r *restriction) addResource(resource string) {
 	}
 }
 
-// guaranteed reports whether a lock on resource at another node comes before node's
-// first entry.
+// guaranteed reports whether a lock keeps resource in at node: node's own lock, or a
+// lock at another node that comes before node's first entry (above it on the axis).
 func (r *restriction) guaranteed(resource string, node types.SettingsNode) bool {
 	for _, lock := range r.locks[resource] {
-		if lock.node != node && lock.index < r.first[node] {
+		if lock.node == node || lock.index < r.first[node] {
 			return true
 		}
 	}

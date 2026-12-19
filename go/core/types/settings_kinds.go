@@ -35,6 +35,7 @@ const (
 	// SettingsOrderHigher keeps the highest value by the codec's Compare.
 	SettingsOrderHigher SettingsOrder = "higher"
 	// SettingsOrderAncestor treats the empty value as loosest and every other value as
-	// equally strict; between two different ones the first, nearest the root, binds.
+	// equally strict: the first non-empty value, nearest the root, binds, whether a
+	// later one equals it or not.
 	SettingsOrderAncestor SettingsOrder = "ancestor"
 )

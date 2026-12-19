@@ -567,7 +567,8 @@ async def test_hard_refusal_is_counted_and_recorded_before_it_raises() -> None:
     **What it tests:**
       - ``ai_budget_would_exceed_total`` rises by 1 with ``outcome="refused"`` and the
         reason, and ``QuotaExceededError`` is raised
-      - ``record_refusal`` is awaited once with the scope, step, reason and binding
+      - ``record_refusal`` is awaited once with the scope, step, reason, binding and the
+        level that refused: the policy's ``hard``, though the budget stores none
       - a ``record_refusal`` that raises changes neither the count nor the error
       - the error names the exhausted scope and period, not the org: a workspace cap
         that read "budget exhausted for organization" sent admins to the wrong budget
@@ -608,7 +609,7 @@ async def test_hard_refusal_is_counted_and_recorded_before_it_raises() -> None:
         ).assert_called_once_with,
     )(1.0, org="org-1", outcome="refused", reason="budget_exhausted")
     cast("MagicMock", cast("AsyncMock", ledger.record_refusal).assert_awaited_once_with)(
-        _SCOPE, "generate", "budget_exhausted", "workspace:ws-1:monthly", None
+        _SCOPE, "generate", "budget_exhausted", "workspace:ws-1:monthly", Enforcement.HARD
     )
     cast("MagicMock", cast("AsyncMock", inner.complete).assert_not_awaited)()
 

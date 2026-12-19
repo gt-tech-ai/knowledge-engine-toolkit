@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
@@ -49,7 +50,8 @@ func NewRegistry(
 	return reg, nil
 }
 
-// Spec returns the key named name; an unknown name is CodeInvalidInput.
+// Spec returns a copy of the key named name: changing its nodes or roles changes
+// nothing the registry resolves. An unknown name is CodeInvalidInput.
 func (r *Registry) Spec(name string) (types.SettingsSpec, error) {
 	var zero types.SettingsSpec
 
@@ -58,7 +60,18 @@ func (r *Registry) Spec(name string) (types.SettingsSpec, error) {
 		return zero, err
 	}
 
-	return *spec, nil
+	return copySpec(spec), nil
+}
+
+// copySpec is spec with its own nodes and roles; the codec is shared, being functions
+// and an immutable default.
+func copySpec(spec *types.SettingsSpec) types.SettingsSpec {
+	out := *spec
+
+	out.Nodes = slices.Clone(spec.Nodes)
+	out.MinRoles = maps.Clone(spec.MinRoles)
+
+	return out
 }
 
 // Axis returns the axis named name.
@@ -99,6 +112,11 @@ func (r *Registry) addAxis(axis *types.SettingsAxis) error {
 		return refuseAxis(axis.Name, "declared twice")
 	}
 
+	err := r.checkPath(axis)
+	if err != nil {
+		return err
+	}
+
 	for _, kind := range axis.ConstraintOnly {
 		if !axis.Holds(kind) {
 			return refuseAxis(
@@ -118,6 +136,40 @@ func (r *Registry) addAxis(axis *types.SettingsAxis) error {
 	return nil
 }
 
+// checkPath refuses a kind repeated in axis's path, and a kind another axis also
+// holds unless it is the root of both: only a shared root keeps every axis a chain the
+// resolver can order by depth.
+func (r *Registry) checkPath(axis *types.SettingsAxis) error {
+	for depth, kind := range axis.Path {
+		if slices.Index(axis.Path, kind) != depth {
+			return refuseAxis(axis.Name, "kind "+string(kind)+" is repeated in the path")
+		}
+
+		if other, ok := r.sharing(kind, depth); ok {
+			return refuseAxis(
+				axis.Name, "kind "+string(kind)+" is on axis "+other+" too; only a root",
+			)
+		}
+	}
+
+	return nil
+}
+
+// sharing names an axis already declared that holds kind, unless kind is the root of
+// both (depth 0 here and there).
+func (r *Registry) sharing(kind types.SettingsNodeKind, depth int) (string, bool) {
+	for at := range r.axes {
+		other := &r.axes[at]
+
+		found := slices.Index(other.Path, kind)
+		if found > 0 || (found == 0 && depth > 0) {
+			return other.Name, true
+		}
+	}
+
+	return "", false
+}
+
 // addSpec validates one key and adds a copy of it.
 func (r *Registry) addSpec(spec *types.SettingsSpec) error {
 	err := r.checkSpec(spec)
@@ -125,16 +177,15 @@ func (r *Registry) addSpec(spec *types.SettingsSpec) error {
 		return err
 	}
 
-	stored := *spec
+	stored := copySpec(spec)
 
-	stored.Nodes = slices.Clone(spec.Nodes)
 	r.specs[spec.Name] = &stored
 
 	return nil
 }
 
-// checkSpec holds one key to every rule: a name, a codec, one declaration, its kind's
-// rules and its roles.
+// checkSpec holds one key to every rule: a name, a codec with a valid default, one
+// declaration, its kind's rules and its roles.
 func (r *Registry) checkSpec(spec *types.SettingsSpec) error {
 	switch {
 	case spec.Name == "":
@@ -148,12 +199,33 @@ func (r *Registry) checkSpec(spec *types.SettingsSpec) error {
 		return refuseKey(spec.Name, "declared twice")
 	}
 
-	err := r.checkKind(spec)
+	err := checkCodecDefault(spec)
+	if err != nil {
+		return err
+	}
+
+	err = r.checkKind(spec)
 	if err != nil {
 		return err
 	}
 
 	return r.checkRoles(spec)
+}
+
+// checkCodecDefault refuses a codec with no default, or a default its own Normalize
+// refuses: the default is what a key with no entry resolves to and what a tighten-only
+// check folds against, so it must be a value the key accepts.
+func checkCodecDefault(spec *types.SettingsSpec) error {
+	if spec.Codec.Default == nil {
+		return refuseKey(spec.Name, "the codec needs a default")
+	}
+
+	_, err := spec.Codec.Normalize(spec.Codec.Default)
+	if err != nil {
+		return refuseKey(spec.Name, "the codec default is refused: "+err.Error())
+	}
+
+	return nil
 }
 
 // checkKind holds a key to the rules of its kind.

@@ -323,10 +323,14 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `<prefix>:p:{org}:{level}:{id}`, field `ceiling` (`shadow`, `soft` or `hard`). `check_budget`
   reads it in the limits pipeline, and `admit` on a refusal, on the scope's nodes plus a team
   node for every team in `UsageScope.team_ids` (a caller is bound by each of its teams though
-  only `team_id` is charged). The strictest ceiling caps the decision's `enforcement` after the
-  deciding limit is chosen, stale ones included, so `binding` is unchanged; a missing or unknown
-  value is no ceiling and `hard` caps nothing. An unreadable ceiling on `admit` leaves the
-  refusal uncapped, the stricter answer.
+  only `team_id` is charged). The strictest ceiling caps the decision's stored `enforcement`
+  after the deciding limit is chosen, stale ones included, so `binding` is unchanged, and rides
+  on the decision as `BudgetDecision.ceiling`: the budget policy (`foundation/tokens/policy`)
+  caps whatever level it applies at it, the policy's own or, under `per_budget`, the
+  budget's, and a refusal records that capped level. A missing or unknown value is no ceiling
+  and `hard` caps nothing. An unreadable ceiling on `admit` leaves the refusal uncapped, the
+  stricter answer. `team_ids` only ever loosens, so the consumer derives it on the server
+  from the authenticated caller's memberships, never from request input.
   The key layout replaced the earlier per-window counters (`TokenLedgerConfig.window` is gone):
   counters start from zero at the first deploy, and the durable ledger's owner rebuilds them.
 - **Python — audit proxy.** `clients/decorators/audit_proxy.AuditProxy` runs the input
@@ -857,7 +861,7 @@ once, so a key that breaks a rule fails at generation or boot with `INVALID_INPU
   ancestors would narrow, naming the binding ancestor.
 
 `Combine` is the fold alone. Python's `techai_webutils.foundation.settings.combine` folds the
-same way, for hot-path readers that receive entries a resolver already gathered;
+same way, under a `CombineSpec` that carries the spec fields the fold reads, for hot-path readers that receive entries a resolver already gathered;
 `testdata/settings/combine_vectors.json` drives both suites. The Redis token ledger's enforcement
 ceiling is one such reader (a `strictest` constraint, order `lower`, over `shadow < soft < hard`).
 

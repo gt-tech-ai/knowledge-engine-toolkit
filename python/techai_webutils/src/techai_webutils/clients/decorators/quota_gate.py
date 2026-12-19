@@ -86,7 +86,7 @@ async def admit_or_raise(
         scope,
         step,
         (verdict.reason, binding),
-        refusing_enforcement(decision),
+        refusing_enforcement(policy, decision),
     )
     msg = f"AI request quota exceeded for {describe_binding(binding, scope.org_id)}"
     raise QuotaExceededError(

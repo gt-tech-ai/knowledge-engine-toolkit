@@ -27,10 +27,12 @@ workspace and user (``team:<id>``, ``workspace:<id>``, ``user:<id>``):
   owner. ``check_budget`` reads it in the limits pipeline and ``admit`` on a refusal, on
   the scope's nodes and on a team node for every team in ``UsageScope.team_ids`` (the
   caller is bound by each of its teams though only ``team_id`` is charged). The
-  strictest ceiling (``shadow`` < ``soft`` < ``hard``) caps the decision's
-  ``enforcement`` after the deciding limit is chosen, so ``binding`` is unchanged; a
-  missing or unknown value is no ceiling, ``hard`` caps nothing, and an unreadable
-  ceiling on ``admit`` leaves the refusal uncapped.
+  strictest ceiling (``shadow`` < ``soft`` < ``hard``) caps the decision's stored
+  ``enforcement`` after the deciding limit is chosen, so ``binding`` is unchanged, and
+  rides on the decision as ``ceiling``, where the budget policy caps whatever level it
+  applies; a missing or unknown value is no ceiling, ``hard`` caps nothing, and an
+  unreadable ceiling on ``admit`` leaves the refusal uncapped. ``team_ids`` only
+  loosens, so it must come from the caller's own memberships, never request input.
 - **Request counters** — ``<prefix>:r:{org}:{level}:{id}:{minute}``, one ``INCR`` per
   ``admit`` at each node that has an ``rpm``, expiring after 120 s.
 - **Usage stream** — ``TokenLedgerConfig.stream``; one entry per record with the fields

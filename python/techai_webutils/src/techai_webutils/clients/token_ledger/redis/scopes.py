@@ -85,7 +85,9 @@ def ceiling_nodes(scope: UsageScope) -> list[ScopeNode]:
 
     They are ``scope_nodes`` plus a team node for every team in ``scope.team_ids``,
     each node once: a call is bound by the ceiling of every team its caller belongs to,
-    though it charges only one.
+    though it charges only one. A team node sits under ``scope.org_id``, so a team of
+    another organization is never read; ``team_ids`` itself is trusted, and must come
+    from the caller's own memberships (see ``UsageScope.team_ids``).
 
     Args:
         scope: Who the call is charged to, with every team of the caller.
