@@ -4,6 +4,28 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.112] - 2026-12-19
+
+### Added
+
+- Go: `foundation/settings` codecs `IntegerSet(minimum, maximum)`, a set of whole numbers
+  normalized to an ascending list without duplicates (default the empty set), and
+  `OptionalBool()`, a boolean that may be unset (default null; null orders below false). Typed
+  readers `IntsValue` (`[]int64`) and `OptionalBoolValue` (`*bool`, nil when unset).
+- Python (`techai-webutils` 0.26.0): `foundation.settings.combine` folds sets of numbers as
+  well as strings.
+
+### Fixed
+
+- Go and Python folded a `union` or `intersection` over numbers differently (Go read each
+  number as an empty string, Python as its text). Both now order numbers by value and strings
+  by text; string sets fold as before. New cases in `testdata/settings/combine_vectors.json`
+  pin it.
+- Go: a null entry value is no value. The default walk, the folds and `CheckValue` skip it
+  (a null write is a clear), as Python already did, so it neither shadows an ancestor's value
+  nor binds; a null under any codec is no longer refused as a stored value. A whole-number
+  zero is stored and folded as `0`, never `-0`, matching Python.
+
 ## [0.0.111] - 2026-12-18
 
 ### Added

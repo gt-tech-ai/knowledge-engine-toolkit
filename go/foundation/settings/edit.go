@@ -84,7 +84,8 @@ func (e *Engine) CanEdit(
 // CheckValue answers whether value may be written to key and resource at node without
 // being narrowed by its ancestors: a tighten-only key refuses LOOSER_THAN_ANCESTOR,
 // with By the binding ancestor (the zero node for the registry default), when folding
-// the ancestors' entries with value changes it. A key without TightenOnly, a clear, a
+// the ancestors' entries with value changes it. A key without TightenOnly, a clear (a
+// nil or null value), a
 // node with no ancestors and the bare entry always pass; on a qualified intersection
 // the check is per resource. It takes no caller: it follows a passing CanEdit and is
 // not an authorization check. A value the codec refuses is CodeInvalidInput. On an
@@ -100,7 +101,7 @@ func (e *Engine) CheckValue(
 		return failed(err)
 	}
 
-	if !spec.TightenOnly || value == nil {
+	if !spec.TightenOnly || !hasValue(value) {
 		return allowed(), nil
 	}
 
@@ -320,8 +321,8 @@ func lockedOutside(entries []types.SettingsEntry, held []string) int {
 	})
 }
 
-// heldAfter are the resources a node holds after writing value (nil clears) to
-// resource.
+// heldAfter are the resources a node holds after writing value (nil or a null clears)
+// to resource.
 func heldAfter(
 	own []types.SettingsEntry,
 	resource string,
@@ -330,12 +331,13 @@ func heldAfter(
 	var held []string
 
 	for i := range own {
-		if own[i].Resource != "" && own[i].Value != nil && own[i].Resource != resource {
+		if own[i].Resource != "" && hasValue(own[i].Value) &&
+			own[i].Resource != resource {
 			held = append(held, own[i].Resource)
 		}
 	}
 
-	if value != nil {
+	if hasValue(value) {
 		held = append(held, resource)
 	}
 
@@ -395,7 +397,7 @@ func narrowed(
 ) (types.SettingsEditDecision, error) {
 	base := slices.DeleteFunc(
 		entries,
-		func(entry types.SettingsEntry) bool { return entry.Value == nil },
+		func(entry types.SettingsEntry) bool { return !hasValue(entry.Value) },
 	)
 	if len(base) == 0 {
 		base = []types.SettingsEntry{

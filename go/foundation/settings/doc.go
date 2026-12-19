@@ -15,14 +15,21 @@
 //     value is enforced, folded by its operator: strictest (by Order: lower, higher, or
 //     ancestor, where the empty value is loosest and the first non-empty value, nearest
 //     the root, binds),
-//     union and intersection over string sets, and all (logical AND). A constraint is
-//     not lockable, except a resource-qualified intersection, which locks per resource.
+//     union and intersection over sets (of strings, by text, or of whole numbers, by
+//     value), and all (logical AND). A constraint is not lockable, except a
+//     resource-qualified intersection, which locks per resource.
 //   - A resource-qualified intersection folds over the key's resources: a node with no
 //     resource entry (none, or only the bare entry, resource "" and no value) does not
 //     restrict; a resource is in when every restricting node holds it or a lock on it
 //     guarantees it there. A lock guarantees its resource at the locking node and at
 //     every node whose first entry comes after the lock, root first, and only on a
 //     lockable key; no restricting node is the universe.
+//
+// Values pass a codec (types.SettingsCodec): Integer, Number, Bool, Enum, Text,
+// StringSet, IntegerSet (a set of whole numbers) and OptionalBool (a boolean that may
+// be unset, defaulting to null). A null entry value is no value: the default walk and
+// every fold skip it as they skip an absent one, so it neither shadows nor binds, and
+// CheckValue takes a null write as a clear. A set item zero is +0.
 //
 // Locks are judged per axis, the shared root included in each, so "above" means on the
 // node's own path. Engine.Resolve returns a key's value with its provenance (Source,

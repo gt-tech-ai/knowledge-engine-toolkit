@@ -44,6 +44,35 @@ func compareNumbers(a, b *structpb.Value) int {
 	return cmp.Compare(a.GetNumberValue(), b.GetNumberValue())
 }
 
+// positiveZero is number with a zero as +0: -0 and 0 are one number, and JSON
+// readers that parse -0 as the integer 0 must see the same value.
+func positiveZero(number float64) float64 {
+	if number == 0 {
+		return 0
+	}
+
+	return number
+}
+
+// wholeIn reads a whole number within [minimum, maximum], a zero as +0; NaN and a
+// fraction are refused.
+func wholeIn(
+	codec string,
+	value *structpb.Value,
+	minimum, maximum int64,
+) (float64, error) {
+	number, err := numberIn(codec, value, float64(minimum), float64(maximum))
+	if err != nil {
+		return 0, err
+	}
+
+	if number != math.Trunc(number) {
+		return 0, invalid(codec, "not a whole number")
+	}
+
+	return positiveZero(number), nil
+}
+
 // Integer is a whole number within [minimum, maximum], defaulting to def.
 func Integer(minimum, maximum, def int64) *types.SettingsCodec {
 	const name = "integer"
@@ -51,13 +80,9 @@ func Integer(minimum, maximum, def int64) *types.SettingsCodec {
 	return &types.SettingsCodec{
 		Default: structpb.NewNumberValue(float64(def)),
 		Normalize: func(value *structpb.Value) (*structpb.Value, error) {
-			number, err := numberIn(name, value, float64(minimum), float64(maximum))
+			number, err := wholeIn(name, value, minimum, maximum)
 			if err != nil {
 				return nil, err
-			}
-
-			if number != math.Trunc(number) {
-				return nil, invalid(name, "not a whole number")
 			}
 
 			return structpb.NewNumberValue(number), nil
@@ -113,6 +138,52 @@ func Bool(def bool) *types.SettingsCodec {
 			return cmp.Compare(boolRank(a), boolRank(b))
 		},
 		Name: name,
+	}
+}
+
+// optionalBoolRank orders null below false, and false below true.
+func optionalBoolRank(value *structpb.Value) int {
+	if !hasValue(value) {
+		return -1
+	}
+
+	return boolRank(value)
+}
+
+// OptionalBool is a boolean that may be unset, defaulting to null (unset); Compare
+// orders null below false, and false below true. A null entry value is no value: the
+// default walk, the folds and the value check skip it as they skip an absent one, so
+// it never shadows or binds, and the null rank orders only values a caller compares
+// directly.
+func OptionalBool() *types.SettingsCodec {
+	const name = "optional_bool"
+
+	return &types.SettingsCodec{
+		Default: structpb.NewNullValue(),
+		Normalize: func(value *structpb.Value) (*structpb.Value, error) {
+			switch kind := value.GetKind().(type) {
+			case *structpb.Value_NullValue:
+				return structpb.NewNullValue(), nil
+			case *structpb.Value_BoolValue:
+				return structpb.NewBoolValue(kind.BoolValue), nil
+			default:
+				return nil, invalid(name, "not a boolean or null")
+			}
+		},
+		Compare: func(a, b *structpb.Value) int {
+			return cmp.Compare(optionalBoolRank(a), optionalBoolRank(b))
+		},
+		Name: name,
+	}
+}
+
+// hasValue reports whether value is a value: a null, like a nil, is no value.
+func hasValue(value *structpb.Value) bool {
+	switch value.GetKind().(type) {
+	case nil, *structpb.Value_NullValue:
+		return false
+	default:
+		return true
 	}
 }
 
@@ -235,4 +306,122 @@ func stringsOf(value *structpb.Value) []string {
 	}
 
 	return out
+}
+
+// IntegerSet is a set of whole numbers within [minimum, maximum], normalized to an
+// ascending list without duplicates and defaulting to the empty set.
+func IntegerSet(minimum, maximum int64) *types.SettingsCodec {
+	const name = "integer_set"
+
+	return &types.SettingsCodec{
+		Default: numberList(nil),
+		Normalize: func(value *structpb.Value) (*structpb.Value, error) {
+			list, ok := value.GetKind().(*structpb.Value_ListValue)
+			if !ok {
+				return nil, invalid(name, "not a list")
+			}
+
+			items := make([]float64, 0, len(list.ListValue.GetValues()))
+			for _, item := range list.ListValue.GetValues() {
+				number, err := wholeIn(name, item, minimum, maximum)
+				if err != nil {
+					return nil, err
+				}
+
+				items = append(items, number)
+			}
+
+			return numberList(items), nil
+		},
+		Compare: func(a, b *structpb.Value) int {
+			return slices.Compare(numbersOf(a), numbersOf(b))
+		},
+		Name: name,
+	}
+}
+
+// numberList builds an ascending, de-duplicated list value of items.
+func numberList(items []float64) *structpb.Value {
+	sorted := slices.Clone(items)
+	slices.Sort(sorted)
+
+	sorted = slices.Compact(sorted)
+
+	values := make([]*structpb.Value, len(sorted))
+	for i, item := range sorted {
+		values[i] = structpb.NewNumberValue(item)
+	}
+
+	return structpb.NewListValue(&structpb.ListValue{Values: values})
+}
+
+// numbersOf reads the numbers of a list value; any other value has none.
+func numbersOf(value *structpb.Value) []float64 {
+	items := value.GetListValue().GetValues()
+	out := make([]float64, 0, len(items))
+
+	for _, item := range items {
+		out = append(out, item.GetNumberValue())
+	}
+
+	return out
+}
+
+// listItems are the items of a list value; any other value has none. The slice is the
+// value's own: a caller that changes it clones it first.
+func listItems(value *structpb.Value) []*structpb.Value {
+	return value.GetListValue().GetValues()
+}
+
+// compareItems orders two set items: numbers by value, strings by text, and a number
+// before a string. Combine normalizes every entry through the key's codec first, so
+// the sets it folds hold one kind and the last rule never decides a fold.
+func compareItems(left, right *structpb.Value) int {
+	leftNumber, leftIsNumber := left.GetKind().(*structpb.Value_NumberValue)
+	rightNumber, rightIsNumber := right.GetKind().(*structpb.Value_NumberValue)
+
+	switch {
+	case leftIsNumber && rightIsNumber:
+		return cmp.Compare(leftNumber.NumberValue, rightNumber.NumberValue)
+	case leftIsNumber:
+		return -1
+	case rightIsNumber:
+		return 1
+	default:
+		return strings.Compare(left.GetStringValue(), right.GetStringValue())
+	}
+}
+
+// copyItem is a fresh copy of a set item, a number (a zero as +0) or a string.
+func copyItem(item *structpb.Value) *structpb.Value {
+	if number, ok := item.GetKind().(*structpb.Value_NumberValue); ok {
+		return structpb.NewNumberValue(positiveZero(number.NumberValue))
+	}
+
+	return structpb.NewStringValue(item.GetStringValue())
+}
+
+// containsItem reports whether set holds an item equal to item by compareItems.
+func containsItem(set []*structpb.Value, item *structpb.Value) bool {
+	return slices.ContainsFunc(set, func(member *structpb.Value) bool {
+		return compareItems(member, item) == 0
+	})
+}
+
+// itemList builds a sorted list value of copies of items without duplicates, equal
+// by compareItems (so -0 and 0 are one number).
+func itemList(items []*structpb.Value) *structpb.Value {
+	sorted := slices.Clone(items)
+	slices.SortStableFunc(sorted, compareItems)
+
+	sorted = slices.CompactFunc(sorted, func(a, b *structpb.Value) bool {
+		return compareItems(a, b) == 0
+	})
+
+	values := make([]*structpb.Value, len(sorted))
+	for i, item := range sorted {
+		values[i] = copyItem(item)
+	}
+
+	return structpb.NewListValue(&structpb.ListValue{Values: values})
 }

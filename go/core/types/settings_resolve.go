@@ -4,7 +4,8 @@ import "google.golang.org/protobuf/types/known/structpb"
 
 // SettingsEntry is one stored value of a key at a node.
 type SettingsEntry struct {
-	// Value is the stored value; nil for a lock-only entry or the bare entry.
+	// Value is the stored value; nil for a lock-only entry or the bare entry. A null
+	// value is no value, as nil.
 	Value *structpb.Value
 
 	// Node is where the value is set.

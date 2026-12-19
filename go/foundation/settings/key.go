@@ -79,11 +79,52 @@ func StringsValue(value *structpb.Value) ([]string, error) {
 	return stringsOf(normalized), nil
 }
 
+// IntsValue reads a set of whole numbers, ascending.
+func IntsValue(value *structpb.Value) ([]int64, error) {
+	normalized, err := IntegerSet(minInt, maxInt).Normalize(value)
+	if err != nil {
+		return nil, err
+	}
+
+	numbers := numbersOf(normalized)
+	out := make([]int64, len(numbers))
+
+	for at, number := range numbers {
+		out[at] = int64(number)
+	}
+
+	return out, nil
+}
+
+// OptionalBoolValue reads a boolean that may be unset: null is nil.
+func OptionalBoolValue(value *structpb.Value) (*bool, error) {
+	normalized, err := OptionalBool().Normalize(value)
+	if err != nil {
+		return nil, err
+	}
+
+	return optionalBoolOf(normalized), nil
+}
+
+// optionalBoolOf reads a normalized optional boolean: nil when unset, else a pointer
+// to a copy of the boolean.
+func optionalBoolOf(value *structpb.Value) *bool {
+	flag, ok := value.GetKind().(*structpb.Value_BoolValue)
+	if !ok {
+		return nil
+	}
+
+	out := flag.BoolValue
+
+	return &out
+}
+
 // mantissaBits is the precision of a float64: every whole number up to 2^53 is exact.
 const mantissaBits = 53
 
 const (
-	// minInt and maxInt bound IntValue to the whole numbers a float64 holds exactly.
+	// minInt and maxInt bound IntValue and IntsValue to the whole numbers a float64
+	// holds exactly.
 	minInt = -(1 << mantissaBits)
 	maxInt = 1 << mantissaBits
 )

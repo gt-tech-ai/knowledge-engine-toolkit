@@ -325,14 +325,15 @@ func resolveDefault(
 }
 
 // walkDefault returns the index of the deepest value at or above the first lock, and
-// of that lock; each is -1 when there is none.
+// of that lock; each is -1 when there is none. A null value is no value: the walk
+// skips it as it skips an absent one.
 func walkDefault(
 	spec *types.SettingsSpec, entries []types.SettingsEntry,
 ) (source, lock int) {
 	source = -1
 
 	for index := range entries {
-		if entries[index].Value != nil {
+		if hasValue(entries[index].Value) {
 			source = index
 		}
 
