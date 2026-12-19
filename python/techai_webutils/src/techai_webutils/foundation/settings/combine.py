@@ -26,59 +26,56 @@ _ANCESTOR = "ancestor"
 
 @dataclass(frozen=True, slots=True)
 class CombineEntry:
-    """One stored value of a key at a node, as a reader receives it.
-
-    Attributes:
-        node: The node the value is set at, opaque (``"kind:id"`` by convention).
-        resource: The resource the value qualifies; ``""`` for an unqualified key or the
-            bare entry.
-        value: The JSON value; ``None`` for a lock-only or bare entry.
-        locked: Whether the entry locks its resource below its node.
-
-    """
+    """One stored value of a key at a node, as a reader receives it."""
 
     node: str
+    """The node the value is set at, opaque (``"kind:id"`` by convention)."""
+
     resource: str = ""
+    """The resource the value qualifies; ``""`` for an unqualified key or the bare
+    entry."""
+
     value: object = None
+    """The JSON value; ``None`` for a lock-only or bare entry."""
+
     locked: bool = False
+    """Whether the entry locks its resource below its node."""
 
 
 @dataclass(frozen=True, slots=True)
 class CombineSpec:
-    """The part of a constraint key's spec the fold reads, as Go's ``SettingsSpec``.
-
-    Attributes:
-        op: ``strictest``, ``union``, ``intersection`` or ``all``.
-        order: For ``strictest``: ``lower``, ``higher`` or ``ancestor``.
-        ranks: Orders string values lowest first (an enum); others compare naturally,
-            ``False`` below ``True``.
-        resource_kind: Set for a resource-qualified key.
-        lockable: Whether locked entries count as locks (a lockable key).
-
-    """
+    """The part of a constraint key's spec the fold reads, as Go's ``SettingsSpec``."""
 
     op: str
+    """``strictest``, ``union``, ``intersection`` or ``all``."""
+
     order: str | None = None
+    """For ``strictest``: ``lower``, ``higher`` or ``ancestor``."""
+
     ranks: Sequence[str] | None = None
+    """Orders string values lowest first (an enum); others compare naturally, ``False``
+    below ``True``."""
+
     resource_kind: str = ""
+    """Set for a resource-qualified key."""
+
     lockable: bool = False
+    """Whether locked entries count as locks (a lockable key)."""
 
 
 @dataclass(frozen=True, slots=True)
 class Combined:
-    """The fold of a key's entries.
-
-    Attributes:
-        value: The folded value; ``None`` when no entry had one (the reader applies the
-            key's default) or when ``universe`` is set.
-        universe: Set on a resource-qualified intersection no node restricts.
-        binding: The indexes of the entries that bind.
-
-    """
+    """The fold of a key's entries."""
 
     value: object
+    """The folded value; ``None`` when no entry had one (the reader applies the key's
+    default) or when ``universe`` is set."""
+
     universe: bool = False
+    """Set on a resource-qualified intersection no node restricts."""
+
     binding: tuple[int, ...] = field(default_factory=tuple)
+    """The indexes of the entries that bind."""
 
 
 _NO_VALUE = Combined(value=None)

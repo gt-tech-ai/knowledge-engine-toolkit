@@ -90,6 +90,11 @@ def test_unknown_operator_is_refused(op: str, order: str | None) -> None:
     **What it tests:**
       - an unknown operator, and ``strictest`` with no or an unknown order, raise an
         ``AppError`` coded ``INVALID_INPUT``.
+
+    Args:
+        op: The operator to fold by.
+        order: The strictest order, or ``None``.
+
     """
     with pytest.raises(AppError) as raised:
         _ = combine(
