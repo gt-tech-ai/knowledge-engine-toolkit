@@ -91,7 +91,9 @@ def combine(spec: CombineSpec, entries: Sequence[CombineEntry]) -> Combined:
     restricting node is the universe. ``strictest`` binds every entry equal
     to the result, except the ancestor order, where the first non-empty value binds;
     ``union`` binds every non-empty set, ``intersection`` every set, ``all`` its false
-    values (or every value when none is false).
+    values (or every value when none is false). A set holds strings or numbers and
+    folds to its members in order, numbers by value (an integral float as an ``int``)
+    and strings by text, as Go does. A ``None`` value is no value.
 
     Args:
         spec: The key's operator, order, ranks, resource kind and lockability.
@@ -128,10 +130,53 @@ def _is_empty(value: object) -> bool:
     return value is None or (isinstance(value, str | list) and not value)
 
 
-def _strings(value: object) -> list[str]:
+_Item = str | int | float
+"""A set member: a string, or a number (Go's set codecs admit no other kind)."""
+
+
+def _items(value: object) -> list[_Item]:
+    """Read a set's members, an integral float as an int so 80.0 is 80.
+
+    Go's set codecs refuse every other kind (a boolean included) before a value is
+    stored, so none reaches the fold; one that did is not a member.
+
+    Args:
+        value: The entry's JSON value.
+
+    Returns:
+        The strings and numbers of a list; none for any other value.
+
+    """
     if not isinstance(value, list):
         return []
-    return [str(item) for item in cast("list[object]", value)]
+    out: list[_Item] = []
+    for item in cast("list[object]", value):
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, float) and item.is_integer():
+            out.append(int(item))
+        elif isinstance(item, str | int | float):
+            out.append(item)
+    return out
+
+
+def _item_key(item: _Item) -> tuple[int, float, str]:
+    """Order a set member as Go does: numbers by value, then strings by text.
+
+    Args:
+        item: The member.
+
+    Returns:
+        A key that sorts and de-duplicates members (-0 and 0 are one).
+
+    """
+    if isinstance(item, str):
+        return (1, 0.0, item)
+    return (0, float(item), "")
+
+
+def _sorted_items(items: dict[tuple[int, float, str], _Item]) -> list[_Item]:
+    return [items[key] for key in sorted(items)]
 
 
 def _rank(value: object, ranks: Sequence[str] | None) -> tuple[float, str]:
@@ -187,19 +232,20 @@ def _union(entries: Sequence[CombineEntry]) -> Combined:
     idx = _valued(entries)
     if not idx:
         return _NO_VALUE
-    binding = tuple(i for i in idx if _strings(entries[i].value))
-    items = {item for i in binding for item in _strings(entries[i].value)}
-    return Combined(value=sorted(items), binding=binding)
+    binding = tuple(i for i in idx if _items(entries[i].value))
+    items = {_item_key(item): item for i in binding for item in _items(entries[i].value)}
+    return Combined(value=_sorted_items(items), binding=binding)
 
 
 def _intersection(entries: Sequence[CombineEntry]) -> Combined:
     idx = _valued(entries)
     if not idx:
         return _NO_VALUE
-    items = set(_strings(entries[idx[0]].value))
+    items = {_item_key(item): item for item in _items(entries[idx[0]].value)}
     for i in idx[1:]:
-        items &= set(_strings(entries[i].value))
-    return Combined(value=sorted(items), binding=tuple(idx))
+        held = {_item_key(item) for item in _items(entries[i].value)}
+        items = {key: item for key, item in items.items() if key in held}
+    return Combined(value=_sorted_items(items), binding=tuple(idx))
 
 
 def _all(entries: Sequence[CombineEntry]) -> Combined:

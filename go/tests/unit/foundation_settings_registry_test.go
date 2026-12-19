@@ -40,6 +40,10 @@ const (
 	stNote = "k.note"
 	// stDenied is a resource-qualified union.
 	stDenied = "k.denied"
+	// stOptional is a default on places over a boolean that may be unset.
+	stOptional = "k.optional"
+	// stNumberSet is a union constraint over whole-number sets.
+	stNumberSet = "k.numbers"
 	// stWriter is the role that admits its holders at a space.
 	stWriter = "writer"
 	// stResourceKind is the resource kind of stAllowed.
@@ -133,12 +137,35 @@ func stSpecs() []types.SettingsSpec {
 
 	note.Axis = stPeople
 
+	return append(
+		[]types.SettingsSpec{limit, ceiling, list, allowed, region, flag, note},
+		stMoreSpecs()...,
+	)
+}
+
+// stMoreSpecs builds the rest of the fixture keys: a resource-qualified union, a
+// default over a boolean that may be unset and a union over sets of whole numbers.
+func stMoreSpecs() []types.SettingsSpec {
 	denied := stSpec(stDenied, types.SettingsConstraint, settings.Bool(false))
 
 	denied.Op, denied.ResourceKind = types.SettingsUnion, stResourceKind
 	denied.Nodes = []types.SettingsNodeKind{stRoot, stSpace}
 
-	return []types.SettingsSpec{limit, ceiling, list, allowed, region, flag, note, denied}
+	optional := stSpec(stOptional, types.SettingsDefault, settings.OptionalBool())
+
+	optional.Axis = stPlaces
+
+	numbers := stSpec(
+		stNumberSet, types.SettingsConstraint, settings.IntegerSet(stSetMin, stSetMax),
+	)
+
+	numbers.Op, numbers.Nodes = types.SettingsUnion, []types.SettingsNodeKind{
+		stRoot,
+		stSpace,
+		stMember,
+	}
+
+	return []types.SettingsSpec{denied, optional, numbers}
 }
 
 // stRegistry builds the fixture registry, failing the test on a refusal.

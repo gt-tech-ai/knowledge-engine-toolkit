@@ -93,12 +93,12 @@ func combinable(spec *types.SettingsSpec, entries []types.SettingsEntry) error {
 	return nil
 }
 
-// valued are the indexes of the entries that carry a value.
+// valued are the indexes of the entries that carry a value; a null value is no value.
 func valued(entries []types.SettingsEntry) []int {
 	out := make([]int, 0, len(entries))
 
 	for i := range entries {
-		if entries[i].Value != nil {
+		if hasValue(entries[i].Value) {
 			out = append(out, i)
 		}
 	}
@@ -190,47 +190,47 @@ func nearestRoot(entries []types.SettingsEntry, idx []int) Combined {
 	return Combined{Value: entries[idx[0]].Value, Binding: idx, Universe: false}
 }
 
-// union joins the string sets.
+// union joins the sets, of strings or of numbers.
 func union(entries []types.SettingsEntry) Combined {
 	idx := valued(entries)
 	if len(idx) == 0 {
 		return noValue()
 	}
 
-	var items []string
+	var items []*structpb.Value
 
 	binding := make([]int, 0, len(idx))
 
 	for _, i := range idx {
-		set := stringsOf(entries[i].Value)
+		set := listItems(entries[i].Value)
 		if len(set) > 0 {
 			items = append(items, set...)
 			binding = append(binding, i)
 		}
 	}
 
-	return Combined{Value: stringList(items), Binding: binding, Universe: false}
+	return Combined{Value: itemList(items), Binding: binding, Universe: false}
 }
 
-// intersection meets the string sets.
+// intersection meets the sets, of strings or of numbers.
 func intersection(entries []types.SettingsEntry) Combined {
 	idx := valued(entries)
 	if len(idx) == 0 {
 		return noValue()
 	}
 
-	items := stringsOf(entries[idx[0]].Value)
+	items := slices.Clone(listItems(entries[idx[0]].Value))
 
 	for _, i := range idx[1:] {
-		set := stringsOf(entries[i].Value)
+		set := listItems(entries[i].Value)
 
 		items = slices.DeleteFunc(
 			items,
-			func(item string) bool { return !slices.Contains(set, item) },
+			func(item *structpb.Value) bool { return !containsItem(set, item) },
 		)
 	}
 
-	return Combined{Value: stringList(items), Binding: idx, Universe: false}
+	return Combined{Value: itemList(items), Binding: idx, Universe: false}
 }
 
 // all is the logical AND of the boolean values.

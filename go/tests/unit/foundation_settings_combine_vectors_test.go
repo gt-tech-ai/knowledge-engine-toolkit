@@ -84,6 +84,10 @@ func combineCodec(tb testing.TB, vector *combineVector) *types.SettingsCodec {
 		return settings.Text("")
 	case "string_set":
 		return settings.StringSet()
+	case "integer_set":
+		return settings.IntegerSet(-bound, bound)
+	case "optional_bool":
+		return settings.OptionalBool()
 	}
 
 	tb.Fatalf("unknown codec %q", vector.Codec)

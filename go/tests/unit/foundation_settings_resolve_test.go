@@ -284,6 +284,69 @@ func TestSettings_ResolveConstraintFoldsEveryValue(t *testing.T) {
 	assert.Empty(t, none.Binding)
 }
 
+// TestSettings_ResolveOptionalBoolSkipsUnset tests a default over a boolean that may be
+// unset.
+//
+// Why this test is important:
+//   - An unset entry means no one decided at that node; if it counted as a value it
+//     would hide the decision an ancestor made, and the Go walk would disagree with
+//     the Python fold, which skips a null.
+//
+// What it tests:
+//   - With no entry the key resolves to the registry default, null, with the zero
+//     Source.
+//   - A root entry false resolves to false with the root as Source.
+//   - A null entry below it is no value: the walk skips it, and false still wins
+//     from the root.
+func TestSettings_ResolveOptionalBoolSkipsUnset(t *testing.T) {
+	t.Parallel()
+
+	none := stNew(t, nil).resolve(t, stOptional, "")
+	require.NotNil(t, none.Value)
+
+	_, isNull := none.Value.GetKind().(*structpb.Value_NullValue)
+	assert.True(t, isNull, "the registry default is null")
+	assert.True(t, none.Source.IsZero())
+
+	rootFalse := stEntry(stR(), "", structpb.NewBoolValue(false), false, "")
+
+	set := stNew(t, map[string][]types.SettingsEntry{stOptional: {rootFalse}}).
+		resolve(t, stOptional, "")
+	assert.Equal(t, false, set.Value.AsInterface())
+	assert.Equal(t, stR(), set.Source)
+
+	skipped := stNew(t, map[string][]types.SettingsEntry{stOptional: {
+		rootFalse,
+		stEntry(stS(), "", structpb.NewNullValue(), false, ""),
+	}}).resolve(t, stOptional, "")
+	assert.Equal(t, false, skipped.Value.AsInterface())
+	assert.Equal(t, stR(), skipped.Source)
+}
+
+// TestSettings_ResolveUnionsNumberSets tests a union constraint over whole-number sets.
+//
+// Why this test is important:
+//   - A set of whole numbers folded as text would lose every member (Go read numbers
+//     as empty strings) or order 100 before 9; the resolved set is what callers
+//     enforce.
+//
+// What it tests:
+//   - Root [50, 80] and member [90, 80] resolve through Engine.Resolve to
+//     [50, 80, 90], read with a Key over IntsValue, both nodes binding.
+func TestSettings_ResolveUnionsNumberSets(t *testing.T) {
+	t.Parallel()
+
+	res := stNew(t, map[string][]types.SettingsEntry{stNumberSet: {
+		stEntry(stR(), "", stNumbers(stFifty, stEighty), false, ""),
+		stEntry(stU(), "", stNumbers(stNinety, stEighty), false, ""),
+	}}).resolve(t, stNumberSet, "")
+
+	got, err := settings.NewKey(stNumberSet, settings.IntsValue).Get(&res)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{stFifty, stEighty, stNinety}, got)
+	assert.Equal(t, []types.SettingsNode{stR(), stU()}, res.Binding)
+}
+
 // TestSettings_ResolveCarriesCommits tests the commits a resolve reports.
 //
 // Why this test is important:
