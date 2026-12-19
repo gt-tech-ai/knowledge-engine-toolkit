@@ -23,7 +23,8 @@ type combineEntry struct {
 	Node string `json:"node"`
 	// Resource qualifies the value.
 	Resource string `json:"resource"`
-	// Value is the entry's JSON value; absent or null is no value.
+	// Value is the entry's JSON value; absent is a nil value and null a structpb null,
+	// both no value.
 	Value json.RawMessage `json:"value"`
 	// Locked marks a lock.
 	Locked bool `json:"locked"`
@@ -110,6 +111,22 @@ func combineValue(tb testing.TB, raw json.RawMessage) *structpb.Value {
 	return &value
 }
 
+// entryValue decodes an entry's JSON value: absent is nil, and null a structpb null,
+// so a case folds both kinds of no value.
+func entryValue(tb testing.TB, raw json.RawMessage) *structpb.Value {
+	tb.Helper()
+
+	if len(raw) == 0 {
+		return nil
+	}
+
+	var value structpb.Value
+
+	require.NoError(tb, protojson.Unmarshal(raw, &value))
+
+	return &value
+}
+
 // combineEntries turns a case's entries into settings entries.
 func combineEntries(tb testing.TB, vector *combineVector) []types.SettingsEntry {
 	tb.Helper()
@@ -121,7 +138,7 @@ func combineEntries(tb testing.TB, vector *combineVector) []types.SettingsEntry 
 		require.True(tb, ok, entry.Node)
 
 		out[i] = types.SettingsEntry{
-			Value:    combineValue(tb, entry.Value),
+			Value:    entryValue(tb, entry.Value),
 			Node:     types.SettingsNode{Kind: types.SettingsNodeKind(kind), ID: id},
 			Resource: entry.Resource,
 			Commit:   "",

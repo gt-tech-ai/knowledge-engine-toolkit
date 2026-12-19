@@ -28,17 +28,17 @@ func noValue() Combined {
 }
 
 // Combine folds a constraint key's entries, root first, by its operator. Entries with
-// no value (a lock-only or bare entry) are skipped, except on a resource-qualified
-// intersection, where a node restricts when it holds at least one resource, a resource
-// is in when every restricting node holds it or a lock on it earlier in the entries
-// guarantees it, and no restricting node is the universe. Strictest binds every entry
-// equal to the result, except the ancestor order, where the first non-empty value
-// binds; union binds every non-empty set, intersection every set, all its false values
-// (or every value when none is false). Locks count only on a Lockable spec; a lock on a
-// resource guarantees it at its own node and at every node whose first entry comes
-// after it. A spec with no codec, an unknown operator, strictest with no valid order,
-// or an entry value the codec refuses (a stored enum value no longer declared, NaN) is
-// CodeInvalidInput.
+// no value (a lock-only or bare entry, or a null value) are skipped, except on a
+// resource-qualified intersection, where a node restricts when it holds at least one
+// resource, a resource is in when every restricting node holds it or a lock on it
+// earlier in the entries guarantees it, and no restricting node is the universe.
+// Strictest binds every entry equal to the result, except the ancestor order, where
+// the first non-empty value binds; union binds every non-empty set, intersection every
+// set, all its false values (or every value when none is false). Locks count only on a
+// Lockable spec; a lock on a resource guarantees it at its own node and at every node
+// whose first entry comes after it. A spec with no codec, an unknown operator,
+// strictest with no valid order, or an entry value the codec refuses (a stored enum
+// value no longer declared, NaN) is CodeInvalidInput.
 func Combine(spec *types.SettingsSpec, entries []types.SettingsEntry) (Combined, error) {
 	err := combinable(spec, entries)
 	if err != nil {
@@ -71,14 +71,14 @@ func Combine(spec *types.SettingsSpec, entries []types.SettingsEntry) (Combined,
 
 // combinable refuses a spec with no codec, and an entry value the key's codec does not
 // accept: a fold over a value the registry no longer declares would rank it
-// arbitrarily.
+// arbitrarily. A null value is no value, so it is not checked.
 func combinable(spec *types.SettingsSpec, entries []types.SettingsEntry) error {
 	if spec.Codec == nil {
 		return refuseKey(spec.Name, "needs a codec")
 	}
 
 	for at := range entries {
-		if entries[at].Value == nil {
+		if !hasValue(entries[at].Value) {
 			continue
 		}
 
@@ -268,7 +268,7 @@ func qualifiedUnion(entries []types.SettingsEntry) Combined {
 	binding := make([]int, 0, len(entries))
 
 	for i := range entries {
-		if entries[i].Resource != "" && entries[i].Value != nil {
+		if entries[i].Resource != "" && hasValue(entries[i].Value) {
 			names = append(names, entries[i].Resource)
 			binding = append(binding, i)
 		}
@@ -361,7 +361,7 @@ func (r *restriction) add(entry *types.SettingsEntry, index int) {
 		r.addResource(entry.Resource)
 	}
 
-	if entry.Value != nil {
+	if hasValue(entry.Value) {
 		r.hold(entry.Node, entry.Resource, index)
 	}
 }

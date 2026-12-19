@@ -21,8 +21,10 @@ All notable changes to this project are recorded here. The format follows
   number as an empty string, Python as its text). Both now order numbers by value and strings
   by text; string sets fold as before. New cases in `testdata/settings/combine_vectors.json`
   pin it.
-- Go: a null entry value is no value. The default walk and the folds skip it, as Python
-  already did, so it neither shadows an ancestor's value nor binds.
+- Go: a null entry value is no value. The default walk, the folds and `CheckValue` skip it
+  (a null write is a clear), as Python already did, so it neither shadows an ancestor's value
+  nor binds; a null under any codec is no longer refused as a stored value. A whole-number
+  zero is stored and folded as `0`, never `-0`, matching Python.
 
 ## [0.0.111] - 2026-12-18
 

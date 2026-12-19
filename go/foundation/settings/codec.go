@@ -44,8 +44,18 @@ func compareNumbers(a, b *structpb.Value) int {
 	return cmp.Compare(a.GetNumberValue(), b.GetNumberValue())
 }
 
-// wholeIn reads a whole number within [minimum, maximum]; NaN and a fraction are
-// refused.
+// positiveZero is number with a zero as +0: -0 and 0 are one number, and JSON
+// readers that parse -0 as the integer 0 must see the same value.
+func positiveZero(number float64) float64 {
+	if number == 0 {
+		return 0
+	}
+
+	return number
+}
+
+// wholeIn reads a whole number within [minimum, maximum], a zero as +0; NaN and a
+// fraction are refused.
 func wholeIn(
 	codec string,
 	value *structpb.Value,
@@ -60,7 +70,7 @@ func wholeIn(
 		return 0, invalid(codec, "not a whole number")
 	}
 
-	return number, nil
+	return positiveZero(number), nil
 }
 
 // Integer is a whole number within [minimum, maximum], defaulting to def.
@@ -140,9 +150,11 @@ func optionalBoolRank(value *structpb.Value) int {
 	return boolRank(value)
 }
 
-// OptionalBool is a boolean that may be unset, defaulting to null (unset); null orders
-// below false, and false below true. A null entry value is no value: the default walk
-// and the folds skip it as they skip an absent one, so it never shadows or binds.
+// OptionalBool is a boolean that may be unset, defaulting to null (unset); Compare
+// orders null below false, and false below true. A null entry value is no value: the
+// default walk, the folds and the value check skip it as they skip an absent one, so
+// it never shadows or binds, and the null rank orders only values a caller compares
+// directly.
 func OptionalBool() *types.SettingsCodec {
 	const name = "optional_bool"
 
@@ -380,10 +392,10 @@ func compareItems(left, right *structpb.Value) int {
 	}
 }
 
-// copyItem is a fresh copy of a set item, a number or a string.
+// copyItem is a fresh copy of a set item, a number (a zero as +0) or a string.
 func copyItem(item *structpb.Value) *structpb.Value {
 	if number, ok := item.GetKind().(*structpb.Value_NumberValue); ok {
-		return structpb.NewNumberValue(number.NumberValue)
+		return structpb.NewNumberValue(positiveZero(number.NumberValue))
 	}
 
 	return structpb.NewStringValue(item.GetStringValue())

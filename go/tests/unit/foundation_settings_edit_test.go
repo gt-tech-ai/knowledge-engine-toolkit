@@ -443,6 +443,8 @@ func TestSettings_CheckValueJudgesLocksAsTheFoldDoes(t *testing.T) {
 //     root and false passes.
 //   - With no ancestor entry the registry default is the base: a ceiling above it is
 //     LOOSER_THAN_ANCESTOR By the zero node, one below it passes.
+//   - A null is no value: writing one is a clear and passes, and an ancestor's null
+//     entry is skipped, so the registry default is the base.
 func TestSettings_CheckValueNarrowsByEveryOperator(t *testing.T) {
 	t.Parallel()
 
@@ -455,6 +457,9 @@ func TestSettings_CheckValueNarrowsByEveryOperator(t *testing.T) {
 		stFlag:    {stEntry(root, "", turnedOff, false, "")},
 	})
 	unset := stNew(t, nil)
+	nulled := stNew(t, map[string][]types.SettingsEntry{
+		stFlag: {stEntry(root, "", structpb.NewNullValue(), false, "")},
+	})
 
 	checks := []struct {
 		world *stWorld
@@ -468,6 +473,8 @@ func TestSettings_CheckValueNarrowsByEveryOperator(t *testing.T) {
 		{set, turnedOff, stFlag, stAllowedDecision()},
 		{unset, stNum(stLow), stCeiling, stDecision(looser, zero, "")},
 		{unset, stNum(stSeven), stCeiling, stAllowedDecision()},
+		{set, structpb.NewNullValue(), stFlag, stAllowedDecision()},
+		{nulled, stTrue(), stFlag, stAllowedDecision()},
 	}
 
 	for _, check := range checks {

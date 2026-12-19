@@ -140,5 +140,8 @@
    "expect": {"value": true, "universe": false, "binding": [2]}},
   {"name": "an optional boolean unset everywhere is no value", "op": "strictest", "order": "lower", "codec": "optional_bool",
    "entries": [{"node": "root:r", "value": null}, {"node": "space:s", "value": null}],
-   "expect": {"value": null, "universe": false, "binding": []}}
+   "expect": {"value": null, "universe": false, "binding": []}},
+  {"name": "union over whole-number sets: -0 and 0 are one member", "op": "union", "codec": "integer_set",
+   "entries": [{"node": "root:r", "value": [0]}, {"node": "space:s", "value": [-0]}],
+   "expect": {"value": [0], "universe": false, "binding": [0, 1]}}
 ]

@@ -28,7 +28,8 @@
 // Values pass a codec (types.SettingsCodec): Integer, Number, Bool, Enum, Text,
 // StringSet, IntegerSet (a set of whole numbers) and OptionalBool (a boolean that may
 // be unset, defaulting to null). A null entry value is no value: the default walk and
-// every fold skip it as they skip an absent one, so it neither shadows nor binds.
+// every fold skip it as they skip an absent one, so it neither shadows nor binds, and
+// CheckValue takes a null write as a clear. A set item zero is +0.
 //
 // Locks are judged per axis, the shared root included in each, so "above" means on the
 // node's own path. Engine.Resolve returns a key's value with its provenance (Source,

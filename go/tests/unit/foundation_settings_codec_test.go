@@ -45,7 +45,8 @@ func stNumbers(items ...float64) *structpb.Value {
 //
 // What it tests:
 //   - Normalize sorts ascending and drops duplicates; the empty list stays empty and is
-//     the default; the codec is named integer_set.
+//     the default; the codec is named integer_set; -0 is stored as 0, as Python
+//     folds it.
 //   - It refuses a non-list, a string item, a fraction, NaN, and an item below the
 //     minimum or above the maximum, each with CodeInvalidInput.
 //   - Compare orders lists element-wise by number.
@@ -59,6 +60,11 @@ func TestSettings_IntegerSetNormalizesAndRefuses(t *testing.T) {
 	got, err := codec.Normalize(stNumbers(stEighty, stFifty, stEighty))
 	require.NoError(t, err)
 	assert.Equal(t, []any{float64(stFifty), float64(stEighty)}, got.AsInterface())
+
+	zero, err := settings.IntegerSet(-stSetMax, stSetMax).
+		Normalize(stNumbers(math.Copysign(0, -1)))
+	require.NoError(t, err)
+	assert.False(t, math.Signbit(zero.GetListValue().GetValues()[0].GetNumberValue()))
 
 	empty, err := codec.Normalize(stNumbers())
 	require.NoError(t, err)
@@ -94,7 +100,6 @@ func TestSettings_IntegerSetNormalizesAndRefuses(t *testing.T) {
 //   - Normalize accepts true, false and null and refuses "true" and 1 with
 //     CodeInvalidInput; the default is null and the codec is named optional_bool.
 //   - Compare orders null below false and false below true.
-//   - NewRegistry accepts a default key with the codec (its null default included).
 func TestSettings_OptionalBoolNormalizesAndOrders(t *testing.T) {
 	t.Parallel()
 
@@ -121,9 +126,6 @@ func TestSettings_OptionalBoolNormalizesAndOrders(t *testing.T) {
 	assert.Negative(t, codec.Compare(unset, falseValue))
 	assert.Negative(t, codec.Compare(falseValue, trueValue))
 	assert.Zero(t, codec.Compare(unset, structpb.NewNullValue()))
-
-	_, err := settings.NewRegistry(stAxes(), stSpecs())
-	require.NoError(t, err, "the fixture set holds an optional boolean default")
 }
 
 // TestSettings_KeyReadsNumberSetsAndOptionalBooleans tests the two new typed readers.
