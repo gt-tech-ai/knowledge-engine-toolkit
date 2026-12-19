@@ -1,6 +1,7 @@
 // Package cassandra is the self-managed Apache Cassandra kind of clients/cql (local
 // Compose, dev): a token-aware, DC-aware host policy, optional password auth and TLS,
-// and speculative execution on idempotent reads. Cluster builds the configuration
+// and speculative execution on idempotent reads (off for a session pinned to one
+// contact point, which has no other host to send it to). Cluster builds the configuration
 // without dialing; New dials it through clients/cql/driver.
 package cassandra
 
@@ -21,18 +22,32 @@ import (
 const speculativeDelay = 50 * time.Millisecond
 
 // New dials a session on the cluster cfg describes, with speculative execution on
-// its idempotent reads. An invalid cfg is CodeInvalidInput; a failed dial is
-// CodeUnavailable.
+// its idempotent reads when the driver can route them to another host (see
+// speculation). An invalid cfg is CodeInvalidInput; a failed dial is CodeUnavailable.
 func New(cfg *Config) (interfaces.CQLSession, error) {
 	cluster, err := Cluster(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	return driver.Dial(cluster, &gocql.SimpleSpeculativeExecution{
+	return driver.Dial(cluster, speculation(cfg))
+}
+
+// speculation is the speculative execution policy for cfg: one extra attempt after
+// speculativeDelay on a discovered ring, none on a pinned session. A pinned session
+// has a single host, so the extra attempt finds no host left; gocql then returns
+// "no hosts available in the pool" from that attempt at once, and that result wins
+// over the first attempt still in flight, failing every idempotent query slower than
+// the delay.
+func speculation(cfg *Config) gocql.SpeculativeExecutionPolicy {
+	if cfg.DisableHostDiscovery {
+		return nil
+	}
+
+	return &gocql.SimpleSpeculativeExecution{
 		NumAttempts:  1,
 		TimeoutDelay: speculativeDelay,
-	})
+	}
 }
 
 // Config is the self-managed Cassandra connection configuration.
@@ -65,7 +80,8 @@ type Config struct {
 	// must be an IP literal, instead of the node addresses the cluster advertises: it
 	// skips the initial peer lookup and translates every address the cluster reports
 	// later to the contact point and Port. It is for a cluster reached through a
-	// proxy, tunnel or port mapping whose advertised addresses are unreachable.
+	// proxy, tunnel or port mapping whose advertised addresses are unreachable. A
+	// pinned session sends no speculative attempts: it has no second host.
 	DisableHostDiscovery bool
 	// ReconnectInterval is how often the driver retries hosts it marked down; zero
 	// keeps the driver default.

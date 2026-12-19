@@ -7,12 +7,16 @@ package integration_test
 
 import (
 	"context"
+	"io"
+	"net"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/suite"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/cql"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
 	testsuite "github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/fixtures/suite"
 )
@@ -203,4 +207,116 @@ func (s *CQLCASSuite) TestSession_RecoversFromOutage() {
 	s.Require().NoError(s.Cassandra.EnableNativeTransport(ctx))
 	s.Eventually(write, seconds*time.Second, time.Second,
 		"the session reaches the node again after the outage")
+}
+
+// slowNodeDelay is how long the proxy in TestSession_SlowIdempotentQuerySucceeds
+// holds each reply from the node: well past the driver's 50 ms speculative delay.
+const slowNodeDelay = 300 * time.Millisecond
+
+// TestSession_SlowIdempotentQuerySucceeds tests that an idempotent query on a pinned
+// session succeeds when the node answers slower than the speculative delay.
+//
+// Why this test is important:
+//   - A pinned session has one host. A speculative attempt sent after the delay finds
+//     no host left, returns "no hosts available in the pool" at once, and that result
+//     wins over the first attempt still in flight. Every idempotent query slower than
+//     50 ms then failed, which on a loaded CI runner failed the Cassandra suites.
+//
+// What it tests:
+//   - Through a proxy that holds every reply for slowNodeDelay, an idempotent write
+//     and an idempotent read on a fresh pinned session both succeed.
+func (s *CQLCASSuite) TestSession_SlowIdempotentQuerySucceeds() {
+	ctx := context.Background()
+	cfg := s.CQLConfig(casKeyspace)
+
+	cfg.Cassandra.Port = s.slowProxy(slowNodeDelay)
+
+	session, err := cql.NewFromConfig(ctx, &cfg, cql.Deps{})
+	s.Require().NoError(err)
+	s.T().Cleanup(session.Close)
+
+	s.Require().NoError(session.Query(
+		"INSERT INTO "+casKeyspace+".kv (k, v) VALUES (?, ?)", "slow", 1,
+	).WithContext(ctx).Idempotent(true).Exec())
+
+	var stored int
+
+	iter := session.Query("SELECT v FROM kv WHERE k = ?", "slow").
+		WithContext(ctx).Idempotent(true).Iter()
+	s.True(iter.Scan(&stored))
+	s.Require().NoError(iter.Close())
+	s.Equal(1, stored)
+}
+
+// slowProxy listens on a loopback port and forwards each connection to the suite's
+// node, holding every chunk the node sends back for delay. It returns the port; the
+// listener and its connections close when the test ends.
+func (s *CQLCASSuite) slowProxy(delay time.Duration) int {
+	s.T().Helper()
+
+	lis, err := new(net.ListenConfig).Listen(
+		s.T().Context(), "tcp", net.JoinHostPort(s.CassandraHost, "0"),
+	)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = lis.Close() })
+
+	target := net.JoinHostPort(s.CassandraHost, strconv.Itoa(s.CassandraPort))
+
+	go func() {
+		for {
+			client, acceptErr := lis.Accept()
+			if acceptErr != nil {
+				return
+			}
+
+			go proxyConn(client, target, delay)
+		}
+	}()
+
+	addr, ok := lis.Addr().(*net.TCPAddr)
+	s.Require().True(ok)
+
+	return addr.Port
+}
+
+// proxyConn forwards client to target unchanged and target back to client with each
+// chunk held for delay, then closes both ends when either side ends.
+func proxyConn(client net.Conn, target string, delay time.Duration) {
+	defer func() { _ = client.Close() }()
+
+	var dialer net.Dialer
+
+	node, err := dialer.Dial("tcp", target)
+	if err != nil {
+		return
+	}
+
+	defer func() { _ = node.Close() }()
+
+	go func() {
+		_, _ = io.Copy(node, client)
+		_ = node.Close()
+	}()
+
+	_, _ = io.Copy(delayedWriter{dst: client, delay: delay}, node)
+}
+
+// delayedWriter holds each chunk for delay before writing it to dst.
+type delayedWriter struct {
+	// dst receives every chunk.
+	dst io.Writer
+	// delay is how long each chunk is held.
+	delay time.Duration
+}
+
+// Write sleeps for delay, then writes p to dst; a failed write is CodeUnavailable.
+func (w delayedWriter) Write(p []byte) (int, error) {
+	time.Sleep(w.delay)
+
+	n, err := w.dst.Write(p)
+	if err != nil {
+		return n, apperr.Wrap(err, apperr.CodeUnavailable, "slow proxy write")
+	}
+
+	return n, nil
 }
