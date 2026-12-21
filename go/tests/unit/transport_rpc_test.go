@@ -270,6 +270,7 @@ func fromRPCClientFaultCases() []fromRPCCase {
 			codes.AlreadyExists,
 			apperr.CodeConflict,
 		),
+		fromRPCRow("Aborted", connect.CodeAborted, codes.Aborted, apperr.CodeConflict),
 		fromRPCRow(
 			"Unauthenticated",
 			connect.CodeUnauthenticated,
@@ -347,8 +348,9 @@ func fromRPCRow(
 //
 // What it tests:
 //   - Each mapped Connect code yields the inverse of ToConnectError
-//   - Unimplemented is the caller's error (CodeInvalidInput, never retried); unmapped
-//     codes fall through to CodeUnknown
+//   - Unimplemented is the caller's error (CodeInvalidInput, never retried); Aborted, a
+//     lost compare-and-set, is CodeConflict (permanent: never retried, never counted
+//     by a breaker); unmapped codes fall through to CodeUnknown
 func TestFromRPCError_ConnectCodes(t *testing.T) {
 	t.Parallel()
 

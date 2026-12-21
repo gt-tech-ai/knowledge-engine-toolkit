@@ -4,6 +4,19 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.113] - 2026-12-21
+
+### Fixed
+
+- Go: `clients/rpc/wire` mapped a peer's `ABORTED` to `CodeUnknown`, so a lost
+  compare-and-set (a write over a stale parent) was retried by the client tier and counted
+  against the peer's breaker; a few conflicting writes opened it and every later call failed
+  as unavailable. `ABORTED` now maps to `CodeConflict`, which is permanent: never retried,
+  never counted, and the caller still reads the refusal's `ErrorInfo` details. Python is
+  unchanged: its gRPC boundary already codes every status but `UNAVAILABLE`,
+  `DEADLINE_EXCEEDED` and `RESOURCE_EXHAUSTED` as a terminal `INTERNAL`, so `ABORTED` was
+  never retried there.
+
 ## [0.0.112] - 2026-12-19
 
 ### Added
