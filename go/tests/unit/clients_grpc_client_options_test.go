@@ -23,9 +23,9 @@ import (
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/fixtures"
 )
 
-// errCaptured stops a captured call after its outgoing metadata is recorded; Aborted
-// carries no domain code, so the client tier treats it as transient.
-var errCaptured = status.Error(codes.Aborted, "captured")
+// errCaptured stops a captured call after its outgoing metadata is recorded;
+// Unavailable is transient, so the client tier retries it.
+var errCaptured = status.Error(codes.Unavailable, "captured")
 
 // fastRetrier is a real exponential retrier making up to three attempts with
 // millisecond backoff.
@@ -150,11 +150,11 @@ func testGRPCClientOptionsStampEveryAttemptCase(
 		},
 	)
 
-	require.Equal(t, codes.Aborted,
+	require.Equal(t, codes.Unavailable,
 		status.Code(conn.Invoke(ctx, "/test.Service/Unary", nil, nil)))
 
 	_, err := conn.NewStream(ctx, new(grpc.StreamDesc), "/test.Service/Stream")
-	require.Equal(t, codes.Aborted, status.Code(err))
+	require.Equal(t, codes.Unavailable, status.Code(err))
 
 	require.Len(t, unary, wantUnaryLen, "the transient failure is retried")
 	require.Len(t, stream, 1, "a stream open is never retried")

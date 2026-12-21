@@ -27,7 +27,10 @@ type mapping struct {
 
 // fromWire maps each recognized wire status to its domain code — the inverse of Code.
 // Unimplemented is the caller's error (a method the server lacks), so it is invalid
-// input, never retried. An unrecognized status maps to CodeUnknown.
+// input, never retried. Aborted is a concurrent modification (a compare-and-set the
+// call lost), so it is CodeConflict: the caller re-reads and decides, and the transport
+// never retries it or counts it against the peer's breaker. An unrecognized status
+// maps to CodeUnknown.
 func fromWire(c connect.Code) mapping {
 	if m, ok := callerFault(c); ok {
 		return m
@@ -49,8 +52,18 @@ func fromWire(c connect.Code) mapping {
 	}
 }
 
-// callerFault maps the wire codes that blame the request.
+// callerFault maps the wire codes that blame the request: its content or its access
+// (requestFault), or the state it met (stateFault).
 func callerFault(c connect.Code) (mapping, bool) {
+	if m, ok := requestFault(c); ok {
+		return m, true
+	}
+
+	return stateFault(c)
+}
+
+// requestFault maps the wire codes that blame the request's content or its access.
+func requestFault(c connect.Code) (mapping, bool) {
 	switch c {
 	case connect.CodeNotFound:
 		return mapping{code: apperr.CodeNotFound, msg: "resource not found"}, true
@@ -60,12 +73,23 @@ func callerFault(c connect.Code) (mapping, bool) {
 		return mapping{code: apperr.CodeInvalidInput, msg: "unimplemented"}, true
 	case connect.CodeOutOfRange:
 		return mapping{code: apperr.CodeInvalidInput, msg: "out of range"}, true
-	case connect.CodeAlreadyExists:
-		return mapping{code: apperr.CodeConflict, msg: "resource already exists"}, true
 	case connect.CodeUnauthenticated:
 		return mapping{code: apperr.CodeUnauthorized, msg: "unauthenticated"}, true
 	case connect.CodePermissionDenied:
 		return mapping{code: apperr.CodeForbidden, msg: "permission denied"}, true
+	default:
+		return stdx.Zero[mapping](), false
+	}
+}
+
+// stateFault maps the wire codes that blame the state the request met: a duplicate, a
+// compare-and-set it lost, or a precondition the state must change to meet.
+func stateFault(c connect.Code) (mapping, bool) {
+	switch c {
+	case connect.CodeAlreadyExists:
+		return mapping{code: apperr.CodeConflict, msg: "resource already exists"}, true
+	case connect.CodeAborted:
+		return mapping{code: apperr.CodeConflict, msg: "concurrent modification"}, true
 	case connect.CodeFailedPrecondition:
 		return mapping{
 			code: apperr.CodeFailedPrecondition,
