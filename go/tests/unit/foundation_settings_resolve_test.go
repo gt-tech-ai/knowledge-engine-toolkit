@@ -35,7 +35,7 @@ func stG2() types.SettingsNode { return types.SettingsNode{Kind: stGroup, ID: "g
 func stU() types.SettingsNode { return types.SettingsNode{Kind: stMember, ID: "u"} }
 
 const (
-	// stM1, stM2 and stM3 are resources of stAllowed and stDenied.
+	// stM1, stM2 and stM3 are resources of stAllowed, stDenied and stLabel.
 	stM1 = "m1"
 	stM2 = "m2"
 	stM3 = "m3"
@@ -653,6 +653,7 @@ func TestSettings_BareLockBindsEveryResource(t *testing.T) {
 	}}).resolve(t, stLabel, stM1)
 	assert.Empty(t, valuedLock.Value.GetStringValue())
 	assert.True(t, valuedLock.Source.IsZero())
+	assert.Equal(t, stR(), valuedLock.LockedBy)
 
 	spaceLock := stEntry(stS(), "", nil, true, "")
 	both := stNew(t, map[string][]types.SettingsEntry{stLabel: {
@@ -720,6 +721,8 @@ func TestSettings_BareLockNeedsALockAndALockableKey(t *testing.T) {
 //   - A lock-only m1 entry at the root binds m1 (registry default, LockedBy the root,
 //     the space's m1 Shadowed); the space's m2 resolves to its own value, unlocked.
 //   - ResolveSet lists m1, whose only value the lock shadows, and m2.
+//   - A lock that shadows only a lock-only entry keeps no override: ResolveSet leaves
+//     that resource out.
 func TestSettings_ResourceLockOnADefaultBindsOneResource(t *testing.T) {
 	t.Parallel()
 
@@ -743,6 +746,15 @@ func TestSettings_ResourceLockOnADefaultBindsOneResource(t *testing.T) {
 	set, err := world.engine.ResolveSet(context.Background(), stRequest(), stLabel)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{stM1, stM2}, keysOf(set.Members))
+
+	valueless := stNew(t, map[string][]types.SettingsEntry{stLabel: {
+		stEntry(stR(), "", nil, true, ""),
+		stEntry(stS(), stM3, nil, true, ""),
+	}})
+
+	set, err = valueless.engine.ResolveSet(context.Background(), stRequest(), stLabel)
+	require.NoError(t, err)
+	assert.Empty(t, set.Members)
 }
 
 // keysOf lists a map's keys.

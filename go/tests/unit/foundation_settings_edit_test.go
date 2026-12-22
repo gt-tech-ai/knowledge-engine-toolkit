@@ -18,6 +18,9 @@ import (
 // stCaseOf labels a table case by its index.
 const stCaseOf = "case %d"
 
+// stNewText is the text value every edit of stLabel writes.
+const stNewText = "new"
+
 // stCaller is the caller every edit check asks about.
 func stCaller() types.SettingsCaller { return types.SettingsCaller{ID: "caller"} }
 
@@ -534,7 +537,7 @@ func TestSettings_CanEditBelowABareLock(t *testing.T) {
 			AnyTimes()
 
 		got, err := world.engine.CanEdit(
-			ctx, stCaller(), test.node, stLabel, test.resource, stText("new"),
+			ctx, stCaller(), test.node, stLabel, test.resource, stText(stNewText),
 		)
 		require.NoError(t, err, index)
 		assert.Equal(t, test.want, got, stCaseOf, index)
@@ -577,8 +580,43 @@ func TestSettings_CanEditPassesTheBareReadsError(t *testing.T) {
 
 	engine := settings.New(stRegistry(t), graph, store)
 	got, err := engine.CanEdit(
-		context.Background(), stCaller(), stS(), stLabel, stM1, stText("new"),
+		context.Background(), stCaller(), stS(), stLabel, stM1, stText(stNewText),
 	)
 	assert.True(t, apperr.Is(err, apperr.CodeUnavailable), "bare read: %v", err)
 	assert.False(t, got.Allowed)
+}
+
+// TestSettings_CheckValueRefusesAValueOnABareEntry tests CheckValue on the bare entry
+// of a resource-qualified default.
+//
+// Why this test is important:
+//   - The walk never applies a bare entry's value to a resource, so a stored one would
+//     look saved and change nothing; refusing it at write keeps that impossible.
+//
+// What it tests:
+//   - A value on the bare entry is CodeInvalidInput and the decision is not allowed.
+//   - A lock-only write (nil) or a clear (null) of the bare entry passes, and so does a
+//     value on a resource.
+func TestSettings_CheckValueRefusesAValueOnABareEntry(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	engine := stNew(t, nil).engine
+
+	got, err := engine.CheckValue(ctx, stS(), stLabel, "", stText(stNewText))
+	assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), "bare value: %v", err)
+	assert.False(t, got.Allowed)
+
+	for _, write := range []struct {
+		value    *structpb.Value
+		resource string
+	}{
+		{nil, ""},
+		{structpb.NewNullValue(), ""},
+		{stText(stNewText), stM1},
+	} {
+		got, err = engine.CheckValue(ctx, stS(), stLabel, write.resource, write.value)
+		require.NoError(t, err, write.resource)
+		assert.Equal(t, stAllowedDecision(), got, write.resource)
+	}
 }

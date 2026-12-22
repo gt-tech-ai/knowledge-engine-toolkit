@@ -320,14 +320,16 @@ func isBareLock(
 
 // member reports whether a resolved resource belongs to the key's set: a qualified
 // intersection or union admits it; any other key has a value for it, or a lock
-// shadows an entry for it (an override kept but not applied).
+// shadows an entry that holds a value for it (an override kept but not applied).
 func member(spec *types.SettingsSpec, resolved *types.SettingsResolved) bool {
 	if spec.Op == types.SettingsIntersection || spec.Op == types.SettingsUnion {
 		return resolved.Value.GetBoolValue()
 	}
 
 	return len(resolved.Applied) > 0 || !resolved.Source.IsZero() ||
-		len(resolved.Shadowed) > 0
+		slices.ContainsFunc(resolved.Shadowed, func(entry types.SettingsEntry) bool {
+			return hasValue(entry.Value)
+		})
 }
 
 // resourcesOf are the resources the entries name, sorted, the bare entry left out.

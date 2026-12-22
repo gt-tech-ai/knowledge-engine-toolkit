@@ -15,7 +15,7 @@
 //     entry (resource "") binds every resource below the locking node: it joins each
 //     resource's walk after that node's own entries, so the edit check refuses LOCKED
 //     for any resource below it and Resolve reports it as LockedBy. A bare entry's
-//     value never applies to a resource.
+//     value never applies to a resource, and CheckValue refuses one.
 //   - A constraint may be set at any listed node kind on any axis, and every applicable
 //     value is enforced, folded by its operator: strictest (by Order: lower, higher, or
 //     ancestor, where the empty value is loosest and the first non-empty value, nearest
