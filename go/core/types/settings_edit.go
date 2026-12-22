@@ -64,7 +64,9 @@ type SettingsEditDecision struct {
 	// ancestor.
 	By SettingsNode
 
-	// Resource is the resource a refusal is about, or "".
+	// Resource is the resource a refusal is about: for LOCKED, the locking entry's
+	// resource ("" for a bare lock, which binds every resource); otherwise the resource
+	// written, "" for an unqualified key or the bare entry.
 	Resource string
 
 	// Reason is why the edit was refused; SettingsReasonNone when allowed.

@@ -18,6 +18,9 @@ import (
 // stCaseOf labels a table case by its index.
 const stCaseOf = "case %d"
 
+// stNewText is the text value every edit of stLabel writes.
+const stNewText = "new"
+
 // stCaller is the caller every edit check asks about.
 func stCaller() types.SettingsCaller { return types.SettingsCaller{ID: "caller"} }
 
@@ -481,5 +484,139 @@ func TestSettings_CheckValueNarrowsByEveryOperator(t *testing.T) {
 		got, err := check.world.engine.CheckValue(ctx, stS(), check.key, "", check.value)
 		require.NoError(t, err, check.key)
 		assert.Equal(t, check.want, got, "%s %v", check.key, check.value)
+	}
+}
+
+// TestSettings_CanEditBelowABareLock tests CanEdit on a resource-qualified default
+// whose bare entry is locked.
+//
+// Why this test is important:
+//   - A lock on the bare entry must hold at write as well as at read: if the edit check
+//     looked only at the written resource, a lower node could save a value the resolver
+//     then hides, and the editor would show an edit that does nothing.
+//
+// What it tests:
+//   - Below the bare lock, a write of any resource (one with an entry, one without, or
+//     the bare entry itself) is LOCKED, By the root, naming the bare entry.
+//   - At the locking node the write is allowed.
+//   - With a lock on m1 alone, a write of m2 is allowed and a write of m1 is LOCKED
+//     naming m1; with both locks at the root, the resource's own lock is named, as the
+//     walk reads it.
+func TestSettings_CanEditBelowABareLock(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	bareLock := stDecision(types.SettingsReasonLocked, stR(), "")
+	m1Lock := stEntry(stR(), stM1, nil, true, "")
+	m1Locked := stDecision(types.SettingsReasonLocked, stR(), stM1)
+	m1Only := map[string][]types.SettingsEntry{stLabel: {m1Lock}}
+	bothLocks := stBareLock()
+
+	bothLocks[stLabel] = append(bothLocks[stLabel], m1Lock)
+
+	cases := []struct {
+		stored   map[string][]types.SettingsEntry
+		node     types.SettingsNode
+		resource string
+		want     types.SettingsEditDecision
+	}{
+		{stBareLock(), stS(), stM1, bareLock},
+		{stBareLock(), stS(), stM3, bareLock},
+		{stBareLock(), stS(), "", bareLock},
+		{stBareLock(), stR(), stM1, stAllowedDecision()},
+		{m1Only, stS(), stM2, stAllowedDecision()},
+		{m1Only, stS(), stM1, m1Locked},
+		{bothLocks, stS(), stM1, m1Locked},
+	}
+
+	for index, test := range cases {
+		world := stNew(t, test.stored)
+		world.graph.EXPECT().
+			Administers(gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(true, nil).
+			AnyTimes()
+
+		got, err := world.engine.CanEdit(
+			ctx, stCaller(), test.node, stLabel, test.resource, stText(stNewText),
+		)
+		require.NoError(t, err, index)
+		assert.Equal(t, test.want, got, stCaseOf, index)
+	}
+}
+
+// TestSettings_CanEditPassesTheBareReadsError tests CanEdit when the store fails on
+// the read of a resource-qualified default's bare entry.
+//
+// Why this test is important:
+//   - The bare entry is a second read; a store outage on it must not read as "no lock"
+//     and let a write through.
+//
+// What it tests:
+//   - An UNAVAILABLE error from the bare read comes back with its code, and the
+//     decision beside it is not allowed.
+func TestSettings_CanEditPassesTheBareReadsError(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	graph := mocks.NewMockSettingsGraph(ctrl)
+	store := mocks.NewMockSettingsEntries(ctrl)
+
+	graph.EXPECT().
+		Administers(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(true, nil).
+		AnyTimes()
+	graph.EXPECT().
+		Ancestors(gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(stAncestors).
+		AnyTimes()
+	store.EXPECT().
+		At(gomock.Any(), gomock.Any(), stLabel, stM1).
+		Return(nil, nil).
+		AnyTimes()
+	store.EXPECT().
+		At(gomock.Any(), gomock.Any(), stLabel, "").
+		Return(nil, apperr.New(apperr.CodeUnavailable, "store down")).
+		Times(1)
+
+	engine := settings.New(stRegistry(t), graph, store)
+	got, err := engine.CanEdit(
+		context.Background(), stCaller(), stS(), stLabel, stM1, stText(stNewText),
+	)
+	assert.True(t, apperr.Is(err, apperr.CodeUnavailable), "bare read: %v", err)
+	assert.False(t, got.Allowed)
+}
+
+// TestSettings_CheckValueRefusesAValueOnABareEntry tests CheckValue on the bare entry
+// of a resource-qualified default.
+//
+// Why this test is important:
+//   - The walk never applies a bare entry's value to a resource, so a stored one would
+//     look saved and change nothing; refusing it at write keeps that impossible.
+//
+// What it tests:
+//   - A value on the bare entry is CodeInvalidInput and the decision is not allowed.
+//   - A lock-only write (nil) or a clear (null) of the bare entry passes, and so does a
+//     value on a resource.
+func TestSettings_CheckValueRefusesAValueOnABareEntry(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	engine := stNew(t, nil).engine
+
+	got, err := engine.CheckValue(ctx, stS(), stLabel, "", stText(stNewText))
+	assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), "bare value: %v", err)
+	assert.False(t, got.Allowed)
+
+	for _, write := range []struct {
+		value    *structpb.Value
+		resource string
+	}{
+		{nil, ""},
+		{structpb.NewNullValue(), ""},
+		{stText(stNewText), stM1},
+	} {
+		got, err = engine.CheckValue(ctx, stS(), stLabel, write.resource, write.value)
+		require.NoError(t, err, write.resource)
+		assert.Equal(t, stAllowedDecision(), got, write.resource)
 	}
 }

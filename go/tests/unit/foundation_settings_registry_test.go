@@ -44,9 +44,11 @@ const (
 	stOptional = "k.optional"
 	// stNumberSet is a union constraint over whole-number sets.
 	stNumberSet = "k.numbers"
+	// stLabel is a lockable, resource-qualified text default on places.
+	stLabel = "k.label"
 	// stWriter is the role that admits its holders at a space.
 	stWriter = "writer"
-	// stResourceKind is the resource kind of stAllowed.
+	// stResourceKind is the resource kind of stAllowed, stDenied and stLabel.
 	stResourceKind = "item"
 	// stLimitMax and stLimitDefault bound and default stLimit.
 	stLimitMax     = 100
@@ -144,7 +146,8 @@ func stSpecs() []types.SettingsSpec {
 }
 
 // stMoreSpecs builds the rest of the fixture keys: a resource-qualified union, a
-// default over a boolean that may be unset and a union over sets of whole numbers.
+// default over a boolean that may be unset, a union over sets of whole numbers and a
+// lockable resource-qualified default.
 func stMoreSpecs() []types.SettingsSpec {
 	denied := stSpec(stDenied, types.SettingsConstraint, settings.Bool(false))
 
@@ -165,7 +168,11 @@ func stMoreSpecs() []types.SettingsSpec {
 		stMember,
 	}
 
-	return []types.SettingsSpec{denied, optional, numbers}
+	label := stSpec(stLabel, types.SettingsDefault, settings.Text(""))
+
+	label.Axis, label.ResourceKind, label.Lockable = stPlaces, stResourceKind, true
+
+	return []types.SettingsSpec{denied, optional, numbers, label}
 }
 
 // stRegistry builds the fixture registry, failing the test on a refusal.

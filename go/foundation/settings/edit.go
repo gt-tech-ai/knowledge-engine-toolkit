@@ -41,9 +41,11 @@ func refused(
 // CanEdit answers whether caller may write value (nil for a clear) to key and resource
 // at node. It refuses in a fixed order: KEY_NOT_AT_NODE (the key cannot be set at the
 // node's kind), NOT_NODE_ADMIN (the caller neither administers the node nor holds a
-// role that admits holders there), LOCKED (an ancestor locked the key; on a qualified
-// intersection, the write would leave a locked resource out of a set that still
-// restricts), BELOW_MIN_ROLE (the caller lacks the key's role at the node). A holder a
+// role that admits holders there), LOCKED (an ancestor locked the key; on a lockable
+// resource-qualified default, the resource or the bare entry, which binds every
+// resource, and the decision names the lock's resource; on a qualified intersection,
+// the write would leave a locked resource out of a set that still restricts),
+// BELOW_MIN_ROLE (the caller lacks the key's role at the node). A holder a
 // role admits may write anything an administrator may, a lock included; a consumer
 // that wants only administrators to lock checks that before calling. On an error the
 // decision is never allowed.
@@ -82,14 +84,15 @@ func (e *Engine) CanEdit(
 }
 
 // CheckValue answers whether value may be written to key and resource at node without
-// being narrowed by its ancestors: a tighten-only key refuses LOOSER_THAN_ANCESTOR,
+// being narrowed by its ancestors. A value on the bare entry of a resource-qualified
+// default is CodeInvalidInput, since no resource's walk applies it; a lock-only write
+// or a clear of it passes. Otherwise a tighten-only key refuses LOOSER_THAN_ANCESTOR,
 // with By the binding ancestor (the zero node for the registry default), when folding
 // the ancestors' entries with value changes it. A key without TightenOnly, a clear (a
-// nil or null value), a
-// node with no ancestors and the bare entry always pass; on a qualified intersection
-// the check is per resource. It takes no caller: it follows a passing CanEdit and is
-// not an authorization check. A value the codec refuses is CodeInvalidInput. On an
-// error the decision is never allowed.
+// nil or null value), a node with no ancestors and the bare entry of a constraint
+// always pass; on a qualified intersection the check is per resource. It takes no
+// caller: it follows a passing CanEdit and is not an authorization check. A value the
+// codec refuses is CodeInvalidInput. On an error the decision is never allowed.
 func (e *Engine) CheckValue(
 	ctx context.Context,
 	node types.SettingsNode,
@@ -99,6 +102,10 @@ func (e *Engine) CheckValue(
 	spec, err := e.editable(key, resource)
 	if err != nil {
 		return failed(err)
+	}
+
+	if isBareValue(spec, resource, value) {
+		return failed(refuseKey(key, "its bare entry takes no value"))
 	}
 
 	if !spec.TightenOnly || !hasValue(value) {
@@ -120,6 +127,15 @@ func (e *Engine) CheckValue(
 	}
 
 	return e.checkNarrowed(ctx, spec, perAxis, node, resource, value)
+}
+
+// isBareValue reports whether value is a value written to the bare entry of a
+// resource-qualified default, which no resource's walk applies.
+func isBareValue(
+	spec *types.SettingsSpec, resource string, value *structpb.Value,
+) bool {
+	return spec.Kind == types.SettingsDefault && spec.ResourceKind != "" &&
+		resource == "" && hasValue(value)
 }
 
 // editable returns key's spec, refusing a resource on a key that takes none. A
@@ -254,19 +270,24 @@ func (e *Engine) lockCheck(
 	return e.resourceLock(ctx, spec, perAxis, node, resource, value)
 }
 
-// defaultLock refuses with the first, root-most, ancestor that locks the default.
+// defaultLock refuses with the first, root-most, ancestor that locks the default,
+// judged over the entries the default's walk reads (a bare lock included), in its
+// order, and naming the lock's resource.
 func (e *Engine) defaultLock(
 	ctx context.Context, spec *types.SettingsSpec, perAxis [][]types.SettingsNode,
 	resource string,
 ) (types.SettingsEditDecision, error) {
 	for _, ancestors := range perAxis {
-		entries, err := e.read(ctx, spec, ancestors, resource)
+		entries, err := e.read(ctx, spec, ancestors, walkResources(spec, resource)...)
 		if err != nil {
 			return failed(err)
 		}
 
-		if at := firstLocked(entries); at >= 0 {
-			return refused(types.SettingsReasonLocked, entries[at].Node, resource), nil
+		walk := walkOf(spec, entries, resource)
+		if at := firstLocked(walk); at >= 0 {
+			lock := &walk[at]
+
+			return refused(types.SettingsReasonLocked, lock.Node, lock.Resource), nil
 		}
 	}
 

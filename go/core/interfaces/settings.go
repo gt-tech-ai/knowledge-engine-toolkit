@@ -38,8 +38,9 @@ type SettingsGraph interface {
 // SettingsEntries is the read side of the consumer's settings values store. The engine
 // never changes a slice it returns.
 type SettingsEntries interface {
-	// At returns the entries of key at nodes for resource, in any order; resource "*"
-	// returns every resource of the key, the bare entry included.
+	// At returns the entries of key at nodes for resource, in any order: resource "*"
+	// returns every resource of the key, the bare entry included; any other resource
+	// returns that resource's entries alone ("" the bare entry alone).
 	At(
 		ctx context.Context, nodes []types.SettingsNode, key, resource string,
 	) ([]types.SettingsEntry, error)

@@ -17,7 +17,9 @@ type SettingsEntry struct {
 	// Commit identifies the version that wrote the entry.
 	Commit string
 
-	// Locked binds the value to every node below this one on the key's axis.
+	// Locked binds the value to every node below this one on the key's axis. On the
+	// bare entry of a lockable resource-qualified default it binds every resource of
+	// the key below this node.
 	Locked bool
 }
 
@@ -55,7 +57,8 @@ type SettingsResolved struct {
 	// Resource is the resource resolved, or "".
 	Resource string
 
-	// Shadowed are the entries a lock hides.
+	// Shadowed are the entries a lock hides: every entry the walk reads at a node below
+	// the locking node, a lower lock included.
 	Shadowed []SettingsEntry
 
 	// Applied are the entries a constraint folded.

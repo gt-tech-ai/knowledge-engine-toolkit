@@ -39,7 +39,9 @@ func New(
 }
 
 // Resolve returns key's effective value for req and resource ("" for an unqualified
-// key), with its provenance. It reads the graph once and the values store once.
+// key), with its provenance. It reads the graph once and the values store once per
+// resource it needs: the asked one, and on a lockable resource-qualified default also
+// the bare entry, whose lock binds every resource.
 func (e *Engine) Resolve(
 	ctx context.Context, req types.SettingsContext, key, resource string,
 ) (types.SettingsResolved, error) {
@@ -55,12 +57,12 @@ func (e *Engine) Resolve(
 		return zero, err
 	}
 
-	read := resource
+	read := walkResources(spec, resource)
 	if isQualifiedIntersection(spec) {
-		read = allResources
+		read = []string{allResources}
 	}
 
-	entries, err := e.read(ctx, spec, e.nodesOf(spec, inScope), read)
+	entries, err := e.read(ctx, spec, e.nodesOf(spec, inScope), read...)
 	if err != nil {
 		return zero, err
 	}
@@ -70,7 +72,8 @@ func (e *Engine) Resolve(
 
 // ResolveSet returns a resource-qualified key's members for req, each with its own
 // provenance, or the universe flag when nothing restricts a qualified intersection.
-// A key without a resource kind is CodeInvalidInput.
+// The members come from the resources some entry names: a lock on the bare entry binds
+// each of them but adds none. A key without a resource kind is CodeInvalidInput.
 func (e *Engine) ResolveSet(
 	ctx context.Context, req types.SettingsContext, key string,
 ) (types.SettingsSet, error) {
@@ -186,31 +189,37 @@ func (e *Engine) nodesOf(spec *types.SettingsSpec, inScope scope) []types.Settin
 	return out
 }
 
-// read fetches the key's entries at nodes and orders them: by node, as nodes lists
-// them, then by resource. Entries at other nodes or for another resource are dropped.
-// It works on a copy: the store's reply is never changed.
+// read fetches the key's entries at nodes for each of resources, one store call per
+// resource, and orders them: by node, as nodes lists them, then by resource. Entries
+// at other nodes or for a resource not asked for are dropped. It works on a copy: the
+// store's reply is never changed.
 func (e *Engine) read(
 	ctx context.Context,
 	spec *types.SettingsSpec,
 	nodes []types.SettingsNode,
-	resource string,
+	resources ...string,
 ) ([]types.SettingsEntry, error) {
 	if len(nodes) == 0 {
 		return nil, nil
 	}
 
-	entries, err := e.entries.At(ctx, nodes, spec.Name, resource)
-	if err != nil {
-		return nil, err
+	var entries []types.SettingsEntry
+
+	for _, resource := range resources {
+		reply, err := e.entries.At(ctx, nodes, spec.Name, resource)
+		if err != nil {
+			return nil, err
+		}
+
+		entries = append(entries, reply...)
 	}
 
-	entries = slices.DeleteFunc(
-		slices.Clone(entries),
-		func(entry types.SettingsEntry) bool {
-			return !slices.Contains(nodes, entry.Node) ||
-				(resource != allResources && entry.Resource != resource)
-		},
-	)
+	every := slices.Contains(resources, allResources)
+
+	entries = slices.DeleteFunc(entries, func(entry types.SettingsEntry) bool {
+		return !slices.Contains(nodes, entry.Node) ||
+			(!every && !slices.Contains(resources, entry.Resource))
+	})
 
 	slices.SortStableFunc(entries, func(a, b types.SettingsEntry) int {
 		return cmp.Or(
@@ -237,25 +246,90 @@ func (e *Engine) resolveFrom(
 		), nil
 	}
 
+	if spec.Kind == types.SettingsDefault {
+		return resolveDefault(spec, walkOf(spec, entries, resource), resource), nil
+	}
+
 	own := slices.DeleteFunc(slices.Clone(entries), func(entry types.SettingsEntry) bool {
 		return entry.Resource != resource
 	})
 
-	if spec.Kind == types.SettingsDefault {
-		return resolveDefault(spec, own, resource), nil
-	}
-
 	return resolveConstraint(spec, own, resource)
 }
 
+// bareLockBinds reports whether a lock on spec's bare entry binds every resource: the
+// key is a lockable resource-qualified default.
+func bareLockBinds(spec *types.SettingsSpec) bool {
+	return spec.Kind == types.SettingsDefault && spec.ResourceKind != "" && spec.Lockable
+}
+
+// walkResources are the resources a default's walk for resource reads: the resource,
+// and its bare entry when a bare lock binds it.
+func walkResources(spec *types.SettingsSpec, resource string) []string {
+	if resource != "" && bareLockBinds(spec) {
+		return []string{resource, ""}
+	}
+
+	return []string{resource}
+}
+
+// walkOf are the entries a default's walk reads for resource, from entries ordered by
+// node: the resource's own and, when a bare lock binds it, every locked bare entry,
+// placed after the resource's entries at the same node so that node's own value and
+// lock come first. The walk takes a value only from the resource's own entries.
+func walkOf(
+	spec *types.SettingsSpec, entries []types.SettingsEntry, resource string,
+) []types.SettingsEntry {
+	var out, bare []types.SettingsEntry
+
+	for at := range entries {
+		entry := &entries[at]
+
+		out, bare = flushBare(out, bare, entry.Node)
+
+		if entry.Resource == resource {
+			out = append(out, *entry)
+		}
+
+		if isBareLock(spec, entry, resource) {
+			bare = append(bare, *entry)
+		}
+	}
+
+	return append(out, bare...)
+}
+
+// flushBare moves the bare locks held back into out once the walk reaches another
+// node than theirs.
+func flushBare(
+	out, bare []types.SettingsEntry, node types.SettingsNode,
+) (walk, held []types.SettingsEntry) {
+	if len(bare) > 0 && bare[0].Node != node {
+		return append(out, bare...), nil
+	}
+
+	return out, bare
+}
+
+// isBareLock reports whether entry is a locked bare entry that binds resource.
+func isBareLock(
+	spec *types.SettingsSpec, entry *types.SettingsEntry, resource string,
+) bool {
+	return resource != "" && entry.Resource == "" && entry.Locked && bareLockBinds(spec)
+}
+
 // member reports whether a resolved resource belongs to the key's set: a qualified
-// intersection or union admits it; any other key has a value for it.
+// intersection or union admits it; any other key has a value for it, or a lock
+// shadows an entry that holds a value for it (an override kept but not applied).
 func member(spec *types.SettingsSpec, resolved *types.SettingsResolved) bool {
 	if spec.Op == types.SettingsIntersection || spec.Op == types.SettingsUnion {
 		return resolved.Value.GetBoolValue()
 	}
 
-	return len(resolved.Applied) > 0 || !resolved.Source.IsZero()
+	return len(resolved.Applied) > 0 || !resolved.Source.IsZero() ||
+		slices.ContainsFunc(resolved.Shadowed, func(entry types.SettingsEntry) bool {
+			return hasValue(entry.Value)
+		})
 }
 
 // resourcesOf are the resources the entries name, sorted, the bare entry left out.
@@ -303,12 +377,12 @@ func addCommit(commits []string, commit string) []string {
 }
 
 // resolveDefault walks a default's entries root first: the deepest value wins, and the
-// first lock stops the walk, shadowing every entry below it.
+// first lock stops the walk, shadowing every entry below its node.
 func resolveDefault(
 	spec *types.SettingsSpec, entries []types.SettingsEntry, resource string,
 ) types.SettingsResolved {
 	res := newResolved(spec, resource)
-	source, lock := walkDefault(spec, entries)
+	source, lock := walkDefault(spec, entries, resource)
 
 	if source >= 0 {
 		res.Value, res.Source = entries[source].Value, entries[source].Node
@@ -316,7 +390,12 @@ func resolveDefault(
 
 	if lock >= 0 {
 		res.LockedBy = entries[lock].Node
-		res.Shadowed = append(res.Shadowed, entries[lock+1:]...)
+
+		for at := range entries {
+			if below(entries, lock, at) {
+				res.Shadowed = append(res.Shadowed, entries[at])
+			}
+		}
 	}
 
 	res.Commits = defaultCommits(entries, source, lock)
@@ -324,16 +403,23 @@ func resolveDefault(
 	return res
 }
 
-// walkDefault returns the index of the deepest value at or above the first lock, and
-// of that lock; each is -1 when there is none. A null value is no value: the walk
-// skips it as it skips an absent one.
+// below reports whether the entry at index at lies below the node of the lock at index
+// lock: after it in the walk, at another node.
+func below(entries []types.SettingsEntry, lock, at int) bool {
+	return lock >= 0 && at > lock && entries[at].Node != entries[lock].Node
+}
+
+// walkDefault returns the index of the deepest value of resource at or above the first
+// lock, and of that lock; each is -1 when there is none. A null value is no value: the
+// walk skips it as it skips an absent one, and a bare entry's value never applies to a
+// resource.
 func walkDefault(
-	spec *types.SettingsSpec, entries []types.SettingsEntry,
+	spec *types.SettingsSpec, entries []types.SettingsEntry, resource string,
 ) (source, lock int) {
 	source = -1
 
 	for index := range entries {
-		if hasValue(entries[index].Value) {
+		if hasValue(entries[index].Value) && entries[index].Resource == resource {
 			source = index
 		}
 
@@ -350,7 +436,7 @@ func defaultCommits(entries []types.SettingsEntry, source, lock int) []string {
 	var commits []string
 
 	for at := range entries {
-		if at == source || at == lock || (lock >= 0 && at > lock) {
+		if at == source || at == lock || below(entries, lock, at) {
 			commits = addCommit(commits, entries[at].Commit)
 		}
 	}

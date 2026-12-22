@@ -102,7 +102,8 @@ type SettingsSpec struct {
 	Nodes []SettingsNodeKind
 
 	// Lockable lets a default's ancestor lock it, or a resource-qualified intersection
-	// lock one resource.
+	// lock one resource. On a resource-qualified default a lock is per resource, and a
+	// lock on the bare entry binds every resource below its node.
 	Lockable bool
 
 	// TightenOnly refuses a constraint value its ancestors would narrow.
