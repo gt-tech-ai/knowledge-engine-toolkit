@@ -17,8 +17,11 @@ On the wrapped method (``answer`` by default) it:
    with ``source=online``.
 
 Nothing in the task reaches the caller: an exception is logged with its code and counted
-``outcome=error``, and a fact-publish failure is logged and counted. At ``sample_rate``
-0.0 (the default a composition root ships) every attribute is the inner one, unwrapped.
+``outcome=error``, and a fact-publish failure is logged and counted. A metrics emission
+that raises is logged at warning with its series name and skipped, so it never fails an
+answer (a dropped sample is counted on the request path) and never skips the emissions or
+the publish after it. At ``sample_rate`` 0.0 (the default a composition root ships) every
+attribute is the inner one, unwrapped.
 
 Metrics: ``eval_online_samples_total{outcome}`` (``graded``, ``ungraded``, ``error``,
 ``dropped_overflow``, ``skipped``), ``eval_online_grades_total{org, passed}``,
@@ -30,8 +33,7 @@ counted ``ungraded``, leaves the EWMA untouched and publishes no fact.
 ``passed`` (``"true"`` or ``"false"``), so a pass rate per org over any window is
 ``increase(...{passed="true"}) / increase(...)``; the EWMA stays fleet-wide. Ungraded,
 skipped, dropped and failed samples are not counted there. It adds one series per org
-and outcome; an org that stops grading keeps its series until the process restarts. A
-failure to count is logged at warning and never skips the fact publish.
+and outcome; an org that stops grading keeps its series until the process restarts.
 """
 
 from __future__ import annotations
@@ -282,29 +284,41 @@ class EvalSamplingProxy:
                 ``skipped``.
 
         """
-        if self._samples is not None:
-            self._samples.inc(outcome=outcome)
+        samples = self._samples
+        if samples is not None:
+            self._emit("eval_online_samples_total", lambda: samples.inc(outcome=outcome))
 
     def _count_grade(self, *, org: str, passed: bool) -> None:
         """Count one graded sample under its org and verdict (no-op without metrics).
-
-        A counter failure is logged at warning and swallowed, so the fact publish after
-        it still runs and nothing escapes the background task.
 
         Args:
             org: The sample's organization.
             passed: Whether the grade passed.
 
         """
-        if self._grades is None:
-            return
+        grades = self._grades
+        if grades is not None:
+            label = "true" if passed else "false"
+            self._emit(
+                "eval_online_grades_total", lambda: grades.inc(org=org, passed=label)
+            )
+
+    def _emit(self, metric: str, emission: Callable[[], None]) -> None:
+        """Run one metrics emission; log a failure at warning and carry on.
+
+        A metrics provider that raises must never fail an answer or skip the work after
+        the emission, and the background task has no caller to see the exception.
+
+        Args:
+            metric: The series name, logged on failure.
+            emission: The call that emits it.
+
+        """
         try:
-            self._grades.inc(org=org, passed="true" if passed else "false")
+            emission()
         except Exception:
             self._logger.warning(
-                "online eval grade count failed",
-                metric="eval_online_grades_total",
-                exc_info=True,
+                "online eval metric failed", metric=metric, exc_info=True
             )
 
     def _observe(self, *, passed: bool) -> None:
@@ -319,8 +333,9 @@ class EvalSamplingProxy:
         self._pass_rate = (
             value if previous is None else previous + PASS_RATE_ALPHA * (value - previous)
         )
-        if self._gauge is not None:
-            self._gauge.set(self._pass_rate)
+        gauge, rate = self._gauge, self._pass_rate
+        if gauge is not None:
+            self._emit("eval_online_pass_rate", lambda: gauge.set(rate))
 
     def _publish(self, sample: OnlineEvalSample) -> None:
         """Publish ``sample`` as one ``eval_results`` fact; log and count a failure.
@@ -351,8 +366,9 @@ class EvalSamplingProxy:
             self._options.facts.publish([fact])
         except Exception:
             self._logger.warning("online eval fact publish failed", exc_info=True)
-            if self._fact_errors is not None:
-                self._fact_errors.inc()
+            fact_errors = self._fact_errors
+            if fact_errors is not None:
+                self._emit("eval_online_fact_errors_total", fact_errors.inc)
 
 
 def _sample(captured: OnlineEvalCapture, grade: GradeResult) -> OnlineEvalSample:

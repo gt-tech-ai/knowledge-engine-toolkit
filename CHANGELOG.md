@@ -21,8 +21,16 @@ All notable changes to this project are recorded here. The format follows
 - Python: `eval_score_drift` gains an `org` label from `DriftKey.org_id` (`""` when the run
   has none), so two organizations' runs on the same model, prompt version and grader no
   longer overwrite one series. An aggregation that names its `by` labels is unchanged; a
-  reader of the raw series sees one series per org. `eval_score` and `eval_ungraded_total`
-  keep their labels.
+  reader of the raw series sees one series per org. `org=""` is a run with no org, a
+  fleet-level series, never a tenant. `eval_score` and `eval_ungraded_total` keep their
+  labels. A consumer that registers `eval_score_drift` itself must add `org` to its label
+  list, or the gauge is not set (the provider rejects a label-set mismatch, and
+  `report_eval_telemetry` logs "eval telemetry failed").
+- Python: `EvalSamplingProxy` no longer lets a raising metrics provider escape: each
+  emission (`eval_online_samples_total`, `eval_online_grades_total`, `eval_online_pass_rate`,
+  `eval_online_fact_errors_total`) is logged at warning with its metric name and skipped, so
+  an answer is never failed by the `dropped_overflow` count on the request path and a
+  graded sample's fact is still published.
 - Go: unchanged.
 
 ## [0.0.113] - 2026-12-21

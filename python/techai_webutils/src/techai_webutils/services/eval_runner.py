@@ -195,9 +195,11 @@ def _set_drift(scores: Mapping[str, Sequence[float]], telemetry: EvalTelemetry) 
     """Check each baselined grader for drift and set its ``eval_score_drift`` gauge.
 
     The gauge is labelled ``model``, ``prompt_version``, ``grader`` and ``org`` (the
-    key's ``org_id``). ``org`` is added here, not in ``_labels``, so the ``eval_score``
-    histogram keeps its labels. One series per org, model, prompt version and grader
-    with a baseline; a series stays until the process restarts.
+    key's ``org_id``). ``org=""`` is a run with no org, a fleet-level series, never a
+    tenant, so a per-org alert must not route on it. ``org`` is added here, not in
+    ``_labels``, so the ``eval_score`` histogram keeps its labels. One series per org,
+    model, prompt version and grader with a baseline; a series stays until the process
+    restarts.
 
     Args:
         scores: The run's scores by grader name.

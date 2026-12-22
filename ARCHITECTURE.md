@@ -356,8 +356,9 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `eval_online_grades_total{org, passed}` (graded samples only, so a per-org pass rate is a
   ratio of `increase()`s; the EWMA stays fleet-wide) and publishes one `eval_results` fact
   with `source=online`. Nothing in the task reaches the caller (counted
-  `eval_online_samples_total{outcome=error}`); at `sample_rate` 0.0 every attribute is the
-  inner one. `drain()` awaits the running grades on shutdown.
+  `eval_online_samples_total{outcome=error}`), and a metrics emission that raises is logged
+  at warning with its series name and skipped, never failing an answer; at `sample_rate`
+  0.0 every attribute is the inner one. `drain()` awaits the running grades on shutdown.
 - **Python — semantic cache proxy.** `clients/semantic_cache/proxy.SemanticCacheProxy`
   is a read-through decorator around one bound method (`SemanticCacheBinding`: the unary `method`,
   optionally a `stream_method`, and how arguments map to a query and a `CacheNamespace`). A hit
