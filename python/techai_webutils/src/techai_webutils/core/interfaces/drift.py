@@ -3,9 +3,9 @@
 The contract the drift tier implements: two bucketed distributions of grader scores in,
 one ``DriftResult`` out. A ``ScoreDistribution`` counts ``GradeResult.score`` values (the
 eval tier's own score type, ``[0, 1]``) into equal-width buckets and carries a
-``DriftKey``, the labels the drift series carry: ``model``, ``prompt_version`` and
-``grader`` (plus the ``dataset`` and ``org_id`` an analytics fact is filed under). No new
-eval type is defined here.
+``DriftKey``, the labels the drift series carry: ``model``, ``prompt_version``,
+``grader`` and ``org_id`` (the ``org`` label), plus the ``dataset`` an analytics fact is
+filed under. No new eval type is defined here.
 """
 
 from __future__ import annotations
@@ -38,7 +38,8 @@ class DriftKey:
     dataset: str = ""
     """The dataset the scores were measured on (an analytics dimension)."""
     org_id: str = ""
-    """The organization a drift fact is filed under."""
+    """The organization a drift fact is filed under and the ``org`` label of the
+    ``eval_score_drift`` gauge; empty when the run has none."""
 
 
 @dataclass(frozen=True, slots=True)

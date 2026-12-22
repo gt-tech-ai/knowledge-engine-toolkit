@@ -4,6 +4,27 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.114] - 2026-12-22
+
+### Added
+
+- Python (`techai-webutils` 0.27.0): `EvalSamplingProxy` counts each graded online sample in
+  `eval_online_grades_total{org, passed}` (`passed` is `"true"` or `"false"`; `org` is the
+  capture's org). Ungraded, skipped, dropped and failed samples are not counted there; they
+  stay in `eval_online_samples_total{outcome}`. A pass rate per org over any window is
+  `increase(...{passed="true"}) / increase(...)`. `eval_online_pass_rate`,
+  `eval_online_samples_total` and `eval_online_fact_errors_total` are unchanged. A failure
+  to count is logged at warning and never skips the fact publish.
+
+### Changed
+
+- Python: `eval_score_drift` gains an `org` label from `DriftKey.org_id` (`""` when the run
+  has none), so two organizations' runs on the same model, prompt version and grader no
+  longer overwrite one series. An aggregation that names its `by` labels is unchanged; a
+  reader of the raw series sees one series per org. `eval_score` and `eval_ungraded_total`
+  keep their labels.
+- Go: unchanged.
+
 ## [0.0.113] - 2026-12-21
 
 ### Fixed

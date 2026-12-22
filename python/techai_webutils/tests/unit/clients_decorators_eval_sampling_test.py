@@ -7,8 +7,10 @@ Why this test is important:
 
 What it tests:
     Answer-first ordering, grader and publisher failures contained, the 0.0 passthrough,
-    sampling at 1.0, the pass-rate gauge, tenant scoping, the in-flight cap and the one
-    analytics fact per graded sample.
+    sampling at 1.0, the pass-rate gauge, tenant scoping, the in-flight cap, the one
+    analytics fact per graded sample, and the per-org grade counter
+    ``eval_online_grades_total{org, passed}`` (graded samples only, its label set, and a
+    raising counter contained).
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, call, create_autospec
 
 import pytest
 
+from techai_webutils.clients.decorators import eval_sampling
 from techai_webutils.clients.decorators.eval_sampling import (
     EvalSamplingOptions,
     EvalSamplingProxy,
@@ -27,7 +30,7 @@ from techai_webutils.core.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.dataset import EvalCase
 from techai_webutils.core.interfaces.fact_publisher import FactPublisher
 from techai_webutils.core.interfaces.grader import EvalOutput, Grader, GradeResult
-from techai_webutils.core.interfaces.metrics import MetricsProvider
+from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
 from techai_webutils.core.interfaces.online_eval import (
     OnlineEvalCapture,
     OnlineEvalSample,
@@ -76,7 +79,10 @@ class _Workflow:
 def _capture(
     args: tuple[object, ...], _kwargs: Mapping[str, object], result: object
 ) -> OnlineEvalCapture | None:
-    """Grade the call's query and answer for org ``o-1`` (``None`` for query ``skip``).
+    """Grade the call's query and answer under an org chosen by the query.
+
+    Query ``skip`` returns ``None``; ``other?`` is org ``o-2``; ``no-org`` has an empty
+    org (so the proxy skips it); every other query is org ``o-1``.
 
     Args:
         args: The proxied call's positional arguments; the first is the query.
@@ -90,10 +96,11 @@ def _capture(
     query = cast("str", args[0])
     if query == "skip":
         return None
+    org = {"other?": "o-2", "no-org": ""}.get(query, "o-1")
     return OnlineEvalCapture(
         case=EvalCase(id="r-1", inputs={"query": query}, expected={}, metadata={}),
         output=EvalOutput(answer=cast("str", result), citations=(), trace_id="t-1"),
-        org_id="o-1",
+        org_id=org,
         workspace_id="w-1",
         request_id="r-1",
         model="m",
@@ -155,6 +162,8 @@ class _Rig:
         self.metrics: MagicMock = cast(
             "MagicMock", create_autospec(MetricsProvider, instance=True)
         )
+        self.counters: dict[str, MagicMock] = {}
+        cast("MagicMock", self.metrics.counter).side_effect = self._counter
         self.proxy: EvalSamplingProxy = EvalSamplingProxy(
             self.inner,
             EvalSamplingOptions(
@@ -167,6 +176,24 @@ class _Rig:
                 metrics=cast("MetricsProvider", self.metrics),
                 facts=cast("FactPublisher", self.facts),
             ),
+        )
+
+    def _counter(
+        self, name: str, _help_text: str, _labels: list[str] | None = None
+    ) -> MagicMock:
+        """Return one counter mock per metric name, so each series is read apart.
+
+        Args:
+            name: The counter's metric name.
+            _help_text: The counter's help text (unused).
+            _labels: The counter's label names (unused).
+
+        Returns:
+            The counter mock registered under ``name``.
+
+        """
+        return self.counters.setdefault(
+            name, cast("MagicMock", create_autospec(MetricCounter, instance=True))
         )
 
     @property
@@ -196,9 +223,22 @@ class _Rig:
             The number of ``eval_online_samples_total`` increments for ``outcome``.
 
         """
-        counter = cast("MagicMock", cast("MagicMock", self.metrics.counter).return_value)
+        counter = self.counters["eval_online_samples_total"]
         calls = cast("list[object]", cast("MagicMock", counter.inc).call_args_list)
         return calls.count(call(outcome=outcome))
+
+    def grades(self) -> list[object]:
+        """Return the increments of the per-org grade counter.
+
+        Returns:
+            The ``eval_online_grades_total`` ``inc`` calls, in order; ``[]`` when the
+            counter was never registered.
+
+        """
+        counter = self.counters.get("eval_online_grades_total")
+        if counter is None:
+            return []
+        return cast("list[object]", cast("MagicMock", counter.inc).call_args_list)
 
     def recorded(self) -> list[OnlineEvalSample]:
         """Return the samples the sink received.
@@ -285,7 +325,8 @@ async def test_sample_rate_zero_is_passthrough() -> None:
 
     What it tests:
         ``answer`` and a plain attribute are the inner objects (``is``), and an answer
-        grades nothing.
+        grades nothing and counts no grade; the grade counter is registered exactly when
+        the sample counter is.
     """
     rig = _Rig(rate=0.0)
 
@@ -294,6 +335,10 @@ async def test_sample_rate_zero_is_passthrough() -> None:
     assert await rig.answer() == _ANSWER
     await rig.proxy.drain()
     rig.grade_call.assert_not_awaited()
+    assert rig.grades() == []
+    assert ("eval_online_grades_total" in rig.counters) == (
+        "eval_online_samples_total" in rig.counters
+    )
 
 
 @pytest.mark.asyncio
@@ -387,7 +432,7 @@ async def test_overflow_is_dropped_and_counted() -> None:
     What it tests:
         With ``max_inflight=1`` and the first grade blocked, a second answer is still
         returned, its sample is counted ``outcome=dropped_overflow`` and only one case is
-        graded.
+        graded; only the released first sample counts as a grade.
     """
     rig = _Rig(max_inflight=1)
     release = asyncio.Event()
@@ -416,6 +461,7 @@ async def test_overflow_is_dropped_and_counted() -> None:
 
     assert rig.grade_call.await_count == 1
     assert rig.counted("dropped_overflow") == 1
+    assert rig.grades() == [call(org="o-1", passed="true")]
 
 
 @pytest.mark.asyncio
@@ -507,3 +553,171 @@ async def test_ungraded_sample_is_counted_and_leaves_the_pass_rate_alone() -> No
     assert cast("MagicMock", gauge.set).call_count == 1
     assert (rig.counted("graded"), rig.counted("ungraded")) == (1, 1)
     assert cast("MagicMock", rig.facts.publish).call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_graded_samples_count_one_grade_under_their_org() -> None:
+    """Each graded sample counts one grade under its own org.
+
+    Why this test is important:
+        A fleet-wide EWMA cannot say which organization's quality fell; the per-org
+        counter is what a per-org pass rate is computed from.
+
+    What it tests:
+        Two passing answers for orgs ``o-1`` and ``o-2`` count
+        ``{org="o-1", passed="true"}`` and ``{org="o-2", passed="true"}`` once each,
+        while the pass-rate gauge is still set per grade and both count ``graded``.
+    """
+    rig = _Rig()
+    gauge = cast("MagicMock", cast("MagicMock", rig.metrics.gauge).return_value)
+
+    _ = await rig.answer("a?")
+    _ = await rig.answer("other?")
+    await rig.proxy.drain()
+
+    assert rig.grades() == [
+        call(org="o-1", passed="true"),
+        call(org="o-2", passed="true"),
+    ]
+    assert cast("MagicMock", gauge.set).call_count == _TWO
+    assert rig.counted("graded") == _TWO
+
+
+@pytest.mark.asyncio
+async def test_failed_grade_counts_as_not_passed() -> None:
+    """A failing grade counts under ``passed="false"``.
+
+    Why this test is important:
+        The per-org pass rate is passing grades over all grades; a failure counted as a
+        pass, or not at all, would hide a regression.
+
+    What it tests:
+        One failing answer counts ``{org="o-1", passed="false"}`` once.
+    """
+    rig = _Rig(grade=_grade(passed=False))
+
+    _ = await rig.answer()
+    await rig.proxy.drain()
+
+    assert rig.grades() == [call(org="o-1", passed="false")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("grade", "query", "outcome"),
+    [
+        pytest.param(
+            GradeResult.abstain("judge", "no reference"),
+            "pto?",
+            "ungraded",
+            id="ungraded",
+        ),
+        pytest.param(None, "skip", "skipped", id="skipped"),
+        pytest.param(None, "no-org", "skipped", id="no-org"),
+        pytest.param(
+            AppError(ErrorCode.UNAVAILABLE, "judge down"), "pto?", "error", id="error"
+        ),
+    ],
+)
+async def test_only_graded_samples_count_as_grades(
+    grade: GradeResult | Exception | None, query: str, outcome: str
+) -> None:
+    """A sample that was not graded counts no grade.
+
+    Why this test is important:
+        A skipped, ungraded or failed sample counted as a grade would move a per-org
+        pass rate with no verdict behind it.
+
+    What it tests:
+        Each non-graded path leaves the grade counter untouched and counts its sample
+        under its outcome exactly once, as before.
+
+    Args:
+        grade: What the grader returns or raises (``None``: a passing grade).
+        query: The question asked.
+        outcome: The ``eval_online_samples_total`` outcome the sample counts under.
+
+    """
+    rig = _Rig(grade=grade)
+
+    _ = await rig.answer(query)
+    await rig.proxy.drain()
+
+    assert rig.grades() == []
+    assert rig.counted(outcome) == 1
+
+
+@pytest.mark.asyncio
+async def test_raising_grade_counter_is_logged_and_contained(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A grade counter that raises costs its count, nothing else.
+
+    Why this test is important:
+        The grade runs in a fire-and-forget task; a metrics failure there would reach
+        no caller and no log, and would skip the fact publish.
+
+    What it tests:
+        With the grade counter raising, the answer is returned, the sample counts
+        ``graded``, the pass-rate gauge and the fact publisher run once each, and one
+        warning names ``eval_online_grades_total``.
+
+    Args:
+        monkeypatch: Swaps the module's logger factory for a mock before the proxy is
+            built.
+
+    """
+    logger = MagicMock()
+    monkeypatch.setattr(eval_sampling, "get_logger", lambda _name: logger)
+    rig = _Rig()
+    grades = cast("MagicMock", rig.counters["eval_online_grades_total"].inc)
+    grades.side_effect = RuntimeError("registry down")
+    gauge = cast("MagicMock", cast("MagicMock", rig.metrics.gauge).return_value)
+
+    assert await rig.answer() == _ANSWER
+    await rig.proxy.drain()
+
+    assert rig.counted("graded") == 1
+    assert cast("MagicMock", gauge.set).call_count == 1
+    assert cast("MagicMock", rig.facts.publish).call_count == 1
+    cast("MagicMock", logger.warning).assert_called_once_with(
+        "online eval grade count failed",
+        metric="eval_online_grades_total",
+        exc_info=True,
+    )
+
+
+def test_grade_counter_labels_are_org_and_passed_only() -> None:
+    """The grade counter is registered with exactly ``org`` and ``passed``.
+
+    Why this test is important:
+        Labels are a published contract and a cardinality bound; a content label would
+        explode the series count and leak data.
+
+    What it tests:
+        ``eval_online_grades_total`` registers with labels ``["org", "passed"]``, and
+        the sample and fact-error counters keep ``["outcome"]`` and ``[]``.
+    """
+    rig = _Rig()
+
+    calls = cast("MagicMock", rig.metrics.counter).call_args_list
+    assert (
+        call(
+            "eval_online_grades_total",
+            "Graded online eval samples by organization and whether they passed.",
+            ["org", "passed"],
+        )
+        in calls
+    )
+    assert (
+        call("eval_online_samples_total", "Online eval samples by outcome.", ["outcome"])
+        in calls
+    )
+    assert (
+        call(
+            "eval_online_fact_errors_total",
+            "Online eval facts that failed to publish.",
+            [],
+        )
+        in calls
+    )
