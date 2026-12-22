@@ -4,6 +4,25 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.115] - 2026-12-22
+
+### Changed
+
+- Go: `foundation/settings` lets a lock on the bare entry (resource `""`) of a lockable
+  resource-qualified default bind every resource of the key below the locking node.
+  `Resolve` and `ResolveSet` walk each resource with the bare locks above it: the
+  resource's deepest value at or above the lock wins (the locking node's own value
+  included), `LockedBy` is the bare lock's node, and every entry below that node is
+  `Shadowed`; a bare entry's value never applies to a resource. `CanEdit` refuses
+  `LOCKED` for a write of any resource below a bare lock, `By` the locking node and
+  `Resource` `""`; a write at the locking node is allowed. A lock on one resource, an
+  unqualified key and every constraint behave as before.
+- Go: for such a key, `Resolve` and `CanEdit` read the values store twice (the resource and
+  the bare entry), never the whole key.
+- Go: `ResolveSet` on a resource-qualified default lists a resource whose only entry a
+  lock shadows (an override kept but not applied), with that provenance; before, it was
+  left out. Python is unchanged: it has no default walk or edit check.
+
 ## [0.0.113] - 2026-12-21
 
 ### Fixed

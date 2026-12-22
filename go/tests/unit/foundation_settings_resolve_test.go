@@ -138,8 +138,17 @@ func stAt(stored map[string][]types.SettingsEntry) stAtFunc {
 	}
 }
 
-// stNew builds an engine whose store holds stored, per key.
+// stNew builds an engine over the fixture registry whose store holds stored, per key.
 func stNew(t *testing.T, stored map[string][]types.SettingsEntry) *stWorld {
+	t.Helper()
+
+	return stNewOver(t, stRegistry(t), stored)
+}
+
+// stNewOver builds an engine over reg whose store holds stored, per key.
+func stNewOver(
+	t *testing.T, reg *settings.Registry, stored map[string][]types.SettingsEntry,
+) *stWorld {
 	t.Helper()
 
 	ctrl := gomock.NewController(t)
@@ -159,7 +168,7 @@ func stNew(t *testing.T, stored map[string][]types.SettingsEntry) *stWorld {
 		DoAndReturn(stAt(stored)).
 		AnyTimes()
 
-	return &stWorld{graph: graph, engine: settings.New(stRegistry(t), graph, store)}
+	return &stWorld{graph: graph, engine: settings.New(reg, graph, store)}
 }
 
 // resolve resolves key for stRequest, failing the test on an error.
@@ -580,6 +589,160 @@ func TestSettings_ResolveLeavesTheStoresReplyAlone(t *testing.T) {
 
 	_, err = engine.Resolve(ctx, stRequest(), stNote, "")
 	assert.True(t, apperr.Is(err, apperr.CodeInternal), "unknown axis: %v", err)
+}
+
+const (
+	// stRootText and stSpaceText are the text values set at the root and the space.
+	stRootText  = "root"
+	stSpaceText = "space"
+)
+
+// stText is a text value.
+func stText(text string) *structpb.Value { return structpb.NewStringValue(text) }
+
+// stBareLock is a store with stLabel's bare entry locked at the root (lock only) and
+// the space setting m1 and m2.
+func stBareLock() map[string][]types.SettingsEntry {
+	return map[string][]types.SettingsEntry{stLabel: {
+		stEntry(stR(), "", nil, true, stLockCommit),
+		stEntry(stS(), stM1, stText(stSpaceText), false, "s1"),
+		stEntry(stS(), stM2, stText("space2"), false, "s2"),
+	}}
+}
+
+// TestSettings_BareLockBindsEveryResource tests Resolve and ResolveSet on a lockable
+// resource-qualified default whose bare entry is locked.
+//
+// Why this test is important:
+//   - One lock on the bare entry is how an ancestor fixes every resource of a key; if
+//     the walk read only the asked resource's entries, a lower node could still
+//     override any resource under the lock.
+//
+// What it tests:
+//   - A lock-only bare entry at the root binds m1: the registry default, LockedBy the
+//     root, the space's m1 entry Shadowed, the lock's commit kept.
+//   - With a root value for m1, the root's value wins: its own entry comes before the
+//     bare lock at the same node.
+//   - A bare lock's value never applies to a resource.
+//   - With the root's m1 entry locked too, the root's own m1 lock binds and Shadowed
+//     holds the stored entries below the root, the space's bare lock included.
+//   - ResolveSet lists every resource an entry names, each equal to its own Resolve.
+func TestSettings_BareLockBindsEveryResource(t *testing.T) {
+	t.Parallel()
+
+	spaceM1 := stEntry(stS(), stM1, stText(stSpaceText), false, "s1")
+
+	locked := stNew(t, stBareLock()).resolve(t, stLabel, stM1)
+	assert.Empty(t, locked.Value.GetStringValue())
+	assert.True(t, locked.Source.IsZero())
+	assert.Equal(t, stR(), locked.LockedBy)
+	assert.Equal(t, []types.SettingsEntry{spaceM1}, locked.Shadowed)
+	assert.Contains(t, locked.Commits, stLockCommit)
+
+	rootLock := stEntry(stR(), "", nil, true, stLockCommit)
+	rootValue := stNew(t, map[string][]types.SettingsEntry{stLabel: {
+		rootLock, stEntry(stR(), stM1, stText(stRootText), false, "r1"), spaceM1,
+	}}).resolve(t, stLabel, stM1)
+	assert.Equal(t, stRootText, rootValue.Value.GetStringValue())
+	assert.Equal(t, stR(), rootValue.Source)
+	assert.Equal(t, stR(), rootValue.LockedBy)
+	assert.Equal(t, []types.SettingsEntry{spaceM1}, rootValue.Shadowed)
+
+	valuedLock := stNew(t, map[string][]types.SettingsEntry{stLabel: {
+		stEntry(stR(), "", stText("bare"), true, ""), spaceM1,
+	}}).resolve(t, stLabel, stM1)
+	assert.Empty(t, valuedLock.Value.GetStringValue())
+	assert.True(t, valuedLock.Source.IsZero())
+
+	spaceLock := stEntry(stS(), "", nil, true, "")
+	both := stNew(t, map[string][]types.SettingsEntry{stLabel: {
+		rootLock,
+		stEntry(stR(), stM1, stText(stRootText), true, "r1"),
+		spaceLock,
+		spaceM1,
+	}}).resolve(t, stLabel, stM1)
+	assert.Equal(t, stRootText, both.Value.GetStringValue())
+	assert.Equal(t, stR(), both.LockedBy)
+	assert.Equal(t, []types.SettingsEntry{spaceM1, spaceLock}, both.Shadowed)
+
+	world := stNew(t, stBareLock())
+	set, err := world.engine.ResolveSet(context.Background(), stRequest(), stLabel)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{stM1, stM2}, keysOf(set.Members))
+
+	for resource, member := range set.Members {
+		assert.Equal(t, world.resolve(t, stLabel, resource), member, resource)
+	}
+}
+
+// TestSettings_BareLockNeedsALockAndALockableKey tests the bare entries of a
+// resource-qualified default that do not bind.
+//
+// Why this test is important:
+//   - Only a lock on a lockable key binds; an unlocked bare entry, or a lock flag on a
+//     key that takes none, must leave every resource to its own walk.
+//
+// What it tests:
+//   - An unlocked bare entry at the root: m1 resolves to the space's value, unlocked.
+//   - A locked bare entry on a key that is not lockable: the same.
+func TestSettings_BareLockNeedsALockAndALockableKey(t *testing.T) {
+	t.Parallel()
+
+	spaceM1 := stEntry(stS(), stM1, stText(stSpaceText), false, "")
+
+	unlocked := stNew(t, map[string][]types.SettingsEntry{stLabel: {
+		stEntry(stR(), "", nil, false, ""), spaceM1,
+	}}).resolve(t, stLabel, stM1)
+	assert.Equal(t, stSpaceText, unlocked.Value.GetStringValue())
+	assert.True(t, unlocked.LockedBy.IsZero())
+
+	reg, err := settings.NewRegistry(
+		stAxes(),
+		stBreak(stLabel, func(s *types.SettingsSpec) {
+			s.Lockable = false
+		}),
+	)
+	require.NoError(t, err)
+
+	notLockable := stNewOver(t, reg, stBareLock()).resolve(t, stLabel, stM1)
+	assert.Equal(t, stSpaceText, notLockable.Value.GetStringValue())
+	assert.True(t, notLockable.LockedBy.IsZero())
+}
+
+// TestSettings_ResourceLockOnADefaultBindsOneResource tests a lock on one resource of
+// a resource-qualified default.
+//
+// Why this test is important:
+//   - A lock on one resource must stay narrow: it binds that resource and leaves every
+//     other resource of the key to the walk.
+//
+// What it tests:
+//   - A lock-only m1 entry at the root binds m1 (registry default, LockedBy the root,
+//     the space's m1 Shadowed); the space's m2 resolves to its own value, unlocked.
+//   - ResolveSet lists m1, whose only value the lock shadows, and m2.
+func TestSettings_ResourceLockOnADefaultBindsOneResource(t *testing.T) {
+	t.Parallel()
+
+	spaceM1 := stEntry(stS(), stM1, stText(stSpaceText), false, "")
+	world := stNew(t, map[string][]types.SettingsEntry{stLabel: {
+		stEntry(stR(), stM1, nil, true, stLockCommit),
+		spaceM1,
+		stEntry(stS(), stM2, stText("space2"), false, ""),
+	}})
+
+	m1 := world.resolve(t, stLabel, stM1)
+	assert.Empty(t, m1.Value.GetStringValue())
+	assert.Equal(t, stR(), m1.LockedBy)
+	assert.Equal(t, []types.SettingsEntry{spaceM1}, m1.Shadowed)
+
+	m2 := world.resolve(t, stLabel, stM2)
+	assert.Equal(t, "space2", m2.Value.GetStringValue())
+	assert.Equal(t, stS(), m2.Source)
+	assert.True(t, m2.LockedBy.IsZero())
+
+	set, err := world.engine.ResolveSet(context.Background(), stRequest(), stLabel)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{stM1, stM2}, keysOf(set.Members))
 }
 
 // keysOf lists a map's keys.

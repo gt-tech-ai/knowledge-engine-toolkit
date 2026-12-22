@@ -845,7 +845,12 @@ once, so a key that breaks a rule fails at generation or boot with `INVALID_INPU
 
 - A **default** lives on one axis: the deepest entry on the request's path wins, a lock at an
   ancestor stops the walk (the entries below come back as `Shadowed`), and a lock-only entry locks
-  what is inherited, the registry default included.
+  what is inherited, the registry default included. On a lockable resource-qualified default a
+  lock is per resource, and a lock on the bare entry (resource `""`) binds every resource below
+  the locking node: it joins each resource's walk after that node's own entries, its value
+  never applies, and `CanEdit` refuses `LOCKED` for any resource below it, naming the bare
+  entry. `ResolveSet` lists each resource an entry names, one whose only entry a lock shadows
+  included.
 - A **constraint** may be set at any listed kind on any axis, and every applicable value is
   enforced, folded by its operator: `strictest` (by `Order`: `lower`, `higher`, or `ancestor`,
   where the value nearest the root binds), `union` and `intersection` over string sets, and `all`.
