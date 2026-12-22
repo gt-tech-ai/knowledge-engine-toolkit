@@ -10,3 +10,8 @@
 # release. govulncheck reports it unreachable and osv-scanner reports 0, but
 # trivy's filesystem scan surfaces it from the go.mod graph.
 GO-2026-5932 exp:2027-01-02 # x/crypto/openpgp is deprecated with no fix; not imported (git grep x/crypto/openpgp is empty)
+
+# Pillow ImageMath INT32_MIN / -1 overflow (GHSA-rr9w-vmjp-9cg9): no fixed
+# release yet; the fix is merged upstream (python-pillow/Pillow#10641). Mirrors
+# the osv-scanner.toml entry.
+CVE-2026-137940 exp:2027-01-22 # Pillow ImageMath divide/modulo overflow; not reachable: nothing outside PIL calls ImageMath

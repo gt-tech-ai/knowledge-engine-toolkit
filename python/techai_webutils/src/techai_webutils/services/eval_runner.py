@@ -12,8 +12,9 @@ repeat it): every grade as an ``eval_score`` histogram observation labelled ``mo
 ``prompt_version``, ``grader`` and ``mode`` (an ungraded grade is counted in
 ``eval_ungraded_total`` under the same labels instead), and, for each grader with a
 baseline distribution, the injected ``DriftDetector``'s statistic as the
-``eval_score_drift`` gauge labelled ``model``, ``prompt_version`` and ``grader``. Labels
-never carry case text.
+``eval_score_drift`` gauge labelled ``model``, ``prompt_version``, ``grader`` and ``org``
+(the key's ``org_id``; ``""`` when the run has none), so two organizations' runs on the
+same model, prompt version and grader set separate series. Labels never carry case text.
 Telemetry is advisory: a metrics or detector failure is logged and the report is returned
 unchanged (the gauge is then not set).
 """
@@ -59,7 +60,8 @@ class EvalTelemetry:
     """Records the ``eval_score`` histogram and the ``eval_score_drift`` gauge."""
     key: DriftKey
     """The run's ``model``, ``prompt_version``, ``dataset`` and ``org_id``; its
-    ``grader`` is replaced by each grade's own."""
+    ``grader`` is replaced by each grade's own, and its ``org_id`` labels the drift
+    gauge."""
     mode: str = "offline"
     """The ``mode`` label: ``offline`` for a dataset run, ``online`` for sampled
     traffic."""
@@ -192,6 +194,13 @@ def _observe_scores(
 def _set_drift(scores: Mapping[str, Sequence[float]], telemetry: EvalTelemetry) -> None:
     """Check each baselined grader for drift and set its ``eval_score_drift`` gauge.
 
+    The gauge is labelled ``model``, ``prompt_version``, ``grader`` and ``org`` (the
+    key's ``org_id``). ``org=""`` is a run with no org, a fleet-level series, never a
+    tenant, so a per-org alert must not route on it. ``org`` is added here, not in
+    ``_labels``, so the ``eval_score`` histogram keeps its labels. One series per org,
+    model, prompt version and grader with a baseline; a series stays until the process
+    restarts.
+
     Args:
         scores: The run's scores by grader name.
         telemetry: The detector, the baselines and the labels.
@@ -202,7 +211,7 @@ def _set_drift(scores: Mapping[str, Sequence[float]], telemetry: EvalTelemetry) 
     gauge = telemetry.metrics.gauge(
         DRIFT_METRIC,
         "Drift statistic of a grader's scores against its baseline",
-        ["model", "prompt_version", "grader"],
+        ["model", "prompt_version", "grader", "org"],
     )
     labels = _labels(telemetry)
     for grader, baseline in telemetry.baselines.items():
@@ -212,7 +221,7 @@ def _set_drift(scores: Mapping[str, Sequence[float]], telemetry: EvalTelemetry) 
             buckets=len(baseline.counts),
         )
         drift = telemetry.detector.detect(baseline, current)
-        gauge.set(drift.statistic, grader=grader, **labels)
+        gauge.set(drift.statistic, grader=grader, org=telemetry.key.org_id, **labels)
 
 
 def _mean(values: Sequence[float]) -> float | None:

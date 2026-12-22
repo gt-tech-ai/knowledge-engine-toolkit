@@ -17,14 +17,23 @@ On the wrapped method (``answer`` by default) it:
    with ``source=online``.
 
 Nothing in the task reaches the caller: an exception is logged with its code and counted
-``outcome=error``, and a fact-publish failure is logged and counted. At ``sample_rate``
-0.0 (the default a composition root ships) every attribute is the inner one, unwrapped.
+``outcome=error``, and a fact-publish failure is logged and counted. A metrics emission
+that raises is logged at warning with its series name and skipped, so it never fails an
+answer (a dropped sample is counted on the request path) and never skips the emissions or
+the publish after it. At ``sample_rate`` 0.0 (the default a composition root ships) every
+attribute is the inner one, unwrapped.
 
 Metrics: ``eval_online_samples_total{outcome}`` (``graded``, ``ungraded``, ``error``,
-``dropped_overflow``, ``skipped``), ``eval_online_fact_errors_total`` and the gauge
-``eval_online_pass_rate`` (an EWMA of graded samples' pass, alpha 0.1). A sample the
-grader left ungraded (no reference) is counted ``ungraded``, leaves the EWMA untouched
-and publishes no fact.
+``dropped_overflow``, ``skipped``), ``eval_online_grades_total{org, passed}``,
+``eval_online_fact_errors_total`` and the gauge ``eval_online_pass_rate`` (an EWMA of
+graded samples' pass, alpha 0.1). A sample the grader left ungraded (no reference) is
+counted ``ungraded``, leaves the EWMA untouched and publishes no fact.
+
+``eval_online_grades_total`` counts each graded sample once under its capture's org and
+``passed`` (``"true"`` or ``"false"``), so a pass rate per org over any window is
+``increase(...{passed="true"}) / increase(...)``; the EWMA stays fleet-wide. Ungraded,
+skipped, dropped and failed samples are not counted there. It adds one series per org
+and outcome; an org that stops grading keeps its series until the process restarts.
 """
 
 from __future__ import annotations
@@ -89,7 +98,8 @@ class EvalSamplingOptions:
     rng: Callable[[], float] = field(default_factory=lambda: random.SystemRandom().random)
     """Returns a uniform draw in ``[0, 1)`` (injected for tests)."""
     metrics: MetricsProvider | None = None
-    """Emits the sample counter and the pass-rate gauge; ``None`` emits nothing."""
+    """Emits the sample and grade counters and the pass-rate gauge; ``None`` emits
+    nothing."""
     facts: FactPublisher | None = None
     """Publishes each graded sample's analytics fact; ``None`` publishes nothing."""
 
@@ -126,6 +136,7 @@ class EvalSamplingProxy:
         self._pass_rate: float | None = None
         self._logger = get_logger("eval_sampling")
         self._samples: MetricCounter | None = None
+        self._grades: MetricCounter | None = None
         self._fact_errors: MetricCounter | None = None
         self._gauge: MetricGauge | None = None
         if options.metrics is not None:
@@ -133,6 +144,11 @@ class EvalSamplingProxy:
                 "eval_online_samples_total",
                 "Online eval samples by outcome.",
                 ["outcome"],
+            )
+            self._grades = options.metrics.counter(
+                "eval_online_grades_total",
+                "Graded online eval samples by organization and whether they passed.",
+                ["org", "passed"],
             )
             self._fact_errors = options.metrics.counter(
                 "eval_online_fact_errors_total",
@@ -234,6 +250,7 @@ class EvalSamplingProxy:
                 return
             self._count("graded")
             self._observe(passed=sample.grade.passed)
+            self._count_grade(org=sample.org_id, passed=sample.grade.passed)
             self._publish(sample)
 
     async def _record(
@@ -267,8 +284,42 @@ class EvalSamplingProxy:
                 ``skipped``.
 
         """
-        if self._samples is not None:
-            self._samples.inc(outcome=outcome)
+        samples = self._samples
+        if samples is not None:
+            self._emit("eval_online_samples_total", lambda: samples.inc(outcome=outcome))
+
+    def _count_grade(self, *, org: str, passed: bool) -> None:
+        """Count one graded sample under its org and verdict (no-op without metrics).
+
+        Args:
+            org: The sample's organization.
+            passed: Whether the grade passed.
+
+        """
+        grades = self._grades
+        if grades is not None:
+            label = "true" if passed else "false"
+            self._emit(
+                "eval_online_grades_total", lambda: grades.inc(org=org, passed=label)
+            )
+
+    def _emit(self, metric: str, emission: Callable[[], None]) -> None:
+        """Run one metrics emission; log a failure at warning and carry on.
+
+        A metrics provider that raises must never fail an answer or skip the work after
+        the emission, and the background task has no caller to see the exception.
+
+        Args:
+            metric: The series name, logged on failure.
+            emission: The call that emits it.
+
+        """
+        try:
+            emission()
+        except Exception:
+            self._logger.warning(
+                "online eval metric failed", metric=metric, exc_info=True
+            )
 
     def _observe(self, *, passed: bool) -> None:
         """Move the pass-rate EWMA by one graded sample and set the gauge.
@@ -282,8 +333,9 @@ class EvalSamplingProxy:
         self._pass_rate = (
             value if previous is None else previous + PASS_RATE_ALPHA * (value - previous)
         )
-        if self._gauge is not None:
-            self._gauge.set(self._pass_rate)
+        gauge, rate = self._gauge, self._pass_rate
+        if gauge is not None:
+            self._emit("eval_online_pass_rate", lambda: gauge.set(rate))
 
     def _publish(self, sample: OnlineEvalSample) -> None:
         """Publish ``sample`` as one ``eval_results`` fact; log and count a failure.
@@ -314,8 +366,9 @@ class EvalSamplingProxy:
             self._options.facts.publish([fact])
         except Exception:
             self._logger.warning("online eval fact publish failed", exc_info=True)
-            if self._fact_errors is not None:
-                self._fact_errors.inc()
+            fact_errors = self._fact_errors
+            if fact_errors is not None:
+                self._emit("eval_online_fact_errors_total", fact_errors.inc)
 
 
 def _sample(captured: OnlineEvalCapture, grade: GradeResult) -> OnlineEvalSample:

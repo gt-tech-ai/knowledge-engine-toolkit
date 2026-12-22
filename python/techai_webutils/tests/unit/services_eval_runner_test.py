@@ -320,7 +320,8 @@ async def test_run_eval_emits_eval_score_and_drift_gauge() -> None:
         ``prompt_version``, ``grader`` and ``mode`` (never case text)
       - grader ``a`` (the one with a baseline) is checked once against its baseline with
         its window ``(1.0, 0.0)`` and the gauge is set to the statistic under
-        ``{model, prompt_version, grader}``; grader ``b`` is not checked
+        ``{model, prompt_version, grader, org}``, with ``org=""`` for a key with no
+        org; grader ``b`` is not checked
     """
     metrics, histogram, gauge = _metrics()
     detector = _detector(DriftResult(statistic=0.3, drifted=True, method="psi"))
@@ -348,8 +349,47 @@ async def test_run_eval_emits_eval_score_and_drift_gauge() -> None:
         _BASELINE_A, ScoreDistribution.from_scores([1.0, 0.0], _KEY_A)
     )
     cast("MagicMock", gauge.set).assert_called_once_with(
-        0.3, model="m-1", prompt_version="p-2", grader="a"
+        0.3, model="m-1", prompt_version="p-2", grader="a", org=""
     )
+
+
+@pytest.mark.asyncio
+async def test_drift_gauge_carries_the_runs_org() -> None:
+    """Test that the drift gauge is labelled with the run's organization.
+
+    **Why this test is important:**
+      - Without ``org``, two organizations' runs on the same model, prompt version and
+        grader overwrite one series, and a per-org drift alert reads the wrong org.
+
+    **What it tests:**
+      - the gauge registers with exactly ``["model", "prompt_version", "grader", "org"]``
+        and is set under ``org="org-a"`` from ``DriftKey.org_id``
+      - no ``eval_score`` observation carries ``org`` (its labels are unchanged)
+    """
+    metrics, histogram, gauge = _metrics()
+    detector = _detector(DriftResult(statistic=0.3, drifted=True, method="psi"))
+    telemetry = EvalTelemetry(
+        metrics=cast("MetricsProvider", metrics),
+        key=DriftKey(
+            model="m-1", grader="", prompt_version="p-2", dataset="golden", org_id="org-a"
+        ),
+        detector=cast("DriftDetector", detector),
+        baselines={"a": _BASELINE_A},
+    )
+
+    _ = await _run(telemetry)
+
+    cast("MagicMock", gauge.set).assert_called_once_with(
+        0.3, model="m-1", prompt_version="p-2", grader="a", org="org-a"
+    )
+    cast("MagicMock", metrics.gauge).assert_called_once_with(
+        "eval_score_drift",
+        "Drift statistic of a grader's scores against its baseline",
+        ["model", "prompt_version", "grader", "org"],
+    )
+    observed = cast("MagicMock", histogram.observe).call_args_list
+    assert observed
+    assert all("org" not in c.kwargs for c in observed)
 
 
 @pytest.mark.asyncio
