@@ -27,7 +27,8 @@ class OnlineEvalSample:
     """One graded live answer, scoped to its tenant and carrying no content."""
 
     org_id: str
-    """The organization the answer was served to (required)."""
+    """The organization the answer was served to (required); exported as the ``org``
+    label of ``eval_online_grades_total``."""
     workspace_id: str
     """The workspace the query ran in (``""`` when the call had none)."""
     request_id: str
@@ -63,7 +64,11 @@ class OnlineEvalCapture:
     output: EvalOutput
     """What the call produced, with the request's trace id."""
     org_id: str
-    """The organization the call served; ``""`` skips the sample."""
+    """The organization the call served; ``""`` skips the sample.
+
+    Exported verbatim as the ``org`` label of ``eval_online_grades_total``, so it must be
+    a verified tenant identifier, never a caller-supplied string or content: each
+    distinct value is one more series."""
     workspace_id: str = ""
     """The workspace the call ran in."""
     request_id: str = ""
@@ -78,7 +83,8 @@ type SampleCapture = Callable[
     [tuple[object, ...], Mapping[str, object], object], OnlineEvalCapture | None
 ]
 """Maps a sampled call's positional arguments, keyword arguments and result to what it
-is graded as; ``None`` skips the call."""
+is graded as; ``None`` skips the call. The capture's ``org_id`` becomes a metric label,
+so it must come from the verified principal, never from the request body."""
 
 
 class OnlineEvalSink(ABC):

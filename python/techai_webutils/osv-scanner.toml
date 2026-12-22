@@ -1,0 +1,12 @@
+# osv-scanner ignore list. Same rule as .trivyignore.fs: only a finding with no
+# available fix gets an entry, and every entry carries an expiry, so an expired
+# exception becomes a finding again.
+
+# Pillow ImageMath INT32_MIN / -1 divide or modulo traps (CVE-2026-137940).
+# No fixed release yet; the fix is merged upstream (python-pillow/Pillow#10641).
+# Reachable only through ImageMath divide or modulo, which neither the toolkit
+# nor any installed dependency calls (grep for ImageMath outside PIL is empty).
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-01-22
+reason = "Pillow ImageMath divide/modulo overflow; no fixed release; ImageMath is not called anywhere outside PIL"
