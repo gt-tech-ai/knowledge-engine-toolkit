@@ -33,6 +33,16 @@ All notable changes to this project are recorded here. The format follows
   graded sample's fact is still published.
 - Go: unchanged.
 
+### Security
+
+- Python lock: `transformers` 5.22.2 → 5.27.1 for GHSA-p9cj-vqc4-6qf6 (CVE-2026-145808),
+  which moves `huggingface-hub` 1.33.0 → 2.8.0. Both arrive only through the docling parsing
+  extras; no toolkit module imports either.
+- Pillow 13.0.0's GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940, an ImageMath divide or modulo trap)
+  has no fixed release. Nothing outside Pillow calls ImageMath, so both scanners exempt it
+  until 2027-01-22 (`python/techai_webutils/osv-scanner.toml`, `.trivyignore.fs`). Bump
+  Pillow once a fixed release ships.
+
 ## [0.0.113] - 2026-12-21
 
 ### Fixed
