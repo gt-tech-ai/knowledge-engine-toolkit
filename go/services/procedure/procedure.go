@@ -1,7 +1,9 @@
 // Package procedure runs procedures from data: ordered steps that invoke toolchain tools
 // over variables, capture their output, branch and loop on CEL expressions, ask for
 // confirmation, call other procedures and hand the residue to registered Go steps. A
-// dry run reports every mutating step's command instead of running it.
+// failed step stops the steps after it unless it is advisory (a warning) or
+// continue_on_error (still a failure, but the run goes on, so every independent check
+// reports). A dry run reports every mutating step's command instead of running it.
 package procedure
 
 import (
@@ -296,8 +298,13 @@ func (e *engine) validateTool(tool string) error {
 }
 
 // validShape checks that st runs exactly one thing, that a probe names its kind, that
-// a file step's operation is valid and that only an Each step is concurrent.
+// a file step's operation is valid, and its flags (validFlags).
 func validShape(procStep *types.ProcStep) error {
+	err := validFlags(procStep)
+	if err != nil {
+		return err
+	}
+
 	switch {
 	case kinds(procStep) != 1:
 		return apperr.New(
@@ -307,10 +314,24 @@ func validShape(procStep *types.ProcStep) error {
 	case procStep.Probe != nil && procStep.Probe.HTTP == "" && procStep.Probe.TCP == "" &&
 		len(procStep.Probe.Exec) == 0:
 		return apperr.New(apperr.CodeInvalidInput, "a probe names http, tcp or exec")
-	case procStep.Concurrent && procStep.Each == "":
-		return apperr.New(apperr.CodeInvalidInput, "concurrent needs each")
 	case procStep.File != nil:
 		return validFile(procStep.File)
+	}
+
+	return nil
+}
+
+// validFlags checks that only an Each step is concurrent and that a step is not both
+// advisory and continue_on_error.
+func validFlags(procStep *types.ProcStep) error {
+	switch {
+	case procStep.Concurrent && procStep.Each == "":
+		return apperr.New(apperr.CodeInvalidInput, "concurrent needs each")
+	case procStep.Advisory && procStep.ContinueOnError:
+		return apperr.New(
+			apperr.CodeInvalidInput,
+			"a step is advisory or continue_on_error, not both",
+		)
 	}
 
 	return nil

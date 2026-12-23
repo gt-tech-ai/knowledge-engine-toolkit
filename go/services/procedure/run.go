@@ -12,8 +12,9 @@ import (
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/decorate"
 )
 
-// Run runs the procedure named name: its vars, its steps in order until one fails, then
-// its Finally steps whatever happened.
+// Run runs the procedure named name: its vars, its steps in order until one fails (a
+// continue_on_error step's failure does not stop them), then its Finally steps whatever
+// happened.
 func (e *engine) Run(
 	ctx context.Context,
 	name string,
@@ -86,7 +87,8 @@ func (c *compiled) bindVars(ctx context.Context, name string, vars Vars) error {
 }
 
 // steps runs c's steps in order over vars, which they extend, until one fails or
-// errors.
+// errors. A continue_on_error step's failure does not stop them, and its error is its
+// failed row, unless the run was cancelled.
 func (e *engine) steps(
 	ctx context.Context,
 	currentCompiled *compiled,
@@ -101,18 +103,39 @@ func (e *engine) steps(
 
 		out = append(out, res...)
 
+		if keepsGoing(ctx, procStep, err) {
+			out = append(
+				out,
+				currentCompiled.result(procStep.Name, types.StatusFail, err.Error()),
+			)
+
+			continue
+		}
+
 		if err != nil {
 			return out, apperr.Wrap(err, apperr.Code(err), "step "+procStep.Name)
 		}
 
 		maps.Copy(vars, set)
 
-		if res.HasFailures() {
+		if stops(procStep, res) {
 			break
 		}
 	}
 
 	return out, nil
+}
+
+// keepsGoing reports whether a step's error becomes its failed row instead of ending the
+// run: the step is continue_on_error and the run was not cancelled.
+func keepsGoing(ctx context.Context, procStep *types.ProcStep, err error) bool {
+	return err != nil && procStep.ContinueOnError && ctx.Err() == nil
+}
+
+// stops reports whether a step's results end the sequence it runs in: they hold a
+// failure and the step is not continue_on_error.
+func stops(procStep *types.ProcStep, res types.StepResults) bool {
+	return res.HasFailures() && !procStep.ContinueOnError
 }
 
 // finally runs c's Finally steps over the run's variables plus its outcome, on a context
@@ -238,7 +261,8 @@ func (e *engine) single(
 	return advised(procStep, res), set, err
 }
 
-// eachSerial runs a step for each item in order, stopping at the first failure.
+// eachSerial runs a step for each item in order, stopping at the first failure unless the
+// step is continue_on_error.
 func (e *engine) eachSerial(
 	ctx context.Context,
 	currentCompiled *compiled,
@@ -276,7 +300,7 @@ func (e *engine) eachSerial(
 
 		maps.Copy(set, secondVars)
 
-		if res.HasFailures() {
+		if stops(procStep, res) {
 			break
 		}
 	}
