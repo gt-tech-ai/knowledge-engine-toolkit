@@ -4,6 +4,25 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.116] - 2026-12-23
+
+### Added
+
+- Go: `services/procedure` steps take `continue_on_error: true`
+  (`types.ProcStep.ContinueOnError`). A failing step so marked does not stop the procedure:
+  its failed rows stay failures, so the run still fails, but the steps after it run, and an
+  `each` step runs its remaining items. A step error becomes the step's failed row unless
+  the run was cancelled. A plain failing step still stops the sequence; `advisory` and
+  `finally` are unchanged, and a step that sets both `advisory` and `continue_on_error` is
+  refused at load with `INVALID_INPUT`.
+- Go: `foundation/listquery` caps the operand count of an `in` / `not_in` clause. A longer
+  array is `CodeInvalidInput` naming the cap, refused before any value is decoded; an empty
+  array stays a matches-nothing clause. `Map.WithMaxInOperands(n)` sets the cap (`n <= 0`
+  means `listquery.DefaultMaxInOperands`, 1000) and `Map.MaxInOperands()` reports it. The
+  config key `listquery.filter.max_in_operands` (`FilterConfig.MaxInOperands`, default
+  1000; negative is rejected) carries it for a consumer to pass to its `Map`.
+- Python is unchanged: it has no procedure engine or list-query parser.
+
 ## [0.0.115] - 2026-12-22
 
 ### Changed
