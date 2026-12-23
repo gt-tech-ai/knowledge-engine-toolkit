@@ -3,6 +3,7 @@ package listquery
 import (
 	"encoding/json"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,8 +43,9 @@ func Parse(fieldMap *Map, jsonStr string) (types.Filter, error) {
 // ParseFilter checks a filter tree against the resource allow-list m and builds the core
 // Filter contract from it. The zero node yields an empty CompositeFilter. A node with
 // other than one arm, an empty $and/$or, nesting past types.MaxFilterDepth, an empty or
-// unknown operator, a non-allow-listed field, or a value that does not fit the field's
-// type (in/not_in take a []any) is a CodeInvalidInput error. The result is a
+// unknown operator, a non-allow-listed field, a value that does not fit the field's type
+// (in/not_in take a []any), or an in/not_in array longer than m.MaxInOperands() is a
+// CodeInvalidInput error. The result is a
 // FilterClause for a single comparison and a CompositeFilter for $and/$or.
 func ParseFilter(m *Map, n types.FilterNode) (types.Filter, error) {
 	if n.Clause == nil && n.And == nil && n.Or == nil {
@@ -147,7 +149,12 @@ func parseClause(
 		)
 	}
 
-	value, err := decodeValue(filterNodeClause.Op, filterNodeClause.Value, field.Type)
+	value, err := decodeValue(
+		filterNodeClause.Op,
+		filterNodeClause.Value,
+		field.Type,
+		fieldMap.MaxInOperands(),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -160,19 +167,33 @@ func parseClause(
 	}, nil
 }
 
-// decodeValue checks an operator operand: for in/not_in a []any of type-compatible
-// elements (a structured source converts a typed slice first; an empty array is valid,
-// a matches-nothing clause), otherwise a scalar.
-func decodeValue(op types.FilterOperator, v any, fieldType FieldType) (any, error) {
+// decodeValue checks an operator operand: for in/not_in a []any of at most maxIn
+// type-compatible elements (a structured source converts a typed slice first; an empty
+// array is valid, a matches-nothing clause), otherwise a scalar. The count is checked
+// before any element is decoded.
+func decodeValue(
+	op types.FilterOperator,
+	operand any,
+	fieldType FieldType,
+	maxIn int,
+) (any, error) {
 	if op != types.OpIn && op != types.OpNotIn {
-		return decodeScalar(v, fieldType)
+		return decodeScalar(operand, fieldType)
 	}
 
-	arr, ok := v.([]any)
+	arr, ok := operand.([]any)
 	if !ok {
 		return nil, apperr.New(
 			apperr.CodeInvalidInput,
 			"filter: in/not_in requires a []any array",
+		)
+	}
+
+	if len(arr) > maxIn {
+		return nil, apperr.New(
+			apperr.CodeInvalidInput,
+			"filter: in/not_in takes at most "+strconv.Itoa(maxIn)+" values, got "+
+				strconv.Itoa(len(arr)),
 		)
 	}
 

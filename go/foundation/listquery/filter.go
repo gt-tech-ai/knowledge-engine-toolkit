@@ -275,17 +275,45 @@ func ID(name string) Field {
 	}
 }
 
+// DefaultMaxInOperands is the most values one in/not_in clause may carry when a Map sets
+// no cap of its own: room for any list a person picks from, far below the bind-parameter
+// limit of a SQL driver.
+const DefaultMaxInOperands = 1000
+
 // Map is a per-resource allow-list of filterable fields, keyed by DTO Name. Only fields
 // added to the Map may be filtered, and only its Sortable fields may be sorted; a filter
-// or sort on any other field is rejected — the SQL-safety boundary. Build it fluently:
+// or sort on any other field is rejected — the SQL-safety boundary. It also caps the
+// operand count of an in/not_in clause (WithMaxInOperands). Build it fluently:
 // NewMap().Add(String("name").Sortable(), ID("owner_id"), …).
 type Map struct {
 	// fields is the allow-list of filterable fields, keyed by DTO name.
 	fields map[string]Field
+
+	// maxInOperands caps an in/not_in operand count; ≤ 0 is DefaultMaxInOperands.
+	maxInOperands int
 }
 
-// NewMap returns an empty filter allow-list.
-func NewMap() *Map { return &Map{fields: make(map[string]Field)} }
+// NewMap returns an empty filter allow-list with the default in/not_in operand cap.
+func NewMap() *Map { return &Map{fields: make(map[string]Field), maxInOperands: 0} }
+
+// WithMaxInOperands sets the most values one in/not_in clause may carry (a consumer
+// wires it from config); n ≤ 0 restores DefaultMaxInOperands. It returns the Map for
+// chaining.
+func (m *Map) WithMaxInOperands(n int) *Map {
+	m.maxInOperands = n
+
+	return m
+}
+
+// MaxInOperands returns the in/not_in operand cap in effect: the Map's own when set,
+// else DefaultMaxInOperands.
+func (m *Map) MaxInOperands() int {
+	if m.maxInOperands > 0 {
+		return m.maxInOperands
+	}
+
+	return DefaultMaxInOperands
+}
 
 // Add registers one or more allow-listed fields and returns the Map for chaining.
 func (m *Map) Add(fields ...Field) *Map {

@@ -42,7 +42,9 @@ type Procedure struct {
 	// before it, evaluated in order before the first step.
 	Vars []ProcVar `yaml:"vars" json:"vars,omitempty"`
 
-	// Steps run in order; a failed step stops the procedure unless it is advisory.
+	// Steps run in order; a failed step stops the procedure unless it is advisory (its
+	// failure is a warning) or continue_on_error (its failure stays a failure, and the
+	// steps after it still run).
 	Steps []ProcStep `yaml:"steps" json:"steps"`
 
 	// Finally are steps that run after Steps whatever their outcome — after a failure,
@@ -217,6 +219,14 @@ type ProcStep struct {
 	// Advisory reports a failure as a warning, without stopping the procedure: a
 	// best-effort step (a cleanup, a `pkill` that may match nothing).
 	Advisory bool `yaml:"advisory" json:"advisory,omitempty"`
+
+	// ContinueOnError keeps the procedure going after the step fails: its failed rows
+	// stay failures, so the run still fails, but the steps after it run (an Each step's
+	// remaining items too), and a step error becomes the step's failed row. It lets a
+	// run report every one of several independent checks (test lanes run one after
+	// another). It excludes Advisory, which turns a failure into a warning; a
+	// cancelled run still stops.
+	ContinueOnError bool `yaml:"continue_on_error" json:"continue_on_error,omitempty"`
 
 	// Mutating marks a step that changes state; a dry run reports it instead.
 	Mutating bool `yaml:"mutating" json:"mutating,omitempty"`

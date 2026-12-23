@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	listquerycfg "github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/config/schema/listquery"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/listquery"
 )
 
 // TestListqueryFacetConfig tests the value-suggestion facet config defaults + validation.
@@ -49,6 +50,33 @@ func TestListqueryFacetConfig(t *testing.T) {
 		badInterval.Validate(),
 		"a non-positive reconcile_interval must be rejected",
 	)
+}
+
+// TestListqueryFilterConfig tests the filter config's in/not_in operand cap.
+//
+// Why this test is important:
+//   - The cap bounds how many values one in/not_in clause may carry; a consumer reads it
+//     from config into its listquery.Map. The default must equal the parser's own
+//     default, and a negative value is a typo that must fail at load, not at query time.
+//
+// What it tests:
+//   - DefaultConfig carries listquery.DefaultMaxInOperands; zero validates (the parser
+//     then applies its default); a negative cap is rejected.
+func TestListqueryFilterConfig(t *testing.T) {
+	t.Parallel()
+
+	def := listquerycfg.DefaultConfig()
+	assert.Equal(t, listquery.DefaultMaxInOperands, def.Filter.MaxInOperands)
+
+	unset := listquerycfg.DefaultConfig()
+
+	unset.Filter.MaxInOperands = 0
+	require.NoError(t, unset.Validate(), "zero means the parser default")
+
+	negative := listquerycfg.DefaultConfig()
+
+	negative.Filter.MaxInOperands = -1
+	assert.Error(t, negative.Validate(), "a negative max_in_operands must be rejected")
 }
 
 const (
