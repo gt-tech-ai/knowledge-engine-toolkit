@@ -615,7 +615,10 @@ grains. A filter is a `core/types.FilterNode` tree whose JSON is the operator-fi
 (`{"$eq": {"field": v}}`, `{"$and": [...]}`, `{"$or": [...]}`; nine operators, depth ≤
 `types.MaxFilterDepth`). `ParseFilter` checks a tree against the `Map` and returns a
 `types.Filter`; `Parse` decodes the grammar string and calls `ParseFilter`, so a structured
-client and a JSON client get the same filter. `ParseSort` reads `field[:asc|desc]` tokens and
+client and a JSON client get the same filter. An `in`/`not_in` array longer than the `Map`'s
+cap (`Map.WithMaxInOperands`, default `listquery.DefaultMaxInOperands` = 1000; config key
+`listquery.filter.max_in_operands`) is `CodeInvalidInput` naming the cap, refused before any
+value is decoded; an empty array stays a matches-nothing clause. `ParseSort` reads `field[:asc|desc]` tokens and
 accepts only fields declared `.Sortable()`; an unknown, unsortable or repeated field or a bad
 direction is `CodeInvalidInput`. `testdata/listquery/filters.golden.json` is the shared corpus
 both decoders are tested against.
