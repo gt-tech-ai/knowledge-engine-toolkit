@@ -230,8 +230,9 @@ type docs struct {
 // section. A Go field mapstructure squashes (or yaml inlines) is flattened into its
 // parent's table under its type's own keys, named by dotted Go path; a squashed type
 // outside SchemaDir and GoDirs is one row keyed "(inline)", so a consumer lists that
-// type's directory in GoDirs to see its keys. A Python class or Kind that cannot be
-// introspected is left out.
+// type's directory in GoDirs to see its keys. A Python class or Kind whose service
+// directory is absent is left out; one that is present but cannot be introspected fails
+// the render, so a failed Python run never yields a reference missing its rows.
 func NewConfigDocs(cfg DocsConfig, deps DocsDeps) interfaces.Generator {
 	return &docs{cfg: cfg, deps: deps}
 }
@@ -272,7 +273,10 @@ func (d *docs) Render(
 	if err != nil {
 		return nil, err
 	}
-	pySecs, err := pythonSections(ctx, cb, d.cfg, d.deps, false)
+	// Strict: a present class or Kind that cannot be introspected fails the render, so a
+	// transient Python failure is reported as itself, never as a reference without its
+	// rows (which the drift check would call stale, and gen would write).
+	pySecs, err := pythonSections(ctx, cb, d.cfg, d.deps, true)
 	if err != nil {
 		return nil, err
 	}
@@ -280,8 +284,12 @@ func (d *docs) Render(
 	if err != nil {
 		return nil, err
 	}
-	kinds = append(kinds,
-		ExtractPythonKinds(ctx, d.deps.Runner, cb, d.deps.Root, d.cfg.PythonKinds)...)
+	pyKinds, err := pythonKinds(ctx, d.deps.Runner, cb, d.deps.Root,
+		d.cfg.PythonKinds, true)
+	if err != nil {
+		return nil, err
+	}
+	kinds = append(kinds, pyKinds...)
 	return types.Artifacts{
 		d.cfg.Path: []byte(render(d.cfg.Preamble, append(goSecs, pySecs...), kinds)),
 	}, nil

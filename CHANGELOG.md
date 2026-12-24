@@ -4,6 +4,18 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [0.0.117] - 2026-12-24
+
+### Fixed
+
+- Go: `foundation/schemagen`'s config reference (`NewConfigDocs`) no longer drops a
+  Python settings class or Kind enum that is present but cannot be introspected; the
+  render fails naming it (`CodeInternal`), as `AuditContract` already did. A Python run
+  that failed transiently (a loaded machine, a busy `uv` environment) used to drop those
+  rows, so the drift check reported the committed reference stale and a regeneration
+  wrote it short. A class or Kind whose service directory is absent is still left out,
+  and `ExtractPythonKinds` keeps its lenient contract.
+
 ## [0.0.116] - 2026-12-23
 
 ### Added

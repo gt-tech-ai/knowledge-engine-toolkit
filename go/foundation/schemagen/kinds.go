@@ -166,10 +166,11 @@ func returnedString(s ast.Stmt) (string, bool) {
 	return v, err == nil && v != ""
 }
 
-// ExtractPythonKinds returns one entry per ref by listing the enum's member values in
+// ExtractPythonKinds reads the values of each Python Kind enum by running Python in
 // the service's environment. A ref whose service directory is absent, or whose enum
 // cannot be introspected or whose module or enum is not an identifier, is left out: the
-// reference is additive.
+// list is additive. The config reference does not use it: its render fails on a
+// present Kind it cannot introspect (see pythonKinds).
 func ExtractPythonKinds(
 	ctx context.Context,
 	runner interfaces.CommandRunner,
@@ -177,6 +178,23 @@ func ExtractPythonKinds(
 	root string,
 	refs []PythonKindRef,
 ) []KindEntry {
+	entries, _ := pythonKinds(ctx, runner, cb, root, refs, false)
+	return entries
+}
+
+// pythonKinds reads each Python Kind enum whose service directory cb holds. Under
+// strict, a present Kind that cannot be introspected or names no value is an error, so
+// a run that fails on a loaded machine cannot drop its row; otherwise it is left out.
+// A ref that is not an identifier is always left out here: validatePython rejects it
+// before a strict caller runs.
+func pythonKinds(
+	ctx context.Context,
+	runner interfaces.CommandRunner,
+	cb interfaces.Codebase,
+	root string,
+	refs []PythonKindRef,
+	strict bool,
+) ([]KindEntry, error) {
 	var entries []KindEntry
 	for _, ref := range refs {
 		if !hasDir(ctx, cb, ref.Dir) || ref.validate() != nil {
@@ -187,15 +205,22 @@ func ExtractPythonKinds(
 			"import json; from %s import %s; print(json.dumps([m.value for m in %s]))",
 			ref.Module, ref.Enum, ref.Enum,
 		)
-		if err := runPython(ctx, runner, filepath.Join(root, ref.Dir), script,
-			&values); err != nil || len(values) == 0 {
+		err := runPython(ctx, runner, filepath.Join(root, ref.Dir), script, &values)
+		if err == nil && len(values) == 0 {
+			err = apperr.New(apperr.CodeInternal, "enum has no values")
+		}
+		switch {
+		case err != nil && strict:
+			return nil, apperr.Wrap(err, apperr.CodeInternal,
+				"introspect python kind "+ref.Enum)
+		case err != nil:
 			continue
 		}
 		entries = append(entries, KindEntry{
 			Label: ref.Label, Key: ref.Key, Source: SourcePython, Values: values,
 		})
 	}
-	return entries
+	return entries, nil
 }
 
 // hasDir reports whether cb holds any file under dir.
