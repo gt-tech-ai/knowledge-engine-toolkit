@@ -279,10 +279,13 @@ func pythonRunner(t *testing.T, out map[string]string) *mocks.MockCommandRunner 
 // What it tests:
 //   - The generator renders the preamble, the Selectable Kinds table and one table per
 //     section (Go then Python) with defaults on one row and pipes escaped, and the
-//     output is in sync with itself under gen.Check; a Python service that cannot be
-//     introspected is left out of the render.
+//     output is in sync with itself under gen.Check; a Python service whose directory
+//     is absent is left out of the render.
 //   - AuditContract flags a Go field with no doc comment and a Python field with no
 //     description, and fails when a present service cannot be introspected.
+//   - Render fails, naming it, when a present settings class or Kind cannot be
+//     introspected: a run that fails on a loaded machine dropped its rows, so the
+//     drift check reported the committed reference stale and gen wrote one short.
 func TestFoundationSchemagen_ConfigDocs(t *testing.T) {
 	t.Parallel()
 	files := schemaSources()
@@ -359,6 +362,17 @@ func TestFoundationSchemagen_ConfigDocs(t *testing.T) {
 	_, err = schemagen.AuditContract(t.Context(), memoryCodebase(t, files), cfg, deps)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Broken")
+	_, err = schemagen.NewConfigDocs(cfg, deps).Render(t.Context(), memoryCodebase(t, files))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Broken")
+
+	cfg.Python = cfg.Python[:len(cfg.Python)-1]
+	cfg.PythonKinds = append(cfg.PythonKinds, schemagen.PythonKindRef{
+		Label: "Tier", Key: "tier.kind", Dir: textSvc, Module: "app.kinds", Enum: "Tier",
+	})
+	_, err = schemagen.NewConfigDocs(cfg, deps).Render(t.Context(), memoryCodebase(t, files))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Tier")
 }
 
 // TestFoundationSchemagen_ConfigDocsGoDirs tests the Go config directories documented
