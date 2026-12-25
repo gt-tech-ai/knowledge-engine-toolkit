@@ -191,6 +191,10 @@ class DistilledTrainer(RouterTrainer):
         Returns:
             The fitted artifact.
 
+        Raises:
+            AppError: ``INVALID_INPUT`` for no rows, ragged vectors, or a class,
+                complexity or need outside its listed values.
+
         """
         x, labels, weights = _matrices(rows, classes)
         fit = _Fit(
@@ -202,6 +206,10 @@ class DistilledTrainer(RouterTrainer):
         )
         levels = tuple(str(level) for level in COMPLEXITY_LEVELS)
         complexity = _one_hot([r.complexity for r in rows], levels)
+        unknown = sorted({need for r in rows for need in r.needs} - set(NEEDS))
+        if unknown:
+            msg = f"training needs outside {list(NEEDS)}: {unknown}"
+            raise AppError(ErrorCode.INVALID_INPUT, msg)
         needs = np.array(
             [[float(need in r.needs) for need in NEEDS] for r in rows], dtype=np.float64
         )
@@ -247,18 +255,25 @@ def _one_hot(values: Sequence[str], order: tuple[str, ...]) -> NDArray[np.float6
     """Return one row per value with a 1 in its position in ``order``.
 
     Args:
-        values: The labels (a label outside ``order`` gets an all-zero row).
+        values: The labels.
         order: The output order.
 
     Returns:
         The one-hot matrix.
 
+    Raises:
+        AppError: ``INVALID_INPUT`` for a label outside ``order`` (an all-zero target
+            row would train the head toward no label without saying so).
+
     """
     index = {name: i for i, name in enumerate(order)}
+    unknown = sorted(set(values) - set(index))
+    if unknown:
+        msg = f"training labels outside {list(order)}: {unknown}"
+        raise AppError(ErrorCode.INVALID_INPUT, msg)
     out = np.zeros((len(values), len(order)), dtype=np.float64)
     for row, value in enumerate(values):
-        if value in index:
-            out[row, index[value]] = 1.0
+        out[row, index[value]] = 1.0
     return out
 
 

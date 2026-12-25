@@ -41,7 +41,24 @@ _AT = datetime(2026, 12, 1, 9, 30, tzinfo=UTC)
 _DAY = date(2026, 12, 1)
 _EMBEDDING = QueryEmbedding(vector=(0.1, 0.2), model_id="embed-v1")
 _LAYOUT = SampleStoreSettings(bucket=_BUCKET, prefix=_PREFIX)
-_FAILED_UPLOADS = 2
+_FAILED_UPLOADS = 3
+"""The uploads the failure test makes fail."""
+
+
+class _SdkError(Exception):
+    """An SDK error shaped like botocore's ``ClientError`` (a ``response`` code)."""
+
+    def __init__(self, code: str) -> None:
+        """Carry ``code`` as the response's error code.
+
+        Args:
+            code: The S3 error code.
+
+        """
+        super().__init__(code)
+        self.response: dict[str, dict[str, str]] = {"Error": {"Code": code}}
+
+
 """The uploads the failure test makes fail."""
 
 
@@ -190,18 +207,24 @@ async def test_storage_failure_is_counted_not_raised() -> None:
         error there would kill the worker for every later label.
 
     **What it tests:**
-      - an upload raising ``UNAVAILABLE`` or ``OSError`` is counted ``error`` and
-        ``publish`` returns normally
+      - an upload raising ``UNAVAILABLE``, ``OSError`` or an SDK error that is neither
+        (an S3 ``AccessDenied`` passes through the S3 backend unwrapped) is counted
+        ``error`` and ``publish`` returns normally
     """
     storage, mock = _mock_storage()
     mock.upload = AsyncMock(
-        side_effect=[AppError(ErrorCode.UNAVAILABLE, "down"), OSError("reset")]
+        side_effect=[
+            AppError(ErrorCode.UNAVAILABLE, "down"),
+            OSError("reset"),
+            _SdkError("AccessDenied"),
+        ]
     )
     counter, count = _counter()
     sink = _sink(storage, counter, batch_size=1)
 
     await sink.publish(_sample(request_id="a"))
     await sink.publish(_sample(request_id="b"))
+    await sink.publish(_sample(request_id="c"))
 
     assert count("error") == _FAILED_UPLOADS
 

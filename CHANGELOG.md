@@ -20,7 +20,8 @@ All notable changes to this project are recorded here. The format follows
   batches samples as JSON lines under `<prefix>/samples/date=<UTC day>/source=<source>/`
   through the injected `StorageClient`; a `teacher` sample whose tenant did not opt in is
   dropped before it is buffered, a full buffer drops its oldest sample, and a failed upload
-  is logged and counted (`routed_sample_sink_total{result}`), never raised. The new core
+  (whatever the store raised, an S3 SDK error included) is logged and counted
+  (`routed_sample_sink_total{result}`), never raised. The new core
   `RoutingSampleSource` reads the samples back by day and source
   (`routing_sample_source_from_config`; `noop` finds none), skipping and counting
   unreadable lines and raising `UNAVAILABLE` when the store fails.
@@ -28,18 +29,23 @@ All notable changes to this project are recorded here. The format follows
 - Python: the `object_store` router artifact registry. `RouterArtifact` gains
   `to_json` / `from_json`. `RouterArtifactSourceKind.OBJECT_STORE` loads a head from
   `<prefix>/artifacts/<version>/artifact.json`, resolving `shadow` and `live` through
-  `<prefix>/artifacts/aliases/<alias>`, and raises `UNAVAILABLE` when the store fails. The
+  `<prefix>/artifacts/aliases/<alias>`, and raises `UNAVAILABLE` when the store fails: a
+  failed read is never taken for an absent object (only a coded `NOT_FOUND` or an S3
+  `NoSuchKey` / 404 is, through the new `clients/storage/missing.py`
+  `is_missing_object`, which the S3 client's `exists` now shares). The
   new core `RouterArtifactRegistry` is the write side
   (`router_artifact_registry_from_config`): `publish` writes an immutable version
-  directory with its side files (`CONFLICT` when it exists) and `move_alias` moves only
-  `shadow`, only to a published version. `artifact_version(manifest, at)` names a version
+  directory with its side files (`CONFLICT` when it exists; the storage port has no
+  conditional put, so run one writer at a time) and `move_alias` moves only `shadow`,
+  only to a published version. `artifact_version(manifest, at)` names a version
   `<UTC timestamp>-<manifest hash>`. `router_artifact_source_from_config` takes
   `storage=`.
 - Python: `routed/learning/trainer.py` fits classifier heads from labelled embeddings.
   `RouterTrainerKind`: `stub` fits the class prior, `distilled` fits the distilled
   student's class, complexity and needs heads (weighted logistic regression, full-batch
   gradient descent, seeded, so a fit is reproducible), `learned` is reserved and refused
-  with `INVALID_INPUT`. `TrainingRow.weight` carries a sample source's weight.
+  with `INVALID_INPUT`, as is a row whose class, complexity or need is not a listed
+  value. `TrainingRow.weight` carries a sample source's weight.
 - Python: `routed/learning/offpolicy.py` `snips_by_class` estimates a deterministic
   routing policy's value per task class from logged decisions (self-normalised inverse
   propensity), with the effective sample size; failover rows and rows without a positive

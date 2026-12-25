@@ -45,9 +45,6 @@ SAMPLE_SINK_METRIC = "routed_sample_sink_total"
 _CONTENT_TYPE = "application/x-ndjson"
 """The stored batch's MIME type."""
 
-_FAILURES = (AppError, OSError)
-"""What a storage call may raise: a coded error, or a socket error."""
-
 
 @dataclass(frozen=True, slots=True)
 class SampleStoreSettings:
@@ -167,10 +164,13 @@ class ObjectStoreRoutingSampleSink(RoutingSampleSink):
             body = b"\n".join(s.to_json() for s in samples) + b"\n"
             try:
                 await self._storage.upload(self._bucket, key, body, _CONTENT_TYPE)
-            except _FAILURES as exc:
+            except Exception as exc:  # the sink never raises: any failure loses the batch
                 code = exc.code if isinstance(exc, AppError) else ErrorCode.UNAVAILABLE
                 self._logger.warning(
-                    "sample batch lost", error_code=str(code), samples=len(samples)
+                    "sample batch lost",
+                    error_code=str(code),
+                    samples=len(samples),
+                    exc_info=True,
                 )
                 self._count("error")
                 continue
@@ -261,7 +261,7 @@ class ObjectStoreRoutingSampleSource(RoutingSampleSource):
                 await self._storage.download(self._bucket, obj.key)
                 for obj in sorted(objects, key=lambda o: o.key)
             ]
-        except _FAILURES as exc:
+        except Exception as exc:
             msg = f"training samples under {prefix!r} could not be read"
             raise AppError(ErrorCode.UNAVAILABLE, msg) from exc
         samples: list[RoutingSample] = []

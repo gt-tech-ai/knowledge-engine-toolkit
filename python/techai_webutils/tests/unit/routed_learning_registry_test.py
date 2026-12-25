@@ -169,17 +169,43 @@ async def test_source_raises_unavailable_when_the_store_fails() -> None:
         the shadow on ``None``; reporting an outage as "nothing there" would drop it.
 
     **What it tests:**
-      - a download raising ``OSError`` surfaces as ``AppError(UNAVAILABLE)``
+      - a download raising ``OSError`` or a throttled SDK error surfaces as
+        ``AppError(UNAVAILABLE)``; only an SDK ``NoSuchKey`` reads as ``None``
+      - ``publish`` over a throttled store raises ``UNAVAILABLE`` and writes nothing,
+        rather than reading the outage as "not published" and overwriting a version
     """
     mock = cast("MagicMock", create_autospec(StorageClient, instance=True))
-    mock.exists = AsyncMock(return_value=True)
-    mock.download = AsyncMock(side_effect=OSError("reset"))
+    mock.download = AsyncMock(
+        side_effect=[OSError("reset"), _SdkError("SlowDown"), _SdkError("NoSuchKey")]
+    )
     source = ObjectStoreRouterArtifactSource(cast("StorageClient", mock), _LAYOUT)
+    for _ in range(2):
+        with pytest.raises(AppError) as raised:
+            _ = await source.load("v1")
+        assert raised.value.code == ErrorCode.UNAVAILABLE
+    assert await source.load("v1") is None
 
-    with pytest.raises(AppError) as raised:
-        _ = await source.load("v1")
+    mock.download = AsyncMock(side_effect=_SdkError("SlowDown"))
+    registry = ObjectStoreRouterArtifactRegistry(cast("StorageClient", mock), _LAYOUT)
+    with pytest.raises(AppError) as refused:
+        _ = await registry.publish(_artifact("v1"), files={})
 
-    assert raised.value.code == ErrorCode.UNAVAILABLE
+    assert refused.value.code == ErrorCode.UNAVAILABLE
+    cast("AsyncMock", mock.upload).assert_not_awaited()
+
+
+class _SdkError(Exception):
+    """An SDK error shaped like botocore's ``ClientError`` (a ``response`` code)."""
+
+    def __init__(self, code: str) -> None:
+        """Carry ``code`` as the response's error code.
+
+        Args:
+            code: The S3 error code.
+
+        """
+        super().__init__(code)
+        self.response: dict[str, dict[str, str]] = {"Error": {"Code": code}}
 
 
 def test_factories_build_object_store_and_refuse_bad_config() -> None:

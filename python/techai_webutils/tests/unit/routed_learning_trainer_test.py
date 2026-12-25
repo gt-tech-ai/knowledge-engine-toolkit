@@ -173,12 +173,14 @@ def test_trainer_kinds_refuse_learned_and_bad_input() -> None:
 
     **Why this test is important:**
       - The ``learned`` router is reserved; selecting it must fail loudly rather than
-        ship a head nobody built. An empty set, or a row whose class is not in the
-        class list, would fit a meaningless head.
+        ship a head nobody built. An empty set, or a row whose class, complexity or
+        need is not a listed value, would fit a meaningless head (an unknown label
+        would train toward an all-zero target without saying so).
 
     **What it tests:**
       - ``learned`` and an unknown kind raise ``INVALID_INPUT``; ``stub`` fits the class
-        prior; an empty set or an unlisted class raises ``INVALID_INPUT``
+        prior; an empty set or an unlisted class, complexity or need raises
+        ``INVALID_INPUT``
     """
     stub = router_trainer_from_config({"kind": "stub"}).fit(
         _rows(),
@@ -194,7 +196,12 @@ def test_trainer_kinds_refuse_learned_and_bad_input() -> None:
         with pytest.raises(AppError) as raised:
             _ = router_trainer_from_config({"kind": kind})
         assert raised.value.code == ErrorCode.INVALID_INPUT
-    for rows in ([], [TrainingRow((1.0, 0.0), "synthesis", "low", ())]):
+    for rows in (
+        [],
+        [TrainingRow((1.0, 0.0), "synthesis", "low", ())],
+        [TrainingRow((1.0, 0.0), "lookup", "extreme", ())],
+        [TrainingRow((1.0, 0.0), "lookup", "low", ("telepathy",))],
+    ):
         with pytest.raises(AppError) as raised:
             _ = distilled.fit(
                 rows,
