@@ -32,7 +32,7 @@ from techai_webutils.core.errors.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.lifecycle import ManagedResource
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
     from datetime import datetime
 
 
@@ -288,7 +288,31 @@ class UsageSummary:
     embed_tokens: int = 0
     """Total embedding tokens."""
     cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
-    """Total cost in US dollars."""
+    """Total cost in US dollars over every price basis, for reconciliation; a budget
+    meters ``metered_cost_usd``, never this sum."""
+    cost_by_basis: Mapping[str, Decimal] = field(default_factory=dict[str, Decimal])
+    """Cost in US dollars per price basis (``list``, ``contract``, ``shadow``); empty
+    when the backend does not split it."""
+    metered_bases: tuple[str, ...] = ()
+    """The bases a budget meters over this window (the headline basis): ``list`` and
+    ``contract`` when any of that spend is above zero, else ``shadow``; empty when the
+    backend does not split cost by basis."""
+
+    @property
+    def metered_cost_usd(self) -> Decimal:
+        """The cost a budget meters: the sum over ``metered_bases``.
+
+        Returns:
+            The metered cost in US dollars; ``cost_usd`` when the backend does not split
+            cost by basis.
+
+        """
+        if not self.metered_bases:
+            return self.cost_usd
+        return sum(
+            (self.cost_by_basis.get(basis, Decimal(0)) for basis in self.metered_bases),
+            Decimal(0),
+        )
 
 
 class TokenLedger(ManagedResource, ABC):

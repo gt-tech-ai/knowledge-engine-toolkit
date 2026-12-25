@@ -6,6 +6,35 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.0.119] - 2026-12-25
+
+### Changed
+
+- Python: the Redis token ledger keeps its cost counters per price basis, and a cost limit
+  meters the **headline basis** of its window: billed spend (`list` plus `contract`)
+  whenever the window has any, else shadow spend, never the two summed. A scope served only
+  by self-hosted (shadow-priced) models still has budgets that trip; a scope with any billed
+  spend is no longer charged its notional shadow spend. The record script adds each call's
+  cost to `cost_micro_usd:<basis>` (the record's `price_basis`; an empty or unknown one
+  counts as `list`) in the same atomic step as the tokens and the stream entry.
+
+### Added
+
+- Python: `foundation/tokens/cost.metered_bases(spend)` (the headline-basis rule, for any
+  reader that meters a budget), `BILLED_BASES` and `parse_basis`. `UsageSummary` gains
+  `cost_by_basis`, `metered_bases` and the `metered_cost_usd` property; the Redis ledger's
+  `usage` fills them (`cost_usd` stays every basis summed, for reconciliation). The Redis
+  ledger's `decision.Counters` is one counter hash read with its cost per basis, and
+  `decision.cost_field(basis)` names a basis's counter field.
+
+### Deprecated
+
+- Python: the all-basis `cost_micro_usd` counter field. It is still written beside the
+  per-basis fields so a reader on an earlier release keeps working through a rollout, but no
+  budget reads it; read `cost_micro_usd:<basis>` (or `UsageSummary.cost_by_basis`) instead.
+  On read, what the total holds beyond the per-basis fields (spend recorded before they
+  existed) counts as `list`, so budgets carry across the upgrade mid-window.
+
 ## [0.0.118] - 2026-12-25
 
 ### Added

@@ -35,6 +35,7 @@ from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvid
 from techai_webutils.core.interfaces.token_ledger import (
     BudgetDecision,
     Enforcement,
+    Period,
     UsageRecord,
     UsageScope,
 )
@@ -121,7 +122,8 @@ async def test_record_runs_single_script_over_every_scope_node() -> None:
       - the script runs with one day-counter key per scope node (org, team, workspace,
         user) then ``token_ledger:usage``, and args ``[expire-at (32 days after the
         day's end, UTC), maxlen, in, out, embed, cost
-        micro-dollars, …contract fields (the call kind, step, latency and cache flag
+        micro-dollars, the cost's per-basis field (``cost_micro_usd:list`` for a record
+        with no basis), …contract fields (the call kind, step, latency and cache flag
         among them)]``
     """
     client, script = _client()
@@ -148,6 +150,7 @@ async def test_record_runs_single_script_over_every_scope_node() -> None:
             20,
             0,
             10800,
+            "cost_micro_usd:list",
             "org_id",
             "org-1",
             "team_id",
@@ -305,6 +308,8 @@ async def test_record_refusal_carries_its_enforcement() -> None:
 
 
 _SCOPE_NODES = 4
+_COUNTER_FIELDS = 7
+"""Fields a counter read asks for: three token fields, the total, three bases."""
 _PERIODS_PER_NODE = 3
 
 
@@ -314,8 +319,9 @@ def _limits_then_counters(
     *,
     nodes: int = _SCOPE_NODES,
     ceilings: list[bytes | None] | None = None,
+    counters: list[list[bytes | None]] | None = None,
 ) -> MagicMock:
-    """Make the next two pipelines return limits (by index), then empty counters.
+    """Make the next two pipelines return limits (by index), then the counters.
 
     The limits pipeline reads every (node, period) of the scope (org, team, workspace,
     user by daily, monthly, rolling), then the org's stale-limits marker for the same
@@ -328,6 +334,8 @@ def _limits_then_counters(
         nodes: How many scope nodes the call has.
         ceilings: Each ceiling node's stored ceiling; by default none on each of the
             ``nodes`` scope nodes.
+        counters: The counter rows the second pipeline answers; by default zeros for
+            each day of one monthly window.
 
     Returns:
         The pipeline mock.
@@ -343,7 +351,7 @@ def _limits_then_counters(
             [limits.get(i, {}) for i in range(size)]
             + [[(marker or {}).get(i) for i in range(size)]]
             + list(stored),
-            [[b"0", b"0", b"0", b"0"]] * _MONTH_DAYS_SO_FAR,
+            counters or [[b"0"] * _COUNTER_FIELDS] * _MONTH_DAYS_SO_FAR,
         ]
     )
     return pipe
@@ -842,3 +850,207 @@ async def test_admit_caps_at_the_strictest_ceiling() -> None:
         Enforcement.SOFT,
     )
     assert failed.enforcement == Enforcement.HARD
+
+
+def _counter_row(
+    *,
+    total: int | None = None,
+    list_micros: int | None = None,
+    contract: int | None = None,
+    shadow: int | None = None,
+) -> list[bytes | None]:
+    """Return one day's counter ``HMGET`` reply: 100 tokens and the given cost fields.
+
+    A field left ``None`` is absent from the hash; ``total`` defaults to the sum of the
+    per-basis fields, as the record script writes it.
+
+    Args:
+        total: The deprecated all-basis ``cost_micro_usd``.
+        list_micros: ``cost_micro_usd:list``.
+        contract: ``cost_micro_usd:contract``.
+        shadow: ``cost_micro_usd:shadow``.
+
+    Returns:
+        The reply, in ``COUNTER_FIELDS`` order.
+
+    """
+    bases = (list_micros, contract, shadow)
+    if total is None:
+        total = sum(b or 0 for b in bases)
+
+    def encode(value: int | None) -> bytes | None:
+        """Encode one field as Redis returns it.
+
+        Args:
+            value: The field's value, or ``None`` when absent.
+
+        Returns:
+            The encoded value, or ``None``.
+
+        """
+        return None if value is None else str(value).encode()
+
+    return [b"100", b"0", b"0", encode(total), *(encode(b) for b in bases)]
+
+
+async def _check_spend(row: list[bytes | None], cost_usd: bytes) -> BudgetDecision:
+    """Check ``_SCOPE`` against a workspace monthly cost limit with ``row`` spent today.
+
+    Args:
+        row: Today's counter reply; the month's other days are empty.
+        cost_usd: The limit's ``cost_usd``.
+
+    Returns:
+        The budget decision.
+
+    """
+    client, _ = _client()
+    empty: list[bytes | None] = [None] * _COUNTER_FIELDS
+    pipe = _limits_then_counters(
+        {_WORKSPACE_MONTHLY: {b"cost_usd": cost_usd, b"enforcement": b"hard"}},
+        counters=[empty] * (_MONTH_DAYS_SO_FAR - 1) + [row],
+    )
+    cast("MagicMock", client.pipeline).return_value = pipe
+    ledger = RedisTokenLedger(
+        client, TokenLedgerConfig(kind=TokenLedgerKind.REDIS), clock=lambda: _NOW
+    )
+    return await ledger.check_budget(_SCOPE)
+
+
+@pytest.mark.asyncio
+async def test_record_counts_the_cost_under_its_price_basis() -> None:
+    """Test that ``record`` sends the record's per-basis cost field to the script.
+
+    **Why this test is important:**
+      - A budget meters one basis; a cost counted under the wrong basis is metered (or
+        skipped) wrongly, so the field must follow the record's ``price_basis``.
+
+    **What it tests:**
+      - ``shadow`` and ``contract`` records name ``cost_micro_usd:shadow`` and
+        ``cost_micro_usd:contract``; an unknown basis counts as ``cost_micro_usd:list``
+    """
+    client, script = _client()
+    ledger = RedisTokenLedger(
+        client, TokenLedgerConfig(kind=TokenLedgerKind.REDIS), clock=lambda: _NOW
+    )
+
+    for basis in ("shadow", "contract", "bogus"):
+        await ledger.record(replace(_record(), price_basis=basis))
+
+    fields = [call.kwargs["args"][6] for call in script.await_args_list]
+    assert fields == [
+        "cost_micro_usd:shadow",
+        "cost_micro_usd:contract",
+        "cost_micro_usd:list",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_cost_limit_meters_billed_spend_and_never_adds_shadow() -> None:
+    """Test that billed spend alone is metered when a window has any.
+
+    **Why this test is important:**
+      - Shadow prices are notional; adding them to money owed overstates spend and
+        refuses calls a budget can still afford.
+
+    **What it tests:**
+      - 3,000 list micro-dollars beside 9,000,000 shadow ones against a $0.01 limit
+        leave $0.007 and allow the call
+    """
+    decision = await _check_spend(
+        _counter_row(list_micros=3_000, shadow=9_000_000), b"0.01"
+    )
+
+    assert (decision.allowed, decision.remaining_cost_usd) == (True, Decimal("0.007"))
+
+
+@pytest.mark.asyncio
+async def test_a_cost_limit_meters_shadow_spend_when_nothing_is_billed() -> None:
+    """Test that a window with only shadow spend meters it, so its budget trips.
+
+    **Why this test is important:**
+      - A scope served only by self-hosted models has no billed spend; metering billed
+        alone would leave its budgets unable to refuse anything.
+
+    **What it tests:**
+      - 20,000 shadow micro-dollars against a hard $0.01 limit refuse the call with
+        ``budget_exhausted`` and binding ``workspace:w-1:monthly``
+    """
+    decision = await _check_spend(_counter_row(shadow=20_000), b"0.01")
+
+    assert (decision.allowed, decision.reason, decision.binding) == (
+        False,
+        "budget_exhausted",
+        "workspace:w-1:monthly",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_cost_limit_meters_contract_spend_as_billed() -> None:
+    """Test that contract spend is billed spend, with or without list spend.
+
+    **Why this test is important:**
+      - A negotiated price is money owed; a deployment billed only on contract must be
+        metered on it, not fall through to shadow.
+
+    **What it tests:**
+      - 4,000 contract micro-dollars (with 50,000 shadow) leave $0.006 of $0.01
+      - 2,000 list plus 4,000 contract leave $0.004
+    """
+    contract = await _check_spend(_counter_row(contract=4_000, shadow=50_000), b"0.01")
+    both = await _check_spend(_counter_row(list_micros=2_000, contract=4_000), b"0.01")
+
+    assert contract.remaining_cost_usd == Decimal("0.006")
+    assert both.remaining_cost_usd == Decimal("0.004")
+
+
+@pytest.mark.asyncio
+async def test_a_hash_with_only_the_total_still_reads_as_billed() -> None:
+    """Test that a counter hash from before the per-basis fields still meters.
+
+    **Why this test is important:**
+      - During a rollout, hashes written by the earlier layout carry only
+        ``cost_micro_usd``; dropping that spend would reset budgets mid-window.
+
+    **What it tests:**
+      - a hash holding only ``cost_micro_usd`` 4,000 leaves $0.006 of $0.01
+      - a hash whose total exceeds its per-basis fields (an earlier writer beside a
+        current one) counts the excess as list: total 6,000 with 2,000 shadow meters
+        4,000 billed, leaving $0.006
+    """
+    legacy = await _check_spend(_counter_row(total=4_000), b"0.01")
+    mixed = await _check_spend(_counter_row(total=6_000, shadow=2_000), b"0.01")
+
+    assert legacy.remaining_cost_usd == Decimal("0.006")
+    assert mixed.remaining_cost_usd == Decimal("0.006")
+
+
+@pytest.mark.asyncio
+async def test_usage_reports_cost_per_basis_and_the_metered_cost() -> None:
+    """Test that ``usage`` splits the cost by basis and names the metered bases.
+
+    **Why this test is important:**
+      - A reader showing a budget's spend must show what the budget meters, not the
+        sum of every basis.
+
+    **What it tests:**
+      - a day with 3,000 list and 9,000 shadow micro-dollars reports ``cost_usd``
+        $0.012 (every basis), ``cost_by_basis`` per basis, ``metered_bases``
+        ``("list", "contract")`` and ``metered_cost_usd`` $0.003
+    """
+    client, _ = _client()
+    _ = _pipeline(client, [_counter_row(list_micros=3_000, shadow=9_000)])
+    ledger = RedisTokenLedger(
+        client, TokenLedgerConfig(kind=TokenLedgerKind.REDIS), clock=lambda: _NOW
+    )
+
+    summary = await ledger.usage(_SCOPE, Period.DAILY)
+
+    assert summary.cost_usd == Decimal("0.012")
+    assert summary.cost_by_basis == {
+        "list": Decimal("0.003"),
+        "contract": Decimal(0),
+        "shadow": Decimal("0.009"),
+    }
+    assert summary.metered_bases == ("list", "contract")
+    assert summary.metered_cost_usd == Decimal("0.003")
