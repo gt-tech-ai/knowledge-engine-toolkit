@@ -35,6 +35,15 @@ All notable changes to this project are recorded here. The format follows
   `shadow`, only to a published version. `artifact_version(manifest, at)` names a version
   `<UTC timestamp>-<manifest hash>`. `router_artifact_source_from_config` takes
   `storage=`.
+- Python: `routed/learning/trainer.py` fits classifier heads from labelled embeddings.
+  `RouterTrainerKind`: `stub` fits the class prior, `distilled` fits the distilled
+  student's class, complexity and needs heads (weighted logistic regression, full-batch
+  gradient descent, seeded, so a fit is reproducible), `learned` is reserved and refused
+  with `INVALID_INPUT`. `TrainingRow.weight` carries a sample source's weight.
+- Python: `routed/learning/offpolicy.py` `snips_by_class` estimates a deterministic
+  routing policy's value per task class from logged decisions (self-normalised inverse
+  propensity), with the effective sample size; failover rows and rows without a positive
+  propensity are excluded.
 
 ## [0.0.117] - 2026-12-24
 
