@@ -54,6 +54,12 @@ class RouteContext:
     conversation_id: str = ""
     """The conversation the call belongs to; empty makes the call ineligible for a
     sticky plan."""
+    request_id: str = ""
+    """The request the call serves (empty when the caller has none); joins a training
+    label to the decision logged for the same request."""
+    training_contribute: bool = False
+    """Whether the tenant's policy lets this request become a training sample; a sample
+    sink drops a teacher label without it."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,6 +4,19 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [Unreleased]
+
+### Added
+
+- Python: routing samples carry their provenance. `RoutingSample` gains `source`
+  (`SampleSource`: `teacher`, `replay`, `synthetic`), `request_id`, `created_at`,
+  `contribute` (the tenant's opt-in, off by default), `text` (platform-authored samples
+  only: a `teacher` sample with text is refused with `INVALID_INPUT`) and `outcome`
+  (`SampleOutcome`: the model, judge score, success, cost and latency of a replayed row),
+  plus `to_json` / `from_json`. `RouteContext` gains `request_id` and
+  `training_contribute`, `RoutingPolicy` gains `training_contribute`, and the `tiered`
+  classifier stamps both on every teacher sample it publishes.
+
 ## [0.0.117] - 2026-12-24
 
 ### Fixed

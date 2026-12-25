@@ -474,3 +474,41 @@ async def test_learned_kinds_build_from_config_and_need_their_collaborators() ->
         ErrorCode.INVALID_INPUT,
         ErrorCode.INVALID_INPUT,
     )
+
+
+@pytest.mark.asyncio
+async def test_teacher_sample_carries_the_tenant_opt_in_and_request() -> None:
+    """Test that the published sample says whether its tenant opted in, and for what.
+
+    **Why this test is important:**
+      - The sink drops a teacher sample whose tenant has not opted in; it can only do so
+        when the opt-in travels with the sample. The request id joins the label to the
+        logged decision the trainer weighs it against.
+
+    **What it tests:**
+      - an opted-in context publishes ``contribute=True`` and its ``request_id``
+      - the default context publishes ``contribute=False``
+    """
+    opted_in = RouteContext(
+        step="generate",
+        tenant_id="org-1",
+        conversation_id="conv-1",
+        request_id="req-7",
+        training_contribute=True,
+    )
+    samples: list[RoutingSample] = []
+    for ctx in (opted_in, _CTX):
+        tiered, _, _, _, publish, _ = await _rig(
+            TieredSettings(threshold=0.6, audit_rate=0.0)
+        )
+        _ = await tiered.classify(ctx, _QUERY, embedding=_EMBEDDING)
+        await tiered.drain()
+        await tiered.aclose()
+        published = publish.await_args
+        assert published is not None
+        samples.append(cast("RoutingSample", published.args[0]))
+
+    assert [(s.contribute, s.request_id) for s in samples] == [
+        (True, "req-7"),
+        (False, ""),
+    ]
