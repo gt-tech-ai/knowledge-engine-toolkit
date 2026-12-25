@@ -10,8 +10,8 @@ from urllib.parse import urlencode
 
 import aiobotocore.session
 
-from techai_webutils.clients.storage.missing import is_missing_object
 from techai_webutils.core.errors import AppRuntimeError
+from techai_webutils.core.errors.missing import is_missing_object
 from techai_webutils.core.interfaces.storage import StorageClient, StorageObject
 from techai_webutils.foundation.logger import get_logger
 

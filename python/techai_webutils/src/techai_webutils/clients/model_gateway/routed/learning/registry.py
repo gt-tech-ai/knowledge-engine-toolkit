@@ -23,8 +23,8 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, final, override
 
-from techai_webutils.clients.storage.missing import is_missing_object
 from techai_webutils.core.errors import AppError, ErrorCode
+from techai_webutils.core.errors.missing import is_missing_object
 from techai_webutils.core.interfaces.routing import (
     RouterArtifactRegistry,
     RouterArtifactSource,

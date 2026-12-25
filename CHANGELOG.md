@@ -33,7 +33,7 @@ All notable changes to this project are recorded here. The format follows
   `<prefix>/artifacts/<version>/artifact.json`, resolving `shadow` and `live` through
   `<prefix>/artifacts/aliases/<alias>`, and raises `UNAVAILABLE` when the store fails: a
   failed read is never taken for an absent object (only a coded `NOT_FOUND` or an S3
-  `NoSuchKey` / 404 is, through the new `clients/storage/missing.py`
+  `NoSuchKey` / 404 is, through the new `core/errors/missing.py`
   `is_missing_object`, which the S3 client's `exists` now shares). The
   new core `RouterArtifactRegistry` is the write side
   (`router_artifact_registry_from_config`): `publish` writes an immutable version
