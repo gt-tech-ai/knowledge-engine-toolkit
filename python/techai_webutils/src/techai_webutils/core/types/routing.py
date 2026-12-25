@@ -168,6 +168,9 @@ class RoutingPolicy:
     stream_policy: str | None = None
     """``passthrough`` or ``buffered`` (hold a stream to check it); ``None`` keeps the
     gateway's."""
+    training_contribute: bool = False
+    """Whether the tenant's routed requests may become router training samples; off
+    unless the tenant opts in."""
     version: int = 0
     """The policy's stored version; a change invalidates the plans cached under the
     previous one."""

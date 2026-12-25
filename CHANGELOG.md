@@ -4,6 +4,55 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/). Go and Python (`techai-webutils`) ship together from one tag.
 
+## [Unreleased]
+
+## [0.0.118] - 2026-12-25
+
+### Added
+
+- Python: routing samples carry their provenance. `RoutingSample` gains `source`
+  (`SampleSource`: `teacher`, `replay`, `synthetic`), `request_id`, `created_at`,
+  `contribute` (the tenant's opt-in, off by default), `text` (platform-authored samples
+  only: a `teacher` sample with text is refused with `INVALID_INPUT`) and `outcome`
+  (`SampleOutcome`: the model, judge score, success, cost and latency of a replayed row),
+  plus `to_json` / `from_json`. `RouteContext` gains `request_id` and
+  `training_contribute`, `RoutingPolicy` gains `training_contribute`, and the `tiered`
+  classifier stamps both on every teacher sample it publishes.
+- Python: the `object_store` training-sample store. `RoutingSampleSinkKind.OBJECT_STORE`
+  batches samples as JSON lines under `<prefix>/samples/date=<UTC day>/source=<source>/`
+  through the injected `StorageClient`; a `teacher` sample whose tenant did not opt in is
+  dropped before it is buffered, a full buffer drops its oldest sample, and a failed upload
+  (whatever the store raised, an S3 SDK error included) is logged and counted
+  (`routed_sample_sink_total{result}`), never raised. The new core
+  `RoutingSampleSource` reads the samples back by day and source
+  (`routing_sample_source_from_config`; `noop` finds none), skipping and counting
+  unreadable lines and raising `UNAVAILABLE` when the store fails.
+  `routing_sample_sink_from_config` takes `storage=` and `metrics=`.
+- Python: the `object_store` router artifact registry. `RouterArtifact` gains
+  `to_json` / `from_json`. `RouterArtifactSourceKind.OBJECT_STORE` loads a head from
+  `<prefix>/artifacts/<version>/artifact.json`, resolving `shadow` and `live` through
+  `<prefix>/artifacts/aliases/<alias>`, and raises `UNAVAILABLE` when the store fails: a
+  failed read is never taken for an absent object (only a coded `NOT_FOUND` or an S3
+  `NoSuchKey` / 404 is, through the new `core/errors/missing.py`
+  `is_missing_object`, which the S3 client's `exists` now shares). The
+  new core `RouterArtifactRegistry` is the write side
+  (`router_artifact_registry_from_config`): `publish` writes an immutable version
+  directory with its side files (`CONFLICT` when it exists; the storage port has no
+  conditional put, so run one writer at a time) and `move_alias` moves only `shadow`,
+  only to a published version. `artifact_version(manifest, at)` names a version
+  `<UTC timestamp>-<manifest hash>`. `router_artifact_source_from_config` takes
+  `storage=`.
+- Python: `routed/learning/trainer.py` fits classifier heads from labelled embeddings.
+  `RouterTrainerKind`: `stub` fits the class prior, `distilled` fits the distilled
+  student's class, complexity and needs heads (weighted logistic regression, full-batch
+  gradient descent, seeded, so a fit is reproducible), `learned` is reserved and refused
+  with `INVALID_INPUT`, as is a row whose class, complexity or need is not a listed
+  value. `TrainingRow.weight` carries a sample source's weight.
+- Python: `routed/learning/offpolicy.py` `snips_by_class` estimates a deterministic
+  routing policy's value per task class from logged decisions (self-normalised inverse
+  propensity), with the effective sample size; failover rows and rows without a positive
+  propensity are excluded.
+
 ## [0.0.117] - 2026-12-24
 
 ### Fixed

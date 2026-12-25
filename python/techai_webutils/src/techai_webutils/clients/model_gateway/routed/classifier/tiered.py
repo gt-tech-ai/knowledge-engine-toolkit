@@ -386,5 +386,7 @@ class TieredRouteClassifier:
                     trigger=job.trigger,
                     complexity=label.complexity,
                     needs=label.requirements.names(),
+                    request_id=job.ctx.request_id,
+                    contribute=job.ctx.training_contribute,
                 )
             )

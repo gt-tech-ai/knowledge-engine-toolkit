@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import os
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING, Self, cast, final, override
+from typing import TYPE_CHECKING, Self, final, override
 from urllib.parse import urlencode
 
 import aiobotocore.session
 
 from techai_webutils.core.errors import AppRuntimeError
+from techai_webutils.core.errors.missing import is_missing_object
 from techai_webutils.core.interfaces.storage import StorageClient, StorageObject
 from techai_webutils.foundation.logger import get_logger
 
@@ -40,20 +41,6 @@ if TYPE_CHECKING:
     from techai_webutils.clients.storage.config import S3Config
 
 logger = get_logger(__name__)
-
-
-def _is_missing_key(exc: Exception) -> bool:
-    """Report whether a head_object failure means the key does not exist.
-
-    Args:
-        exc: The ``head_object`` failure.
-
-    Returns:
-        True for a 404 response.
-
-    """
-    response = cast("dict[str, dict[str, str]]", getattr(exc, "response", {}))
-    return response.get("Error", {}).get("Code") in {"404", "NoSuchKey"}
 
 
 def _create_for_write(path: str) -> int:
@@ -354,7 +341,7 @@ class S3StorageClient(StorageClient):
         try:
             _ = await self._client.head_object(Bucket=bucket, Key=key)
         except Exception as exc:
-            if not _is_missing_key(exc):
+            if not is_missing_object(exc):
                 logger.exception("s3 head_object failed; reporting the key as absent")
             return False
         else:

@@ -1,6 +1,7 @@
 """The default learning backends.
 
-No router artifact, a sink that drops samples, and no ranker priors.
+No router artifact, a sink that drops samples (and a reader that finds none), and no
+ranker priors.
 """
 
 from __future__ import annotations
@@ -11,10 +12,13 @@ from techai_webutils.core.interfaces.routing import (
     PriorSource,
     RouterArtifactSource,
     RoutingSampleSink,
+    RoutingSampleSource,
 )
 from techai_webutils.core.types.routing import RankerPriors
 
 if TYPE_CHECKING:
+    from datetime import date
+
     from techai_webutils.core.types.route_classifier import RouterArtifact, RoutingSample
 
 
@@ -50,6 +54,29 @@ class NoopRoutingSampleSink(RoutingSampleSink):
 
         """
         del sample
+
+
+@final
+class NoRoutingSampleSource(RoutingSampleSource):
+    """Holds no samples (the reader of the ``noop`` sink)."""
+
+    @override
+    async def read(
+        self, *, since: date, until: date, sources: frozenset[str]
+    ) -> list[RoutingSample]:
+        """Find nothing.
+
+        Args:
+            since: The first day asked for.
+            until: The last day asked for.
+            sources: The sources asked for.
+
+        Returns:
+            No samples.
+
+        """
+        del since, until, sources
+        return []
 
 
 @final
