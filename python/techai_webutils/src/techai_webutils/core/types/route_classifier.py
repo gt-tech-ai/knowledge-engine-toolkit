@@ -130,6 +130,94 @@ class RouterArtifact:
                 msg = f"router artifact {self.version!r}: a head does not fit"
                 raise AppError(ErrorCode.INVALID_INPUT, msg)
 
+    def to_json(self) -> bytes:
+        """Return the artifact as one JSON document (each layer as nested lists).
+
+        Returns:
+            The UTF-8 JSON document.
+
+        """
+        doc = {
+            "version": self.version,
+            "embedding_model_id": self.embedding_model_id,
+            "classes": list(self.classes),
+            "class_head": _layer_doc(self.class_head),
+            "hidden": _layer_doc(self.hidden),
+            "complexity_head": _layer_doc(self.complexity_head),
+            "needs_head": _layer_doc(self.needs_head),
+        }
+        return json.dumps(doc, sort_keys=True).encode()
+
+    @classmethod
+    def from_json(cls, raw: bytes) -> RouterArtifact:
+        """Return the artifact ``to_json`` wrote.
+
+        Args:
+            raw: The stored document.
+
+        Returns:
+            The artifact (its heads' shapes checked).
+
+        Raises:
+            AppError: ``INVALID_INPUT`` when the document is not a stored artifact.
+
+        """
+        try:
+            doc = cast("dict[str, object]", json.loads(raw))
+            class_head = _layer_of(doc["class_head"])
+            if class_head is None:
+                msg = "a router artifact needs a class head"
+                raise AppError(ErrorCode.INVALID_INPUT, msg)
+            return cls(
+                version=str(doc["version"]),
+                embedding_model_id=str(doc["embedding_model_id"]),
+                classes=tuple(str(c) for c in cast("list[str]", doc["classes"])),
+                class_head=class_head,
+                hidden=_layer_of(doc["hidden"]),
+                complexity_head=_layer_of(doc["complexity_head"]),
+                needs_head=_layer_of(doc["needs_head"]),
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            msg = "not a stored router artifact"
+            raise AppError(ErrorCode.INVALID_INPUT, msg) from exc
+
+
+def _layer_doc(layer: DenseLayer | None) -> dict[str, object] | None:
+    """Return a layer as JSON-ready values.
+
+    Args:
+        layer: The layer, or ``None``.
+
+    Returns:
+        ``{"weights": rows, "bias": values}``, or ``None``.
+
+    """
+    if layer is None:
+        return None
+    return {"weights": [list(row) for row in layer.weights], "bias": list(layer.bias)}
+
+
+def _layer_of(raw: object) -> DenseLayer | None:
+    """Return the layer ``_layer_doc`` wrote.
+
+    Args:
+        raw: The stored layer, or ``None``.
+
+    Returns:
+        The layer, or ``None``.
+
+    """
+    if raw is None:
+        return None
+    doc = cast("dict[str, list[object]]", raw)
+    return DenseLayer(
+        weights=tuple(
+            tuple(float(cast("float", w)) for w in cast("list[object]", row))
+            for row in doc["weights"]
+        ),
+        bias=tuple(float(cast("float", b)) for b in doc["bias"]),
+    )
+
 
 class SampleSource(StrEnum):
     """Where a routing sample's label came from."""

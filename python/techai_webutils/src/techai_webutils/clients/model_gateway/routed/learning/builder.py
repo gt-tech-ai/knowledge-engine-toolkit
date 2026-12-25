@@ -23,6 +23,11 @@ from techai_webutils.clients.model_gateway.routed.learning.object_store import (
     ObjectStoreRoutingSampleSource,
     SampleStoreSettings,
 )
+from techai_webutils.clients.model_gateway.routed.learning.registry import (
+    ObjectStoreRouterArtifactRegistry,
+    ObjectStoreRouterArtifactSource,
+    RegistryLayout,
+)
 from techai_webutils.core.errors import AppError, ErrorCode
 
 if TYPE_CHECKING:
@@ -31,6 +36,7 @@ if TYPE_CHECKING:
     from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
     from techai_webutils.core.interfaces.routing import (
         PriorSource,
+        RouterArtifactRegistry,
         RouterArtifactSource,
         RoutingSampleSink,
         RoutingSampleSource,
@@ -43,6 +49,8 @@ class RouterArtifactSourceKind(StrEnum):
 
     NONE = "none"
     """No registry: no artifact is ever live (the default)."""
+    OBJECT_STORE = "object_store"
+    """Versions and aliases in object storage (``<prefix>/artifacts/``)."""
 
 
 class RoutingSampleSinkKind(StrEnum):
@@ -55,25 +63,79 @@ class RoutingSampleSinkKind(StrEnum):
 
 
 def router_artifact_source_from_config(
-    raw: Mapping[str, object],
+    raw: Mapping[str, object], *, storage: StorageClient | None = None
 ) -> RouterArtifactSource:
     """Build the artifact source ``raw["kind"]`` selects (``none`` by default).
 
     Args:
-        raw: The source's config block.
+        raw: The source's config block (``kind``; ``bucket`` and ``prefix`` for
+            ``object_store``).
+        storage: The store the ``object_store`` kind reads.
 
     Returns:
         The artifact source.
 
     Raises:
-        AppError: ``INVALID_INPUT`` for an unknown kind.
+        AppError: ``INVALID_INPUT`` for an unknown kind, or ``object_store`` with no
+            storage or no bucket.
 
     """
     kind = str(raw.get("kind", RouterArtifactSourceKind.NONE))
     if kind == RouterArtifactSourceKind.NONE:
         return NoRouterArtifactSource()
+    if kind == RouterArtifactSourceKind.OBJECT_STORE:
+        return ObjectStoreRouterArtifactSource(*_registry(raw, storage))
     msg = f"unknown router artifact source kind: {kind!r}"
     raise AppError(ErrorCode.INVALID_INPUT, msg)
+
+
+def router_artifact_registry_from_config(
+    raw: Mapping[str, object], *, storage: StorageClient | None = None
+) -> RouterArtifactRegistry:
+    """Build the registry writer for the source ``raw`` configures.
+
+    Args:
+        raw: The source's config block (the writer shares it).
+        storage: The store the ``object_store`` kind writes.
+
+    Returns:
+        The registry writer.
+
+    Raises:
+        AppError: ``INVALID_INPUT`` for ``none`` (nothing to write to), an unknown
+            kind, or ``object_store`` with no storage or no bucket.
+
+    """
+    kind = str(raw.get("kind", RouterArtifactSourceKind.NONE))
+    if kind == RouterArtifactSourceKind.OBJECT_STORE:
+        return ObjectStoreRouterArtifactRegistry(*_registry(raw, storage))
+    msg = f"router artifact registry kind {kind!r} cannot be written"
+    raise AppError(ErrorCode.INVALID_INPUT, msg)
+
+
+def _registry(
+    raw: Mapping[str, object], storage: StorageClient | None
+) -> tuple[StorageClient, RegistryLayout]:
+    """Return the store and the layout an ``object_store`` registry block names.
+
+    Args:
+        raw: The config block.
+        storage: The injected store.
+
+    Returns:
+        The store and the layout.
+
+    Raises:
+        AppError: ``INVALID_INPUT`` with no storage or no bucket.
+
+    """
+    bucket = str(raw.get("bucket", ""))
+    if storage is None or not bucket:
+        msg = (
+            "an object_store router artifact registry needs a storage client and a bucket"
+        )
+        raise AppError(ErrorCode.INVALID_INPUT, msg)
+    return storage, RegistryLayout(bucket=bucket, prefix=str(raw.get("prefix", "")))
 
 
 def routing_sample_sink_from_config(

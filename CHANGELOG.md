@@ -25,6 +25,16 @@ All notable changes to this project are recorded here. The format follows
   (`routing_sample_source_from_config`; `noop` finds none), skipping and counting
   unreadable lines and raising `UNAVAILABLE` when the store fails.
   `routing_sample_sink_from_config` takes `storage=` and `metrics=`.
+- Python: the `object_store` router artifact registry. `RouterArtifact` gains
+  `to_json` / `from_json`. `RouterArtifactSourceKind.OBJECT_STORE` loads a head from
+  `<prefix>/artifacts/<version>/artifact.json`, resolving `shadow` and `live` through
+  `<prefix>/artifacts/aliases/<alias>`, and raises `UNAVAILABLE` when the store fails. The
+  new core `RouterArtifactRegistry` is the write side
+  (`router_artifact_registry_from_config`): `publish` writes an immutable version
+  directory with its side files (`CONFLICT` when it exists) and `move_alias` moves only
+  `shadow`, only to a published version. `artifact_version(manifest, at)` names a version
+  `<UTC timestamp>-<manifest hash>`. `router_artifact_source_from_config` takes
+  `storage=`.
 
 ## [0.0.117] - 2026-12-24
 

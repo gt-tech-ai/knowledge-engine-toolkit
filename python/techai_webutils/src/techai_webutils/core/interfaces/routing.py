@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from datetime import date
 
     from techai_webutils.core.interfaces.model_gateway import RouteContext, RouteDecision
@@ -344,6 +344,39 @@ class RoutingSampleSource(Protocol):
 
         Returns:
             The samples, unreadable lines skipped.
+
+        """
+        ...
+
+
+class RouterArtifactRegistry(Protocol):
+    """Writes trained classifier heads to the router artifact registry.
+
+    Versions are immutable; the only alias a writer moves is ``shadow``. Which version
+    plans is configuration, never an alias the trainer can move.
+    """
+
+    async def publish(
+        self, artifact: RouterArtifact, *, files: Mapping[str, bytes]
+    ) -> str:
+        """Write ``artifact`` and its side files as a new version.
+
+        Args:
+            artifact: The head; its ``version`` names the directory.
+            files: Extra files kept beside it (the manifest, the evaluation report).
+
+        Returns:
+            The version written.
+
+        """
+        ...
+
+    async def move_alias(self, alias: str, version: str) -> None:
+        """Point ``alias`` at a published ``version``.
+
+        Args:
+            alias: ``shadow``.
+            version: A published version.
 
         """
         ...
