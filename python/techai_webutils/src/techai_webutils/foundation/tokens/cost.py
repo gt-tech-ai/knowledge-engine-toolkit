@@ -39,6 +39,53 @@ class PriceBasis(StrEnum):
     """A notional price for a model that costs nothing to call (self-hosted)."""
 
 
+BILLED_BASES = (PriceBasis.LIST, PriceBasis.CONTRACT)
+"""The bases that are money actually owed; ``SHADOW`` is notional."""
+
+
+def metered_bases(
+    spend: Mapping[PriceBasis, Decimal | int],
+) -> tuple[PriceBasis, ...]:
+    """Return the bases a budget meters for ``spend``: the headline basis.
+
+    A budget meters billed spend (``LIST`` and ``CONTRACT``) whenever there is any, and
+    shadow spend otherwise, so a scope served only by self-hosted models still has a
+    budget that trips. It never adds shadow spend to billed spend: a shadow price is
+    notional, and summing it with money owed overstates what the budget spent.
+
+    Args:
+        spend: Spend per basis over the window being metered; a missing basis is zero.
+
+    Returns:
+        ``BILLED_BASES`` when any billed basis has spend above zero, or when nothing was
+        spent at all; ``(SHADOW,)`` when only shadow spend is above zero.
+
+    """
+    billed = any(spend.get(basis, 0) > 0 for basis in BILLED_BASES)
+    if billed or spend.get(PriceBasis.SHADOW, 0) <= 0:
+        return BILLED_BASES
+    return (PriceBasis.SHADOW,)
+
+
+def parse_basis(raw: str) -> PriceBasis:
+    """Return the basis ``raw`` names, ``LIST`` when it is empty or unknown.
+
+    A cost recorded without a known basis is counted as billed, so it is never metered
+    as notional spend.
+
+    Args:
+        raw: A ``PriceBasis`` value, as a usage record stores it.
+
+    Returns:
+        The basis.
+
+    """
+    try:
+        return PriceBasis(raw)
+    except ValueError:
+        return PriceBasis.LIST
+
+
 @dataclass(frozen=True, slots=True)
 class ModelPrice:
     """A model's price in US dollars per thousand tokens."""

@@ -298,7 +298,13 @@ collaborator or zero timeout skips its layer; recovery needs none.
   behind `TokenLedger`. A call's `UsageScope` belongs to up to four **scope nodes** (org, team,
   workspace, user); `record` increments one daily counter hash per node
   (`<prefix>:c:{org}:{level}:{id}:{day}`, 32 days of expiry) and appends the usage entry in one
-  Lua script. A period is a sum of days: `daily` today, `rolling_30d` the last 30, `monthly` the
+  Lua script. A counter hash keeps tokens and the cost in micro-dollars per price basis
+  (`cost_micro_usd:list`, `cost_micro_usd:contract`, `cost_micro_usd:shadow`); the all-basis
+  `cost_micro_usd` is still written but deprecated, and on read what it holds beyond the per-basis
+  fields counts as `list`. A cost limit meters its window's **headline basis**: billed spend
+  (`list` plus `contract`) whenever there is any, else shadow, never the two summed
+  (`foundation/tokens/cost.metered_bases`); `usage` reports `cost_by_basis`, `metered_bases` and
+  `metered_cost_usd`. A period is a sum of days: `daily` today, `rolling_30d` the last 30, `monthly` the
   days since the limit's `reset_day` (1–28). Limits are one hash per node and period
   (`<prefix>:l:{org}:{level}:{id}:{period}`: `tokens`, `cost_usd`, `enforcement`, `reset_day`,
   `rpm`), written by the budget owner. `check_budget` reads every node's limits in one pipeline,

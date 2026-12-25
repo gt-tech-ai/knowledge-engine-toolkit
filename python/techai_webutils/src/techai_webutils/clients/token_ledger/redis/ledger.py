@@ -6,10 +6,17 @@ workspace and user (``team:<id>``, ``workspace:<id>``, ``user:<id>``):
 
 - **Counters** — a hash per node and UTC day, ``<prefix>:c:{org}:{level}:{id}:{day}``
   (``2026-12-09``), with integer fields ``input_tokens``, ``output_tokens``,
-  ``embed_tokens`` and ``cost_micro_usd``. One record increments every node of its scope;
-  each hash expires 32 days after its day. A period is a **sum of days**: ``daily`` is
-  today, ``rolling_30d`` the last 30 days, ``monthly`` the days since the limit's reset
-  day (1-28, default 1).
+  ``embed_tokens``, and the cost in micro-dollars per price basis,
+  ``cost_micro_usd:list``, ``cost_micro_usd:contract`` and ``cost_micro_usd:shadow``
+  (the record's ``price_basis``; an empty or unknown one counts as ``list``). The
+  all-basis total ``cost_micro_usd`` is still written beside them but is
+  **deprecated**: it adds notional shadow spend to money owed, so no budget reads it,
+  and a reader of the earlier layout should move to the per-basis fields. On read, what
+  the total holds beyond the per-basis fields (spend recorded before they existed)
+  counts as ``list``. One record increments every node of its scope; each hash expires
+  32 days after its day. A period is a **sum of days**: ``daily`` is today,
+  ``rolling_30d`` the last 30 days, ``monthly`` the days since the limit's reset day
+  (1-28, default 1).
 - **Limits** — a hash per node and period, ``<prefix>:l:{org}:{level}:{id}:{period}``,
   with optional fields ``tokens`` (integer), ``cost_usd`` (decimal string),
   ``enforcement`` (``shadow``, ``soft`` or ``hard``: the limit's own level, reported on
@@ -54,7 +61,10 @@ only the daily counters the present limits need, and **the most restrictive limi
 decides**: any exhausted limit refuses (the decision carries the strictest enforcement
 among the exhausted ones, and ``binding`` names the limit as ``<level>:<id>:<period>``);
 otherwise a stale marked limit refuses or is reported (see above), else the decision
-reports the tightest remaining allowance. ``admit`` counts one
+reports the tightest remaining allowance. A cost limit meters the **headline basis** of
+its window: billed spend (``list`` plus ``contract``) whenever the window has any, else
+shadow spend, never the two summed, so a scope served only by self-hosted models still
+has budgets that trip. ``admit`` counts one
 request per scope node with an ``rpm`` in one script and refuses the call over the
 quota (``quota_exceeded``, binding ``<level>:<id>:rpm``).
 
@@ -62,10 +72,10 @@ quota (``quota_exceeded``, binding ``<level>:<id>:rpm``).
 atomic round-trip; redis-py runs it with ``EVALSHA`` and loads it on a cache miss).
 Because the script touches several keys and the shared stream, it needs a non-cluster
 Redis. ``record``, ``check_budget`` and ``admit`` fail open (a Redis error or an
-unparsable limits hash allows the call); the cost counter is the record's cost rounded
+unparsable limits hash allows the call); the cost counters take the record's cost rounded
 half-even to the micro-dollar, as ``cost_of`` rounds it; ``usage`` is an approximate
-snapshot of the counters — the authoritative aggregate is the durable ledger behind a
-consumer-supplied kind.
+snapshot of the counters, with the cost per basis and the metered bases — the
+authoritative aggregate is the durable ledger behind a consumer-supplied kind.
 """
 
 from __future__ import annotations
@@ -76,9 +86,12 @@ from decimal import ROUND_HALF_EVEN, Decimal
 from typing import TYPE_CHECKING, cast, final, override
 
 from techai_webutils.clients.token_ledger.redis.decision import (
+    COUNTER_FIELDS,
     ENFORCEMENT_RANK,
     MICROS,
+    Counters,
     capped,
+    cost_field,
     decide,
     parse_enforcement,
     parse_limits,
@@ -115,7 +128,7 @@ from techai_webutils.core.interfaces.token_ledger import (
 )
 from techai_webutils.foundation.lifecycle import NoOpAsyncResource
 from techai_webutils.foundation.logger.logger import get_logger
-from techai_webutils.foundation.tokens.cost import MICRO_DOLLAR
+from techai_webutils.foundation.tokens.cost import MICRO_DOLLAR, parse_basis
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -126,10 +139,6 @@ if TYPE_CHECKING:
 
     from techai_webutils.clients.token_ledger.config import TokenLedgerConfig
     from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
-
-COUNTER_FIELDS = ("input_tokens", "output_tokens", "embed_tokens", "cost_micro_usd")
-"""The integer fields of a counter hash, in the order the script increments and reads
-them."""
 
 _PERIODS = (Period.DAILY, Period.MONTHLY, Period.ROLLING_30D)
 """The periods a node can carry a limit for, in the order ties are broken."""
@@ -146,15 +155,19 @@ for i = 1, nodes do
   redis.call('HINCRBY', KEYS[i], 'input_tokens', ARGV[3])
   redis.call('HINCRBY', KEYS[i], 'output_tokens', ARGV[4])
   redis.call('HINCRBY', KEYS[i], 'embed_tokens', ARGV[5])
+  redis.call('HINCRBY', KEYS[i], ARGV[7], ARGV[6])
   redis.call('HINCRBY', KEYS[i], 'cost_micro_usd', ARGV[6])
   redis.call('EXPIREAT', KEYS[i], ARGV[1])
 end
 local fields = {}
-for i = 7, #ARGV do fields[#fields + 1] = ARGV[i] end
+for i = 8, #ARGV do fields[#fields + 1] = ARGV[i] end
 return redis.call('XADD', KEYS[#KEYS], 'MAXLEN', '~', ARGV[2], '*', unpack(fields))
 """
 """Atomically increment every scope node's day counters, set their expiry and append the
-usage entry. ``KEYS`` are the node counters then the stream."""
+usage entry. ``KEYS`` are the node counters then the stream; ``ARGV`` is the expiry,
+the stream's ``MAXLEN``, the input, output and embed tokens, the cost in micro-dollars,
+the cost's per-basis field, then the stream entry's fields and values. The cost goes to
+its basis's field and to the deprecated all-basis total."""
 
 ADMIT_SCRIPT = """
 local out = {}
@@ -349,6 +362,7 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
             usage.output_tokens,
             usage.embed_tokens,
             int(usage.cost_usd.quantize(MICRO_DOLLAR, rounding=ROUND_HALF_EVEN) * MICROS),
+            cost_field(parse_basis(usage.price_basis)),
         ]
         for key, value in stream_entry(usage).items():
             args += [key, value]
@@ -486,7 +500,7 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
 
     async def _read_days(
         self, org: str, needed: dict[ScopeNode, set[date]]
-    ) -> dict[tuple[ScopeNode, date], tuple[int, int, int, int]]:
+    ) -> dict[tuple[ScopeNode, date], Counters]:
         """Read the daily counters of every needed (node, day) in one pipeline.
 
         Args:
@@ -505,28 +519,28 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
                 _ = pipe.hmget(self._counter_key(org, node, day), *COUNTER_FIELDS)
             replies = cast("list[object]", await pipe.execute())
         return {
-            pair: self._sum([reply]) for pair, reply in zip(pairs, replies, strict=True)
+            pair: self._counters(reply)
+            for pair, reply in zip(pairs, replies, strict=True)
         }
 
     @staticmethod
-    def _sum(rows: list[object]) -> tuple[int, int, int, int]:
-        """Sum counter rows (``HMGET`` replies) field by field.
+    def _counters(reply: object) -> Counters:
+        """Return the counters of one ``HMGET`` of ``COUNTER_FIELDS``.
 
         A missing field counts as 0.
 
         Args:
-            rows: The ``HMGET`` replies.
+            reply: The ``HMGET`` reply.
 
         Returns:
-            The field-wise totals.
+            The counters.
 
         """
-        totals = [0, 0, 0, 0]
-        for row in rows:
-            for i, value in enumerate(cast("list[bytes | str | None]", row)):
-                digits = text(value)
-                totals[i] += int(digits) if digits else 0
-        return totals[0], totals[1], totals[2], totals[3]
+        values: list[int] = []
+        for value in cast("list[bytes | str | None]", reply):
+            digits = text(value)
+            values.append(int(digits) if digits else 0)
+        return Counters.from_reply(values)
 
     @override
     async def check_budget(self, scope: UsageScope) -> BudgetDecision:
@@ -734,10 +748,12 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
     async def usage(self, scope: UsageScope, period: Period) -> UsageSummary:
         """Return an approximate summary of ``scope``'s deepest node over ``period``.
 
-        The node is the user's if the scope names one, else the workspace's, the team's
-        or the org's; a monthly period starts on that node's stored reset day. The
-        authoritative aggregate is the durable ledger's. A Redis error raises
-        ``UNAVAILABLE``.
+        The summary carries the cost per basis and the bases a budget meters over the
+        window (``UsageSummary.metered_cost_usd``); ``cost_usd`` is every basis summed,
+        for reconciliation only. The node is the user's if the scope names one, else the
+        workspace's, the team's or the org's; a monthly period starts on that node's
+        stored reset day. The authoritative aggregate is the durable ledger's. A Redis
+        error raises ``UNAVAILABLE``.
 
         Args:
             scope: The org, team, workspace and user to total.
@@ -759,14 +775,30 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
             raise AppError(
                 ErrorCode.UNAVAILABLE, "token ledger counters unavailable", cause=exc
             ) from exc
-        input_tokens, output_tokens, embed_tokens, cost_micros = (
-            sum(counters[node, day][i] for day in days) for i in range(4)
-        )
+        total = sum((counters[node, day] for day in days), Counters())
         return UsageSummary(
             scope=scope,
             period=period,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            embed_tokens=embed_tokens,
-            cost_usd=(Decimal(cost_micros) / MICROS).quantize(MICRO_DOLLAR),
+            input_tokens=total.input_tokens,
+            output_tokens=total.output_tokens,
+            embed_tokens=total.embed_tokens,
+            cost_usd=_dollars(sum(total.cost_micros.values())),
+            cost_by_basis={
+                basis.value: _dollars(micros)
+                for basis, micros in total.cost_micros.items()
+            },
+            metered_bases=tuple(basis.value for basis in total.metered_bases),
         )
+
+
+def _dollars(micros: int) -> Decimal:
+    """Return ``micros`` micro-dollars as US dollars.
+
+    Args:
+        micros: The amount in micro-dollars.
+
+    Returns:
+        The amount in US dollars, quantized to the micro-dollar.
+
+    """
+    return (Decimal(micros) / MICROS).quantize(MICRO_DOLLAR)

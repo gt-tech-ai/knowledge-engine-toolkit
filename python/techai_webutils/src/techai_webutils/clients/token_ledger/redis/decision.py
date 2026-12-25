@@ -1,13 +1,14 @@
 """Budget decisions of the Redis token ledger: limits, what is left, and the verdict.
 
-Pure functions over a ledger's reads: a ``Limit`` is one limits hash that caps tokens or
-cost, a ``Standing`` what is left of it, and ``decide`` picks the most restrictive;
-``strictest_ceiling`` folds the nodes' enforcement ceilings and ``capped`` applies it.
+Pure functions over a ledger's reads: ``Counters`` is one counter hash (tokens, and cost
+per price basis), a ``Limit`` one limits hash that caps tokens or cost, a ``Standing``
+what is left of it, and ``decide`` picks the most restrictive; ``strictest_ceiling``
+folds the nodes' enforcement ceilings and ``capped`` applies it.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from operator import itemgetter
 from typing import TYPE_CHECKING, cast
@@ -19,10 +20,15 @@ from techai_webutils.clients.token_ledger.redis.scopes import (
 )
 from techai_webutils.core.interfaces.token_ledger import BudgetDecision, Enforcement
 from techai_webutils.foundation.settings import CombineEntry, CombineSpec, combine
-from techai_webutils.foundation.tokens.cost import MICRO_DOLLAR
+from techai_webutils.foundation.tokens.cost import (
+    MICRO_DOLLAR,
+    PriceBasis,
+    metered_bases,
+)
 from techai_webutils.foundation.tokens.policy import cap_enforcement
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
     from datetime import date, datetime
 
     from techai_webutils.clients.token_ledger.redis.scopes import ScopeNode
@@ -30,6 +36,129 @@ if TYPE_CHECKING:
 
 MICROS = Decimal(1_000_000)
 """Micro-dollars per dollar (the cost counter is an integer of micro-dollars)."""
+
+TOTAL_COST_FIELD = "cost_micro_usd"
+"""The counter field holding every basis's cost summed. Deprecated: it mixes notional
+shadow spend with money owed, so no budget reads it; it is still written for readers of
+the earlier layout, and read only to count spend recorded before the per-basis fields
+existed."""
+
+
+def cost_field(basis: PriceBasis) -> str:
+    """Return the counter field holding ``basis``'s cost (``cost_micro_usd:<basis>``).
+
+    Args:
+        basis: The price basis.
+
+    Returns:
+        The field name.
+
+    """
+    return f"{TOTAL_COST_FIELD}:{basis.value}"
+
+
+TOKEN_FIELDS = ("input_tokens", "output_tokens", "embed_tokens")
+"""The token fields of a counter hash."""
+
+COUNTER_FIELDS = (
+    *TOKEN_FIELDS,
+    TOTAL_COST_FIELD,
+    *(cost_field(basis) for basis in PriceBasis),
+)
+"""Every field a counter read asks for, in the order ``Counters.from_reply`` reads."""
+
+
+@dataclass(frozen=True, slots=True)
+class Counters:
+    """One counter hash, or a sum of them: tokens, and cost per price basis."""
+
+    input_tokens: int = 0
+    """Prompt tokens."""
+    output_tokens: int = 0
+    """Completion tokens."""
+    embed_tokens: int = 0
+    """Embedding tokens."""
+    cost_micros: Mapping[PriceBasis, int] = field(default_factory=dict[PriceBasis, int])
+    """Micro-dollars per price basis; a missing basis is zero."""
+
+    @classmethod
+    def from_reply(cls, reply: Sequence[int]) -> Counters:
+        """Return the counters of one ``HMGET`` of ``COUNTER_FIELDS`` (missing is 0).
+
+        Cost recorded before the per-basis fields existed is in the total alone; what
+        the total holds beyond the per-basis fields is counted as ``LIST``, so a budget
+        never under-meters it.
+
+        Args:
+            reply: The integer values, in ``COUNTER_FIELDS`` order.
+
+        Returns:
+            The counters.
+
+        """
+        tokens = len(TOKEN_FIELDS)
+        total = reply[tokens]
+        cost = dict(zip(PriceBasis, reply[tokens + 1 :], strict=True))
+        cost[PriceBasis.LIST] += max(total - sum(cost.values()), 0)
+        return cls(
+            input_tokens=reply[0],
+            output_tokens=reply[1],
+            embed_tokens=reply[2],
+            cost_micros=cost,
+        )
+
+    def __add__(self, other: Counters) -> Counters:
+        """Return the field-wise sum of two counters.
+
+        Args:
+            other: The counters to add.
+
+        Returns:
+            The sum.
+
+        """
+        cost = {
+            basis: self.cost_micros.get(basis, 0) + other.cost_micros.get(basis, 0)
+            for basis in PriceBasis
+        }
+        return Counters(
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+            embed_tokens=self.embed_tokens + other.embed_tokens,
+            cost_micros=cost,
+        )
+
+    @property
+    def tokens(self) -> int:
+        """Every token counted: prompt, completion and embedding.
+
+        Returns:
+            The token total.
+
+        """
+        return self.input_tokens + self.output_tokens + self.embed_tokens
+
+    @property
+    def metered_bases(self) -> tuple[PriceBasis, ...]:
+        """The bases a budget meters over these counters (the headline basis).
+
+        Returns:
+            ``LIST`` and ``CONTRACT`` when any of that spend is above zero, else
+            ``SHADOW`` when it is (``metered_bases``).
+
+        """
+        return metered_bases(self.cost_micros)
+
+    @property
+    def metered_micros(self) -> int:
+        """The micro-dollars a budget meters: the sum over ``metered_bases``.
+
+        Returns:
+            The metered cost in micro-dollars.
+
+        """
+        return sum(self.cost_micros.get(basis, 0) for basis in self.metered_bases)
+
 
 ENFORCEMENT_RANK: dict[Enforcement | None, int] = {
     None: 0,
@@ -263,10 +392,14 @@ def parse_limits(
 
 def standing(
     limit: Limit,
-    counters: dict[tuple[ScopeNode, date], tuple[int, int, int, int]],
+    counters: dict[tuple[ScopeNode, date], Counters],
     now: datetime,
 ) -> Standing:
     """Return what is left of ``limit`` given the counters read.
+
+    Tokens count every call. Cost meters the window's headline basis: billed spend
+    (``list`` and ``contract``) when the window has any, else shadow spend; the two are
+    never summed.
 
     Args:
         limit: The limit.
@@ -278,17 +411,14 @@ def standing(
 
     """
     days = window_days(limit.period, limit.reset_day, now)
-    spent = [0, 0, 0, 0]
-    for day in days:
-        for i, value in enumerate(counters[limit.node, day]):
-            spent[i] += value
+    spent = sum((counters[limit.node, day] for day in days), Counters())
     remaining_tokens = None
     remaining_cost = None
     if limit.tokens is not None:
-        remaining_tokens = max(limit.tokens - sum(spent[:3]), 0)
+        remaining_tokens = max(limit.tokens - spent.tokens, 0)
     if limit.cost_usd is not None:
         remaining_cost = max(
-            limit.cost_usd - Decimal(spent[3]) / MICROS, Decimal(0)
+            limit.cost_usd - Decimal(spent.metered_micros) / MICROS, Decimal(0)
         ).quantize(MICRO_DOLLAR)
     return Standing(
         limit,

@@ -7,6 +7,7 @@ script's atomic counters and expiry, the stream entry the durable ledger drains,
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, cast
@@ -22,6 +23,7 @@ from techai_webutils.clients.token_ledger import (
 )
 from techai_webutils.core.interfaces.token_ledger import (
     Enforcement,
+    Period,
     RouteRecord,
     UsageRecord,
     UsageScope,
@@ -101,7 +103,9 @@ async def test_counters_increment_per_scope_node_and_expire_after_the_day(
 
     **What it tests:**
       - two records sum to exactly ``{input 300, output 40, embed 0, cost 21600
-        micro-dollars}`` in each of the org, team, workspace and user day hashes
+        micro-dollars}`` in each of the org, team, workspace and user day hashes, the
+        cost under ``cost_micro_usd:list`` (the records name no basis) and the
+        deprecated all-basis ``cost_micro_usd``
       - each hash's absolute expiry (``EXPIRETIME``) is 33 days after the day's start
 
     Args:
@@ -129,6 +133,7 @@ async def test_counters_increment_per_scope_node_and_expire_after_the_day(
             "output_tokens": "40",
             "embed_tokens": "0",
             "cost_micro_usd": "21600",
+            "cost_micro_usd:list": "21600",
         }, node
         assert await redis_client.expiretime(key) == int(
             (day_start + timedelta(days=_EXPIRY_DAYS)).timestamp()
@@ -464,3 +469,69 @@ async def test_a_team_of_another_org_caps_nothing(redis_client: Redis) -> None:
         Enforcement.HARD,
         None,
     )
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_cost_is_counted_per_basis_and_a_budget_meters_the_headline(
+    redis_client: Redis, request: pytest.FixtureRequest
+) -> None:
+    """Test the per-basis counters the record script writes and the budget reads.
+
+    **Why this test is important:**
+      - The script must add a call's cost to its own basis and to the total in the same
+        atomic step, and a cost limit must meter billed spend alone when there is any,
+        shadow spend otherwise, against the real server.
+
+    **What it tests:**
+      - a shadow-only day writes ``cost_micro_usd:shadow`` and the total, and a $0.02
+        hard workspace limit is exhausted by 21,600 shadow micro-dollars
+      - adding 10,800 list micro-dollars the same day writes ``cost_micro_usd:list``
+        beside them (total 32,400), and the limit then meters only the list spend:
+        allowed, $0.0092 left
+      - a hash holding only the earlier total (an earlier writer's) reads as list spend
+        in ``usage``, whose ``metered_cost_usd`` is the billed cost alone
+
+    Args:
+        redis_client: A ``decode_responses`` async client on the session's Redis.
+        request: The test's pytest request.
+
+    """
+    prefix = f"tl-{request.node.name}"
+    ledger = token_ledger_from_config(
+        TokenLedgerConfig(
+            kind=TokenLedgerKind.REDIS, redis_prefix=prefix, stream=f"{prefix}:usage"
+        ),
+        redis=redis_client,
+    )
+    now = datetime.now(UTC)
+    scope = UsageScope(org_id="org-1", team_id="t-1", workspace_id="w-1", user_id="u-1")
+    key = f"{prefix}:c:org-1:workspace:w-1:{now.date().isoformat()}"
+    _ = await redis_client.hset(
+        f"{prefix}:l:org-1:workspace:w-1:daily",
+        mapping={"cost_usd": "0.02", "enforcement": "hard"},
+    )
+
+    shadow = _record(now)
+    await ledger.record(replace(shadow, price_basis="shadow"))
+    await ledger.record(replace(shadow, price_basis="shadow"))
+    shadow_only = await ledger.check_budget(scope)
+    shadow_fields = await redis_client.hgetall(key)
+    await ledger.record(replace(shadow, price_basis="list"))
+    mixed = await ledger.check_budget(scope)
+    mixed_fields = await redis_client.hgetall(key)
+    legacy_key = f"{prefix}:c:org-1:user:u-9:{now.date().isoformat()}"
+    _ = await redis_client.hset(legacy_key, mapping={"cost_micro_usd": "5000"})
+    legacy = await ledger.usage(replace(scope, user_id="u-9"), Period.DAILY)
+
+    assert (shadow_fields["cost_micro_usd"], shadow_fields["cost_micro_usd:shadow"]) == (
+        "21600",
+        "21600",
+    )
+    assert "cost_micro_usd:list" not in shadow_fields
+    assert (shadow_only.allowed, shadow_only.binding) == (False, "workspace:w-1:daily")
+    assert mixed_fields["cost_micro_usd"] == "32400"
+    assert mixed_fields["cost_micro_usd:list"] == "10800"
+    assert (mixed.allowed, mixed.remaining_cost_usd) == (True, Decimal("0.009200"))
+    assert legacy.cost_by_basis["list"] == Decimal("0.005")
+    assert legacy.metered_cost_usd == Decimal("0.005")

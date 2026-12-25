@@ -10,12 +10,20 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from techai_webutils.core.errors import AppError, ErrorCode
-from techai_webutils.core.interfaces.token_ledger import UsageRecord, UsageScope
+from techai_webutils.core.interfaces.token_ledger import (
+    Period,
+    UsageRecord,
+    UsageScope,
+    UsageSummary,
+)
 from techai_webutils.foundation.tokens.cost import (
+    BILLED_BASES,
     ModelPrice,
     PriceBasis,
     PriceTable,
     cost_of,
+    metered_bases,
+    parse_basis,
     price_basis_of,
 )
 
@@ -164,3 +172,72 @@ def test_price_basis_of_reports_the_basis_of_a_priced_model_and_none_otherwise()
     assert price_basis_of("deal", table) is PriceBasis.CONTRACT
     assert price_basis_of("nova-lite", table) is PriceBasis.LIST
     assert price_basis_of("missing", table) is None
+
+
+@pytest.mark.parametrize(
+    ("spend", "expected"),
+    [
+        ({PriceBasis.LIST: 3, PriceBasis.SHADOW: 900}, BILLED_BASES),
+        ({PriceBasis.SHADOW: Decimal("0.02")}, (PriceBasis.SHADOW,)),
+        ({PriceBasis.CONTRACT: 4, PriceBasis.SHADOW: 50}, BILLED_BASES),
+        ({}, BILLED_BASES),
+        ({PriceBasis.LIST: 0, PriceBasis.SHADOW: 0}, BILLED_BASES),
+    ],
+    ids=["mixed", "all-shadow", "contract", "nothing", "zeros"],
+)
+def test_metered_bases_pick_the_headline_basis(
+    spend: dict[PriceBasis, Decimal | int], expected: tuple[PriceBasis, ...]
+) -> None:
+    """Test that a budget meters billed spend when there is any, else shadow.
+
+    **Why this test is important:**
+      - Every budget reader (the hot-path check, a durable ledger, a report) must meter
+        the same basis, or one screen shows a budget blown that another shows within.
+
+    **What it tests:**
+      - any list or contract spend → ``(LIST, CONTRACT)``; only shadow spend →
+        ``(SHADOW,)``; no spend → the billed bases
+
+    Args:
+        spend: Spend per basis.
+        expected: The metered bases.
+
+    """
+    assert metered_bases(spend) == expected
+
+
+def test_parse_basis_counts_an_unknown_basis_as_list() -> None:
+    """Test that a cost with no known basis is taken as billed.
+
+    **Why this test is important:**
+      - A cost recorded without a basis must never be metered as notional spend.
+
+    **What it tests:**
+      - ``shadow`` parses as ``SHADOW``; ``""`` and ``bogus`` parse as ``LIST``
+    """
+    assert parse_basis("shadow") is PriceBasis.SHADOW
+    assert parse_basis("") is PriceBasis.LIST
+    assert parse_basis("bogus") is PriceBasis.LIST
+
+
+def test_summary_metered_cost_falls_back_to_the_total_without_a_split() -> None:
+    """Test ``UsageSummary.metered_cost_usd`` with and without a per-basis split.
+
+    **Why this test is important:**
+      - A backend that does not split cost by basis must still report a metered cost.
+
+    **What it tests:**
+      - no ``metered_bases`` → ``cost_usd``; ``("shadow",)`` → the shadow cost alone
+    """
+    scope = UsageScope(org_id="org-1")
+    unsplit = UsageSummary(scope=scope, period=Period.DAILY, cost_usd=Decimal("0.5"))
+    split = UsageSummary(
+        scope=scope,
+        period=Period.DAILY,
+        cost_usd=Decimal("0.5"),
+        cost_by_basis={"shadow": Decimal("0.5")},
+        metered_bases=("shadow",),
+    )
+
+    assert unsplit.metered_cost_usd == Decimal("0.5")
+    assert split.metered_cost_usd == Decimal("0.5")
