@@ -16,6 +16,15 @@ All notable changes to this project are recorded here. The format follows
   plus `to_json` / `from_json`. `RouteContext` gains `request_id` and
   `training_contribute`, `RoutingPolicy` gains `training_contribute`, and the `tiered`
   classifier stamps both on every teacher sample it publishes.
+- Python: the `object_store` training-sample store. `RoutingSampleSinkKind.OBJECT_STORE`
+  batches samples as JSON lines under `<prefix>/samples/date=<UTC day>/source=<source>/`
+  through the injected `StorageClient`; a `teacher` sample whose tenant did not opt in is
+  dropped before it is buffered, a full buffer drops its oldest sample, and a failed upload
+  is logged and counted (`routed_sample_sink_total{result}`), never raised. The new core
+  `RoutingSampleSource` reads the samples back by day and source
+  (`routing_sample_source_from_config`; `noop` finds none), skipping and counting
+  unreadable lines and raising `UNAVAILABLE` when the store fails.
+  `routing_sample_sink_from_config` takes `storage=` and `metrics=`.
 
 ## [0.0.117] - 2026-12-24
 

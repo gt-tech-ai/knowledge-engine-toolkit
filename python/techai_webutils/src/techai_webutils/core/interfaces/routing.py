@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from datetime import date
 
     from techai_webutils.core.interfaces.model_gateway import RouteContext, RouteDecision
     from techai_webutils.core.types.route_classifier import (
@@ -320,6 +321,29 @@ class RoutingSampleSink(Protocol):
 
         Args:
             sample: The label (embedding, class, needs); never the query text.
+
+        """
+        ...
+
+
+class RoutingSampleSource(Protocol):
+    """Reads the training samples a ``RoutingSampleSink`` kept, for the next artifact."""
+
+    async def read(
+        self, *, since: date, until: date, sources: frozenset[str]
+    ) -> list[RoutingSample]:
+        """Return the samples published on the days ``since``..``until`` (inclusive).
+
+        A store that cannot be read raises ``AppError(UNAVAILABLE)``: a training run on a
+        silently empty set would publish a worse head.
+
+        Args:
+            since: The first UTC day.
+            until: The last UTC day.
+            sources: The sample sources to read (``SampleSource`` values).
+
+        Returns:
+            The samples, unreadable lines skipped.
 
         """
         ...
