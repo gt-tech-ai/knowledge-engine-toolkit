@@ -6,6 +6,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.0.120] - 2026-12-25
+
+### Changed
+
+- Python: `ai_cost_usd_total` gains a `price_basis` label (`list`, `contract` or `shadow`),
+  the basis the ledger counts the call's cost under (an empty or unknown basis is `list`,
+  as `parse_basis` reads it), so a dashboard can show what a budget meters instead of
+  adding notional shadow spend to money owed. The metric name and its other labels are
+  unchanged and a query that sums the counter keeps its total; to show billed spend,
+  filter on `price_basis=~"list|contract"`, and on `price_basis="shadow"` for notional
+  self-hosted spend.
+
 ## [0.0.119] - 2026-12-25
 
 ### Changed
@@ -968,7 +980,7 @@ Python: `techai-webutils` 0.20.17.
 
 - `chartspec.ApplyMinCell`, and so `Plan.Shape`, now apply `Complement` after the floor: a row
   with one cell under `min_cell` also hides its next-smallest cell, so the hidden value
-  cannot be recovered from the row total (ADR-0095 A1 in vertiva_ekp). Charts that showed
+  cannot be recovered from the row total. Charts that showed
   that cell before now show it suppressed.
 
 ## [0.0.89] - 2026-11-28
