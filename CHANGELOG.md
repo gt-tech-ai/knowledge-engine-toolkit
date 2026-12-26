@@ -980,7 +980,7 @@ Python: `techai-webutils` 0.20.17.
 
 - `chartspec.ApplyMinCell`, and so `Plan.Shape`, now apply `Complement` after the floor: a row
   with one cell under `min_cell` also hides its next-smallest cell, so the hidden value
-  cannot be recovered from the row total (ADR-0095 A1 in vertiva_ekp). Charts that showed
+  cannot be recovered from the row total. Charts that showed
   that cell before now show it suppressed.
 
 ## [0.0.89] - 2026-11-28
