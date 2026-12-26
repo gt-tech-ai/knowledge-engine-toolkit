@@ -293,7 +293,11 @@ collaborator or zero timeout skips its layer; recovery needs none.
   are known (`BudgetDecision.resets_at`); `controllers/grpc/errors.status_trailers` puts both
   in `ErrorInfo.metadata` (never the org id), and a request-rate refusal carries neither.
   Recording never raises. Metrics: `ai_tokens_total{org,workspace,model,type}`,
-  `ai_cost_usd_total{org,workspace,model}`.
+  `ai_cost_usd_total{org,workspace,model,price_basis}`. `price_basis` is `list`, `contract` or
+  `shadow`, the basis the ledger counts the cost under (an empty or unknown one is `list`), so
+  a dashboard shows what a budget meters by filtering on it: billed spend is
+  `sum(rate(ai_cost_usd_total{price_basis=~"list|contract"}[5m]))`, notional self-hosted spend
+  `{price_basis="shadow"}`; a sum over every basis adds notional spend to money owed.
 - **Python — Redis token ledger.** `clients/token_ledger/redis.RedisTokenLedger` is the hot path
   behind `TokenLedger`. A call's `UsageScope` belongs to up to four **scope nodes** (org, team,
   workspace, user); `record` increments one daily counter hash per node

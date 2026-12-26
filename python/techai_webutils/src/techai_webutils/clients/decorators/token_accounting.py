@@ -27,7 +27,11 @@ A refused call (step 2) is counted and recorded too: ``ledger.record_refusal`` a
 zero-token ``refusal`` entry carrying the step, the machine reason and the binding limit.
 
 Recording never raises into the caller. Metrics:
-``ai_tokens_total{org,workspace,model,type}``, ``ai_cost_usd_total{org,workspace,model}``,
+``ai_tokens_total{org,workspace,model,type}``,
+``ai_cost_usd_total{org,workspace,model,price_basis}`` (``price_basis`` is ``list``,
+``contract`` or ``shadow``: the basis the ledger counts the call's cost under, so an
+empty or unknown one is ``list``; a budget meters billed spend, ``list`` plus
+``contract``, when there is any, else ``shadow``, so never sum the bases together),
 ``ai_budget_would_exceed_total{org,outcome,reason}`` (``served`` in shadow mode,
 ``refused`` before ``QuotaExceededError``) and
 ``ai_budget_limits_stale_total{org,outcome}`` (a budget marked as capped whose limits
@@ -66,7 +70,11 @@ from techai_webutils.core.interfaces.token_ledger import (
     format_resets_at,
 )
 from techai_webutils.foundation.logger.logger import get_logger
-from techai_webutils.foundation.tokens.cost import estimate_cost, price_basis_of
+from techai_webutils.foundation.tokens.cost import (
+    estimate_cost,
+    parse_basis,
+    price_basis_of,
+)
 from techai_webutils.foundation.tokens.policy import (
     BudgetPolicy,
     decide,
@@ -292,8 +300,8 @@ class TokenAccountingProxy:
                 ),
                 (
                     "ai_cost_usd_total",
-                    "AI cost in US dollars by tenant and model.",
-                    ["org", "workspace", "model"],
+                    "AI cost in US dollars by tenant, model and price basis.",
+                    ["org", "workspace", "model", "price_basis"],
                 ),
                 (
                     "ai_budget_would_exceed_total",
@@ -525,6 +533,10 @@ class TokenAccountingProxy:
     def _emit(self, record: UsageRecord) -> None:
         """Count ``record``'s tokens and cost.
 
+        The cost is labelled with the basis the ledger counts it under
+        (``parse_basis``), so the label stays within ``list``, ``contract`` and
+        ``shadow``.
+
         Args:
             record: The call's usage.
 
@@ -541,7 +553,12 @@ class TokenAccountingProxy:
         ):
             if tokens:
                 self._count("ai_tokens_total", tokens, type=kind, **labels)
-        self._count("ai_cost_usd_total", float(record.cost_usd), **labels)
+        self._count(
+            "ai_cost_usd_total",
+            float(record.cost_usd),
+            price_basis=parse_basis(record.price_basis).value,
+            **labels,
+        )
         if record.pricing_version == MISSING_PRICING:
             self._count("ai_usage_unpriced_total", model=record.model)
 

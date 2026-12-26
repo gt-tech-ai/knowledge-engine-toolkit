@@ -820,3 +820,92 @@ async def test_a_stale_hard_budget_is_refused_and_counted_apart_from_exhaustion(
         "ai_budget_would_exceed_total" not in counters
         or not cast("MagicMock", counters["ai_budget_would_exceed_total"].inc).called
     )
+
+
+@pytest.mark.asyncio
+async def test_cost_metric_carries_the_price_basis_the_ledger_records() -> None:
+    """Test that ``ai_cost_usd_total`` is labelled with the call's price basis.
+
+    **Why this test is important:**
+      - Budgets meter billed spend (list plus contract) when there is any, else shadow;
+        a dashboard that sums the cost counter without a basis adds notional shadow
+        spend to money owed.
+
+    **What it tests:**
+      - the counter is registered with ``price_basis`` beside org, workspace and model
+      - a list-priced call is counted under ``price_basis="list"``, a shadow-priced one
+        under ``"shadow"``, an unpriced one under ``"list"`` (as the ledger counts it)
+      - ``ai_tokens_total`` keeps its labels: tokens carry no price
+    """
+    counters: dict[str, MagicMock] = {}
+    registered: dict[str, list[str]] = {}
+
+    def counter(name: str, _help: str, labels: list[str]) -> MagicMock:
+        """Register and return the mock counter ``name``.
+
+        Args:
+            name: The counter.
+            _help: Unused.
+            labels: The counter's label names.
+
+        Returns:
+            The mock counter.
+
+        """
+        registered[name] = labels
+        return counters.setdefault(name, MagicMock(spec=MetricCounter))
+
+    metrics = MagicMock(spec=MetricsProvider)
+    metrics.counter = MagicMock(side_effect=counter)
+    inner = _llm()
+    inner.complete = AsyncMock(
+        side_effect=[
+            LLMResponse(
+                content="a",
+                model=model,
+                input_tokens=10,
+                output_tokens=20,
+                finish_reason="stop",
+            )
+            for model in ("sonnet", "anthropic/haiku", "unpriced")
+        ]
+    )
+    proxy = cast(
+        "LLMProvider",
+        cast(
+            "object",
+            TokenAccountingProxy(
+                inner,
+                options=TokenAccountingOptions(
+                    ledger=_ledger(),
+                    scope=lambda: _SCOPE,
+                    prices=_PRICES,
+                    policy=BudgetPolicy(enforcement=Enforcement.HARD),
+                    step="generate",
+                    metrics=metrics,
+                    clock=lambda: _NOW,
+                ),
+            ),
+        ),
+    )
+
+    for _ in range(3):
+        _ = await proxy.complete(_MESSAGES)
+
+    assert registered["ai_cost_usd_total"] == [
+        "org",
+        "workspace",
+        "model",
+        "price_basis",
+    ]
+    assert registered["ai_tokens_total"] == ["org", "workspace", "model", "type"]
+    cost = cast("MagicMock", counters["ai_cost_usd_total"].inc)
+    assert [
+        (c.kwargs["model"], c.kwargs["price_basis"]) for c in cost.call_args_list
+    ] == [
+        ("sonnet", "list"),
+        ("anthropic/haiku", "shadow"),
+        ("unpriced", "list"),
+    ]
+    tokens = cast("MagicMock", counters["ai_tokens_total"].inc)
+    assert all("price_basis" not in c.kwargs for c in tokens.call_args_list)
