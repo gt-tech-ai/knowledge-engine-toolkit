@@ -6,6 +6,16 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Go: `foundation/csvfile` writes a table as a CSV file a spreadsheet opens as intended:
+  a UTF-8 byte-order mark (Excel on Windows otherwise reads non-ASCII text in the system
+  code page), CRLF line ends, RFC 4180 quoting, and formula neutralization that writes a
+  cell such as `=HYPERLINK(…)` as text while a number, negative ones included, stays a
+  number. `Render` returns the bytes, `Encode` streams them, `NeutralizeCell` and
+  `NeutralizeRow` serve callers that build cells by hand, and `ContentType` is
+  `text/csv; charset=utf-8`.
+
 ## [0.0.120] - 2026-12-25
 
 ### Changed
