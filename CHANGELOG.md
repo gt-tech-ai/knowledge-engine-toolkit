@@ -6,6 +6,57 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.0.121] - 2026-12-27
+
+### Added
+
+- Python: a routing refusal names its rule. `RoutingRefusedError` (`FORBIDDEN`) carries the
+  `RefusalRule` that removed the last candidate model (`allow_list`, `deny_list`,
+  `data_policy`, `stranded_pin`, `cost_cap`, `latency_cap`, `quality_floor`) as `reason`, the
+  scope node that set it as `scope`, and for a cap the figures (`estimated_cost_usd` and
+  `cap_usd`, or `latency_ms` and `cap_ms`). Over gRPC it rides an
+  `ErrorInfo{domain="routing.knowledge-engine"}` (`ROUTING_ERROR_DOMAIN`) with those as
+  metadata. `RoutingPolicy.sources` (field → scope node, `source_of`) is where a policy store
+  records which node set each field; the `config` store records `tenant` or `workspace`.
+- Python: `routed.expected_output_tokens` (`RoutedConfig`, `RoutedStagesSetting`, default 512)
+  and `RouteRequirements.expected_output_tokens` / `priced_output_tokens`.
+- Python: `foundation.tracer.current_trace_id()`, the current span's trace id as 32 hex
+  digits (empty outside a span).
+- Go: `foundation/csvfile` writes a table as a CSV file a spreadsheet opens as intended:
+  a UTF-8 byte-order mark (Excel on Windows otherwise reads non-ASCII text in the system
+  code page), CRLF line ends, RFC 4180 quoting, and formula neutralization that writes a
+  cell such as `=HYPERLINK(…)` as text while a number, negative ones included, stays a
+  number. `Render` returns the bytes, `Encode` streams them, `NeutralizeCell` and
+  `NeutralizeRow` serve callers that build cells by hand, and `ContentType` is
+  `text/csv; charset=utf-8`.
+
+### Changed
+
+- Python: a call's estimated cost, a policy's `max_cost_per_request` and a plan's cost cap
+  price the prompt plus the expected completion (`routed.expected_output_tokens`, bounded by
+  the call's `max_tokens`) instead of the whole `max_tokens` budget, which refused every call
+  under a cap set above what answers really cost. `max_tokens` still decides whether a model's
+  window fits. Set `expected_output_tokens: 0` to keep pricing the worst case.
+- Python: an admin pin to a model the catalog lacks is a `stranded_pin` refusal (`FORBIDDEN`)
+  instead of `INVALID_INPUT`; an end user's choice of an unknown model stays `INVALID_INPUT`.
+
+### Fixed
+
+- Python: the Redis token ledger no longer counts spend recorded before the per-basis fields
+  (what `cost_micro_usd` holds beyond them) as `list`. That made a window served by
+  self-hosted models read as billed, so its shadow spend went unmetered and a hard limit kept
+  serving far past its cap. Such spend is now unattributed: it never decides the headline basis
+  and is metered under whichever basis heads the window (`Counters.unattributed_micros`,
+  `Counters.reported_micros`; `usage` reports it under that basis).
+- Python: a `refusal` entry on the Redis token ledger's usage stream carries the trace id it
+  was refused in, as a usage entry does.
+- Python: a tenant policy's `check: overlord` turns the draft check on when the gateway was
+  given a checker, even where the deployment's own `escalation.check` is off; it was dropped.
+- Python: `get_logger` in a process that never ran `configure_logging` (a test, a script) no
+  longer renders frame locals with a logged exception. structlog's development default
+  printed every frame's locals, and one holding a gRPC channel made a single log line take
+  minutes, so a failing test hung.
+
 ## [0.0.120] - 2026-12-25
 
 ### Changed

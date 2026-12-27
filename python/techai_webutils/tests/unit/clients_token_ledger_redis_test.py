@@ -14,6 +14,7 @@ from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
 from redis.asyncio import Redis
 from redis.asyncio.client import Pipeline
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -305,6 +306,38 @@ async def test_record_refusal_carries_its_enforcement() -> None:
     soft, unset = (cast("dict[str, str]", call.args[1]) for call in calls)
     assert soft["enforcement"] == "soft"
     assert "enforcement" not in unset
+
+
+@pytest.mark.asyncio
+async def test_record_refusal_carries_the_current_trace_id() -> None:
+    """Test that a refusal's stream entry carries the trace it was refused in.
+
+    **Why this test is important:**
+      - A usage row links to its trace; a refusal row without one cannot be opened from
+        the refusal panel, which is where an operator asks why a call was refused.
+
+    **What it tests:**
+      - inside a recorded span the entry's ``trace_id`` is that span's 32-hex trace id
+      - outside any span it is empty
+    """
+    client, _ = _client()
+    client.xadd = AsyncMock(return_value=b"1-0")
+    ledger = RedisTokenLedger(
+        client, TokenLedgerConfig(kind=TokenLedgerKind.REDIS), clock=lambda: _NOW
+    )
+    tracer = TracerProvider().get_tracer("refusal-test")
+
+    with tracer.start_as_current_span("generate") as span:
+        await ledger.record_refusal(
+            _SCOPE, "generate", "budget_exhausted", "org:-:monthly"
+        )
+        want = f"{span.get_span_context().trace_id:032x}"
+    await ledger.record_refusal(_SCOPE, "generate", "budget_exhausted", "org:-:monthly")
+
+    calls = cast("AsyncMock", client.xadd).await_args_list
+    inside, outside = (cast("dict[str, str]", call.args[1]) for call in calls)
+    assert inside["trace_id"] == want
+    assert not outside["trace_id"]
 
 
 _SCOPE_NODES = 4
@@ -1015,14 +1048,46 @@ async def test_a_hash_with_only_the_total_still_reads_as_billed() -> None:
     **What it tests:**
       - a hash holding only ``cost_micro_usd`` 4,000 leaves $0.006 of $0.01
       - a hash whose total exceeds its per-basis fields (an earlier writer beside a
-        current one) counts the excess as list: total 6,000 with 2,000 shadow meters
-        4,000 billed, leaving $0.006
+        current one) meters the excess under the headline basis: total 6,000 with
+        2,000 shadow meters 6,000 shadow, leaving $0.004
     """
     legacy = await _check_spend(_counter_row(total=4_000), b"0.01")
     mixed = await _check_spend(_counter_row(total=6_000, shadow=2_000), b"0.01")
 
     assert legacy.remaining_cost_usd == Decimal("0.006")
-    assert mixed.remaining_cost_usd == Decimal("0.006")
+    assert mixed.remaining_cost_usd == Decimal("0.004")
+
+
+@pytest.mark.asyncio
+async def test_unattributed_spend_never_hides_shadow_spend_from_a_hard_limit() -> None:
+    """Test that spend from before the per-basis fields cannot turn a budget inert.
+
+    **Why this test is important:**
+      - Spend recorded before the per-basis fields has no basis. Counted as list, it
+        made a window served by self-hosted models read as billed, so the shadow spend
+        recorded since was never metered and a hard limit kept serving far past its cap.
+
+    **What it tests:**
+      - one day holding only ``cost_micro_usd`` 1,000 and another holding 24,000 shadow
+        micro-dollars against a hard $0.01 limit refuse the call with
+        ``budget_exhausted``
+    """
+    client, _ = _client()
+    empty: list[bytes | None] = [None] * _COUNTER_FIELDS
+    pipe = _limits_then_counters(
+        {_WORKSPACE_MONTHLY: {b"cost_usd": b"0.01", b"enforcement": b"hard"}},
+        counters=[_counter_row(total=1_000)]
+        + [empty] * (_MONTH_DAYS_SO_FAR - 2)
+        + [_counter_row(shadow=24_000)],
+    )
+    cast("MagicMock", client.pipeline).return_value = pipe
+    ledger = RedisTokenLedger(
+        client, TokenLedgerConfig(kind=TokenLedgerKind.REDIS), clock=lambda: _NOW
+    )
+
+    decision = await ledger.check_budget(_SCOPE)
+
+    assert (decision.allowed, decision.reason) == (False, "budget_exhausted")
 
 
 @pytest.mark.asyncio

@@ -34,6 +34,12 @@ class Tier:
     no route may name it, and its ids need a price, not a catalog entry."""
 
 
+DEFAULT_EXPECTED_OUTPUT_TOKENS = 512
+"""The completion a cost estimate prices when the deployment configures none: a typical
+answer's length, so a per-request cost cap is checked against a realistic call rather than
+the ``max_tokens`` worst case."""
+
+
 @dataclass(frozen=True, slots=True)
 class RoutedConfig:
     """The ``routed`` kind's configuration: catalog.
@@ -75,3 +81,6 @@ class RoutedConfig:
     """When a call moves to a stronger model (``EscalationSettings``; off when empty)."""
     plan_cache: Mapping[str, object] = field(default_factory=_empty)
     """Where sticky plans are kept (``PlanCacheSettings``; ``noop`` when empty)."""
+    expected_output_tokens: int = DEFAULT_EXPECTED_OUTPUT_TOKENS
+    """The completion tokens a call's cost estimate (and a policy's cost cap) prices,
+    at most the call's ``max_tokens``; 0 prices ``max_tokens``, the worst case."""

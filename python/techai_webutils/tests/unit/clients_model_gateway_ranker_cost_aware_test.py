@@ -15,7 +15,7 @@ from techai_webutils.clients.model_gateway.routed.catalog import (
 from techai_webutils.clients.model_gateway.routed.ranker import (
     candidate_ranker_from_config,
 )
-from techai_webutils.core.errors import AppError, ErrorCode
+from techai_webutils.core.errors import AppError, ErrorCode, RoutingRefusedError
 from techai_webutils.core.interfaces.model_gateway import RouteContext
 from techai_webutils.core.interfaces.token_ledger import (
     BudgetDecision,
@@ -471,3 +471,111 @@ async def test_cost_aware_prefers_distilled_endpoint_meeting_quality_floor(
     assert "meta/small@local" not in strict
     assert lenient[0] == "anthropic/sonnet@use1"
     assert lenient[-1] == "meta/small@local"
+
+
+async def _rank_req(
+    catalog: ModelCatalog, policy: RoutingPolicy, req: RouteRequirements
+) -> list[str]:
+    """Rank the catalog for ``req`` under ``policy`` and return the ordered keys.
+
+    Args:
+        catalog: The catalog.
+        policy: The routing policy.
+        req: The call's requirements.
+
+    Returns:
+        The ordered keys.
+
+    """
+    ranker = candidate_ranker_from_config({"kind": "cost_aware"}, prices=_PRICES)
+    result = await ranker.rank(
+        RouteContext(tenant_id="org-1"),
+        _WHOLE,
+        catalog.refs,
+        PlanInput(query="q", candidates=catalog.refs, requirements=req, policy=policy),
+    )
+    return [ref.key for ref in result.ordered]
+
+
+@pytest.mark.asyncio
+async def test_the_cost_cap_prices_the_expected_completion_not_max_tokens(
+    catalog_raw: dict[str, object],
+) -> None:
+    """Test that a cost cap is checked against a realistic call, not the worst case.
+
+    **Why this test is important:**
+      - The cap priced the prompt plus the whole ``max_tokens`` budget, so a cap set
+        above what real answers cost refused every call.
+
+    **What it tests:**
+      - 1,000 prompt tokens, ``max_tokens`` 4,096 and 200 expected completion tokens
+        against a $0.005 cap keep Haiku (est. $0.002), which the worst case
+        (est. $0.0215) would drop
+      - with no expected completion the worst case is priced and Haiku is dropped
+
+    Args:
+        catalog_raw: A catalog: Sonnet (two regions), Haiku.
+
+    """
+    catalog = _catalog(catalog_raw)
+    policy = RoutingPolicy(max_cost_per_request=Decimal("0.005"))
+
+    expected = await _rank_req(
+        catalog,
+        policy,
+        RouteRequirements(
+            prompt_tokens=1000, max_tokens=4096, expected_output_tokens=200
+        ),
+    )
+    worst = await _rank_req(
+        catalog, policy, RouteRequirements(prompt_tokens=1000, max_tokens=4096)
+    )
+
+    assert "anthropic/haiku@use1" in expected
+    assert "anthropic/haiku@use1" not in worst
+
+
+@pytest.mark.asyncio
+async def test_a_cap_refusal_names_the_cap_its_scope_and_the_figures(
+    catalog_raw: dict[str, object],
+) -> None:
+    """Test that a refusal by a cap names it, where it was set, and the numbers.
+
+    **Why this test is important:**
+      - A cost-cap refusal read as a generic policy denial, so an admin could not see
+        that the cap sat below what the cheapest model would cost.
+
+    **What it tests:**
+      - a $0.00001 cap set at the workspace: ``cost_cap``, ``workspace``, the cheapest
+        estimate ($0.0003, the small model) and the cap
+      - a 100 ms latency cap: ``latency_cap`` with the fastest prior (200 ms) and the cap
+
+    Args:
+        catalog_raw: A catalog: Sonnet (two regions), Haiku.
+
+    """
+    catalog = _catalog(catalog_raw)
+
+    with pytest.raises(RoutingRefusedError) as cost:
+        _ = await _rank_req(
+            catalog,
+            RoutingPolicy(
+                max_cost_per_request=Decimal("0.00001"),
+                sources={"max_cost_per_request": "workspace"},
+            ),
+            _REQ,
+        )
+    with pytest.raises(RoutingRefusedError) as latency:
+        _ = await _rank_req(catalog, RoutingPolicy(max_latency_ms=100), _REQ)
+
+    assert cost.value.details == {
+        "reason": "cost_cap",
+        "scope": "workspace",
+        "estimated_cost_usd": "0.0003",
+        "cap_usd": "0.00001",
+    }
+    assert latency.value.details == {
+        "reason": "latency_cap",
+        "latency_ms": "200",
+        "cap_ms": "100",
+    }

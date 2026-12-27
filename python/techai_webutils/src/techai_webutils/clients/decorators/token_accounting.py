@@ -50,8 +50,6 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, cast, final
 
-from opentelemetry import trace
-
 from techai_webutils.core.errors import QuotaExceededError
 from techai_webutils.core.interfaces.embedding import EmbeddingResult
 from techai_webutils.core.interfaces.llm import LLMResponse, StreamUsage
@@ -80,6 +78,7 @@ from techai_webutils.foundation.tokens.policy import (
     decide,
     refusing_enforcement,
 )
+from techai_webutils.foundation.tracer.propagate import current_trace_id
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -107,17 +106,6 @@ def _utcnow() -> datetime:
 
     """
     return datetime.now(UTC)
-
-
-def _trace_id() -> str:
-    """Return the current span's trace id (hex), or ``""`` outside a recorded span.
-
-    Returns:
-        The current span's trace id (hex), or ``""`` outside a recorded span.
-
-    """
-    ctx = trace.get_current_span().get_span_context()
-    return f"{ctx.trace_id:032x}" if ctx.is_valid else ""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -491,7 +479,10 @@ class TokenAccountingProxy:
             else None
         )
         stamp = UsageStamp(
-            trace_id=_trace_id(), ts=self._clock(), latency_ms=latency_ms, route=route
+            trace_id=current_trace_id(),
+            ts=self._clock(),
+            latency_ms=latency_ms,
+            route=route,
         )
         usage = usage_from_llm(scope, self._step, result, self._prices, options=stamp)
         if not served_from_cache():

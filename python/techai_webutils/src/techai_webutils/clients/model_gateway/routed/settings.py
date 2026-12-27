@@ -35,7 +35,10 @@ from techai_webutils.clients.model_gateway.routed.catalog import (
     NOT_WITHHELD,
     drop_withheld,
 )
-from techai_webutils.clients.model_gateway.routed.config import RoutedConfig
+from techai_webutils.clients.model_gateway.routed.config import (
+    DEFAULT_EXPECTED_OUTPUT_TOKENS,
+    RoutedConfig,
+)
 from techai_webutils.clients.model_gateway.routed.served import check_served
 from techai_webutils.core.types.llm import LlmKind
 from techai_webutils.core.types.routing import Route
@@ -343,6 +346,9 @@ class RoutedStagesSetting(BaseModel):
     """When a call moves to a stronger model (off by default)."""
     plan_cache: PlanCacheSettings = Field(default_factory=PlanCacheSettings)
     """Where sticky plans are kept (``noop`` by default)."""
+    expected_output_tokens: int = Field(default=DEFAULT_EXPECTED_OUTPUT_TOKENS, ge=0)
+    """The completion tokens a call's cost estimate and a policy's per-request cost cap
+    price, at most the call's ``max_tokens``; 0 prices ``max_tokens`` (the worst case)."""
 
     def routed_config(
         self,

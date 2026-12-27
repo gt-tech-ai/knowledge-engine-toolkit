@@ -10,7 +10,12 @@ quality comparison below reads the same per-class score.
 
 - **Hard caps** drop, never demote: a candidate over ``max_cost_per_request`` or
   ``max_latency_ms`` is rejected as ``over_cap``; when the caps drop everything the
-  request is ``FORBIDDEN``, never an over-cap call.
+  request is refused (``RoutingRefusedError``, ``FORBIDDEN``), never an over-cap call.
+  The cost cap prices the prompt plus the expected completion
+  (``RouteRequirements.priced_output_tokens``), not the worst case ``max_tokens``. The
+  refusal names the stage that removed the last candidate (the cost cap, then the
+  latency cap, then the quality floor), the scope node that set it, and for a cap the
+  cheapest (or fastest) candidate's figure against the cap.
 - **Quality floor:** a candidate below the route's ``quality_floor`` is rejected as
   ``quality_floor`` unless the policy sets ``degrade_on_budget``.
 - **Distilled first:** a distilled endpoint (an evaluated student) that meets
@@ -34,9 +39,9 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import TYPE_CHECKING, final
 
-from techai_webutils.core.errors import AppError, ErrorCode
+from techai_webutils.core.errors import AppError, ErrorCode, RoutingRefusedError
 from techai_webutils.core.interfaces.token_ledger import Period, UsageScope
-from techai_webutils.core.types.routing import RankResult
+from techai_webutils.core.types.routing import RankResult, RefusalRule
 from techai_webutils.foundation.logger import get_logger
 from techai_webutils.foundation.tokens.cost import estimate_cost
 
@@ -82,6 +87,19 @@ def _normalised(values: Sequence[float], *, higher_is_better: bool) -> list[floa
     return [
         ((v - low) if higher_is_better else (high - v)) / (high - low) for v in values
     ]
+
+
+def _plain(amount: Decimal | None) -> str:
+    """Return ``amount`` in plain notation without trailing zeros (``0.0003``).
+
+    Args:
+        amount: A dollar amount; ``None`` is empty.
+
+    Returns:
+        The amount as text.
+
+    """
+    return "" if amount is None else f"{amount.normalize():f}"
 
 
 @final
@@ -168,8 +186,73 @@ class CostAwareRanker:
             ref.model_id,
             prices,
             input_tokens=max(req.prompt_tokens, floor),
-            output_tokens=max(req.max_tokens, floor),
+            output_tokens=max(req.priced_output_tokens, floor),
         )
+
+    def _over_cost(
+        self, ref: CatalogEndpointRef, route_input: PlanInput, prices: PriceTable
+    ) -> bool:
+        """Return whether ``ref``'s estimated cost is over the policy's cost cap.
+
+        Args:
+            ref: The endpoint.
+            route_input: The plan's input: the query, its requirements and the step.
+            prices: Prices each model's tokens.
+
+        Returns:
+            Whether a cap is set and ``ref``'s priced estimate exceeds it.
+
+        """
+        cap = route_input.policy.max_cost_per_request
+        estimate = self._estimate(ref, route_input, prices)
+        return cap is not None and estimate is not None and estimate > cap
+
+    def _refusal(
+        self,
+        route: Route,
+        candidates: Sequence[CatalogEndpointRef],
+        route_input: PlanInput,
+        prices: PriceTable,
+    ) -> tuple[RefusalRule, str, dict[str, str]]:
+        """Return the stage that removed the last candidate, its scope and its figures.
+
+        Args:
+            route: The call's route.
+            candidates: The endpoints that passed the filter.
+            route_input: The plan's input: the query, its requirements and the step.
+            prices: Prices each model's tokens.
+
+        Returns:
+            The cost cap (with the cheapest estimate and the cap), else the latency cap
+            (the fastest prior and the cap), else the route's quality floor; each with
+            the scope node that set it.
+
+        """
+        policy = route_input.policy
+        left = [
+            ref for ref in candidates if not self._over_cost(ref, route_input, prices)
+        ]
+        if not left:
+            estimates = [self._estimate(ref, route_input, prices) for ref in candidates]
+            cheapest = min(e for e in estimates if e is not None)
+            return (
+                RefusalRule.COST_CAP,
+                policy.source_of("max_cost_per_request"),
+                {
+                    "estimated_cost_usd": _plain(cheapest),
+                    "cap_usd": _plain(policy.max_cost_per_request),
+                },
+            )
+        cap_ms = policy.max_latency_ms
+        within = [ref for ref in left if cap_ms is None or ref.ttft_ms <= cap_ms]
+        if not within:
+            fastest = min(ref.ttft_ms for ref in left)
+            return (
+                RefusalRule.LATENCY_CAP,
+                policy.source_of("max_latency_ms"),
+                {"latency_ms": str(fastest), "cap_ms": str(cap_ms)},
+            )
+        return RefusalRule.QUALITY_FLOOR, "", {"route": route.name}
 
     def _rejection(
         self,
@@ -191,12 +274,9 @@ class CostAwareRanker:
 
         """
         policy = route_input.policy
-        estimate = self._estimate(ref, route_input, prices)
-        if (
-            policy.max_cost_per_request is not None
-            and estimate is not None
-            and estimate > policy.max_cost_per_request
-        ) or (policy.max_latency_ms is not None and ref.ttft_ms > policy.max_latency_ms):
+        if self._over_cost(ref, route_input, prices) or (
+            policy.max_latency_ms is not None and ref.ttft_ms > policy.max_latency_ms
+        ):
             return "over_cap"
         if (
             ref.quality_for(route.name) < route.quality_floor
@@ -297,7 +377,8 @@ class CostAwareRanker:
             The candidates within the caps, best first, costed from ``prices``.
 
         Raises:
-            AppError: ``FORBIDDEN`` when the caps and floor drop every candidate.
+            RoutingRefusedError: ``FORBIDDEN`` when the caps and floor drop every
+                candidate, naming the stage that removed the last one.
 
         """
         rejections: dict[str, str] = {}
@@ -309,7 +390,14 @@ class CostAwareRanker:
             else:
                 rejections[ref.key] = reason
         if not kept:
-            raise AppError(ErrorCode.FORBIDDEN, "routing caps allow no endpoint")
+            rule, scope, facts = self._refusal(route, candidates, route_input, prices)
+            msg = f"routing caps allow no endpoint ({rule})"
+            raise RoutingRefusedError(
+                msg,
+                rule=rule,
+                scope=scope,
+                facts=facts,
+            )
         objective = ctx.slo or route_input.policy.objective or self._default_slo
         tier: frozenset[str] = frozenset((route.default_model, *route.preferred))
         if await self._near_budget(ctx):

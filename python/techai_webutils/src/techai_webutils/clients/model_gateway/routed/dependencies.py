@@ -9,6 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from techai_webutils.clients.model_gateway.routed.config import (
+    DEFAULT_EXPECTED_OUTPUT_TOKENS,
+)
 from techai_webutils.clients.model_gateway.routed.settings import EscalationSettings
 
 if TYPE_CHECKING:
@@ -87,6 +90,10 @@ class RoutedGatewayDependencies:
 
     plan_cache: RoutePlanCache | None = None
     """The sticky-plan cache invalidated on a failed endpoint; ``None`` keeps none."""
+
+    expected_output_tokens: int = DEFAULT_EXPECTED_OUTPUT_TOKENS
+    """The completion tokens a cost estimate prices, at most ``max_tokens``; 0 prices
+    ``max_tokens`` (``RoutedConfig.expected_output_tokens``)."""
 
 
 @dataclass(frozen=True, kw_only=True)

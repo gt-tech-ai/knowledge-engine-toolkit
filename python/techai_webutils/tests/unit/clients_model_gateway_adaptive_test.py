@@ -521,3 +521,45 @@ async def test_org_policy_overrides_escalation_and_stream_policy(
     buffered.check.assert_awaited_once()
     off.check.assert_not_awaited()
     other.check.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_org_policy_turns_the_check_on_over_a_deployment_without_one(
+    catalog_raw: dict[str, object], routes_raw: dict[str, object]
+) -> None:
+    """Test that an org policy can turn the draft check on where the deployment's is off.
+
+    **Why this test is important:**
+      - The check was built only when the deployment's own ``escalation.check`` was set,
+        so an org that chose ``escalate: true, check: overlord`` saved a setting that did
+        nothing whenever the deployment kept the check off, though a checker was wired.
+
+    **What it tests:**
+      - with the deployment's escalation off and a checker wired, an org policy with
+        ``escalate: true`` and ``check: overlord`` gets its call checked
+      - an org with no override keeps the deployment's settings (its call is unchecked)
+
+    Args:
+        catalog_raw: A catalog: Sonnet (two regions), Haiku.
+        routes_raw: Routes named for the steps: generate → Sonnet (then Haiku).
+
+    """
+    opted_in = _Adaptive(
+        catalog_raw,
+        routes_raw,
+        _Setup(
+            ctx=_PLAIN,
+            policies={"org-1": {"escalate": True, "check": "overlord"}},
+        ),
+    )
+    default = _Adaptive(
+        catalog_raw,
+        routes_raw,
+        _Setup(ctx=_PLAIN, policies={"org-2": {"escalate": True, "check": "overlord"}}),
+    )
+
+    _ = await opted_in.gateway.complete(_MESSAGES)
+    _ = await default.gateway.complete(_MESSAGES)
+
+    opted_in.check.assert_awaited_once()
+    default.check.assert_not_awaited()

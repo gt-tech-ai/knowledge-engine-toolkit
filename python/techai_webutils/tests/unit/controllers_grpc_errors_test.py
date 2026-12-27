@@ -11,6 +11,7 @@ from google.rpc.status_pb2 import Status
 
 from techai_webutils.controllers.grpc.errors import (
     QUOTA_ERROR_DOMAIN,
+    ROUTING_ERROR_DOMAIN,
     STATUS_DETAILS_KEY,
     abort_with_error,
     status_trailers,
@@ -26,6 +27,7 @@ from techai_webutils.core.errors.errors import (
     InvalidInputError,
     NotFoundError,
     QuotaExceededError,
+    RoutingRefusedError,
     UnauthorizedError,
     UnavailableError,
 )
@@ -466,3 +468,35 @@ def test_status_trailers_carry_the_binding_and_reset_but_no_org_id() -> None:
         "resets_at": "2027-01-01T00:00:00Z",
     }
     assert dict(decode(plain).metadata) == {}
+
+
+def test_status_trailers_carry_a_routing_refusals_rule_scope_and_figures() -> None:
+    """Test that a routing refusal's ``ErrorInfo`` names its rule, scope and figures.
+
+    **Why this test is important:**
+      - A caller across the wire can only say which setting refused a call when the
+        rule and the scope that set it travel with the status, not just ``FORBIDDEN``.
+
+    **What it tests:**
+      - the decoded ``ErrorInfo`` has reason ``cost_cap`` in ``ROUTING_ERROR_DOMAIN``
+        and metadata ``scope``, ``estimated_cost_usd`` and ``cap_usd``
+    """
+    refusal = RoutingRefusedError(
+        "over the cap",
+        rule="cost_cap",
+        scope="workspace",
+        facts={"estimated_cost_usd": "0.0042", "cap_usd": "0.002"},
+    )
+
+    ((_, blob),) = status_trailers(
+        refusal, grpc.StatusCode.PERMISSION_DENIED, "forbidden"
+    )
+    info = ErrorInfo()
+    assert Status.FromString(blob).details[0].Unpack(info)
+
+    assert (info.reason, info.domain) == ("cost_cap", ROUTING_ERROR_DOMAIN)
+    assert dict(info.metadata) == {
+        "scope": "workspace",
+        "estimated_cost_usd": "0.0042",
+        "cap_usd": "0.002",
+    }

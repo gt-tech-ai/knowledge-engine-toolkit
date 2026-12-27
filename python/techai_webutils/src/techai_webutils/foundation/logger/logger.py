@@ -467,8 +467,39 @@ def _stdlib_handler(
     return handler
 
 
+def _console_defaults() -> None:
+    """Give an unconfigured process structlog's console output without frame locals.
+
+    Until ``configure_logging`` runs (a test, a script), structlog renders with its
+    development defaults, whose traceback formatter prints every frame's locals; a frame
+    holding a gRPC channel or a large payload turns one logged exception into minutes of
+    rendering. These defaults keep the console renderer with a plain traceback instead.
+    A process that configures structlog itself is left alone.
+    """
+    if structlog.is_configured():
+        return
+    with _configure_lock:
+        if structlog.is_configured():
+            return
+        structlog.configure(
+            processors=[
+                structlog.contextvars.merge_contextvars,
+                structlog.processors.add_log_level,
+                structlog.processors.StackInfoRenderer(),
+                structlog.dev.set_exc_info,
+                structlog.processors.TimeStamper(fmt="%Y-%m-%d %H:%M:%S", utc=False),
+                structlog.dev.ConsoleRenderer(
+                    exception_formatter=structlog.dev.plain_traceback
+                ),
+            ]
+        )
+
+
 def get_logger(name: str, **initial_values: object) -> structlog.stdlib.BoundLogger:
     """Get a named logger with optional initial bound values.
+
+    An unconfigured process gets console output whose tracebacks carry no frame locals
+    (``_console_defaults``); ``configure_logging`` replaces it with JSON.
 
     Args:
         name: Logger name (typically module or service name).
@@ -478,6 +509,7 @@ def get_logger(name: str, **initial_values: object) -> structlog.stdlib.BoundLog
         A bound structlog logger.
 
     """
+    _console_defaults()
     return cast(
         "structlog.stdlib.BoundLogger", structlog.get_logger(name, **initial_values)
     )

@@ -13,8 +13,9 @@ plan once the planner has answered (settings: ``EscalationSettings``):
   endpoint (``routed_plan_cache_total{result=invalidated}``).
 
 A tenant's ``RoutingPolicy`` may override the settings per call (``settings_for``):
-``escalate``, ``confidence_threshold``, ``max_escalations``, ``check`` (only ``none``
-changes anything: a check runs only where the gateway configures one) and
+``escalate``, ``confidence_threshold``, ``max_escalations``, ``check`` (it runs
+wherever the gateway configures a check or is given a checker; with neither, a tenant's
+``overlord`` changes nothing) and
 ``stream_policy``. ``escalated``, ``check_for``, ``checks_streams_for`` and ``rerun``
 take the merged settings.
 
@@ -115,7 +116,9 @@ class AdaptiveExecution:
 
         Args:
             settings: When to escalate and whether to check.
-            checker: Judges drafts when a check is configured (noop when ``None``).
+            checker: Judges drafts when a check is on (noop when ``None``). A checker
+                given here is armed even while the deployment's own check is off, so
+                a tenant policy that turns the check on (``settings_for``) is honoured.
             plan_cache: Invalidated after a failed endpoint; ``None`` keeps none.
             metrics: Emits the escalation, check and plan-cache series.
 
@@ -123,7 +126,7 @@ class AdaptiveExecution:
         self.settings = settings
         self._plan_cache = plan_cache
         self._draft_check: DraftCheck | None = None
-        if settings.check != "none":
+        if settings.check != "none" or checker is not None:
             self._draft_check = DraftCheck(
                 checker or NoopRouteChecker(),
                 timeout_ms=settings.check_timeout_ms,
@@ -171,8 +174,9 @@ class AdaptiveExecution:
             settings: The call's settings (``settings_for``).
 
         Returns:
-            The configured check when ``settings`` enables escalation and keeps a
-            check; ``None`` otherwise, or when the gateway configures no check.
+            The armed check when ``settings`` enables escalation and keeps a check;
+            ``None`` otherwise, or when the gateway has neither a configured check nor a
+            checker.
 
         """
         if not settings.enabled or settings.check == "none":

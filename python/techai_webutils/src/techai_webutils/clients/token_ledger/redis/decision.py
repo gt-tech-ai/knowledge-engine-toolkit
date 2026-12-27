@@ -81,13 +81,17 @@ class Counters:
     cost_micros: Mapping[PriceBasis, int] = field(default_factory=dict[PriceBasis, int])
     """Micro-dollars per price basis; a missing basis is zero."""
 
+    unattributed_micros: int = 0
+    """Micro-dollars recorded before the per-basis fields existed: what the deprecated
+    total holds beyond them. Its basis is unknown, so it never decides the headline
+    basis; it is metered under whichever basis heads the window."""
+
     @classmethod
     def from_reply(cls, reply: Sequence[int]) -> Counters:
         """Return the counters of one ``HMGET`` of ``COUNTER_FIELDS`` (missing is 0).
 
-        Cost recorded before the per-basis fields existed is in the total alone; what
-        the total holds beyond the per-basis fields is counted as ``LIST``, so a budget
-        never under-meters it.
+        Cost recorded before the per-basis fields existed is in the total alone: what the
+        total holds beyond the per-basis fields is ``unattributed_micros``.
 
         Args:
             reply: The integer values, in ``COUNTER_FIELDS`` order.
@@ -99,12 +103,12 @@ class Counters:
         tokens = len(TOKEN_FIELDS)
         total = reply[tokens]
         cost = dict(zip(PriceBasis, reply[tokens + 1 :], strict=True))
-        cost[PriceBasis.LIST] += max(total - sum(cost.values()), 0)
         return cls(
             input_tokens=reply[0],
             output_tokens=reply[1],
             embed_tokens=reply[2],
             cost_micros=cost,
+            unattributed_micros=max(total - sum(cost.values()), 0),
         )
 
     def __add__(self, other: Counters) -> Counters:
@@ -126,6 +130,7 @@ class Counters:
             output_tokens=self.output_tokens + other.output_tokens,
             embed_tokens=self.embed_tokens + other.embed_tokens,
             cost_micros=cost,
+            unattributed_micros=self.unattributed_micros + other.unattributed_micros,
         )
 
     @property
@@ -142,6 +147,10 @@ class Counters:
     def metered_bases(self) -> tuple[PriceBasis, ...]:
         """The bases a budget meters over these counters (the headline basis).
 
+        Only spend whose basis is known decides it: unattributed spend never flips a
+        window served by self-hosted models over to billed, where its shadow spend would
+        no longer count.
+
         Returns:
             ``LIST`` and ``CONTRACT`` when any of that spend is above zero, else
             ``SHADOW`` when it is (``metered_bases``).
@@ -150,14 +159,28 @@ class Counters:
         return metered_bases(self.cost_micros)
 
     @property
+    def reported_micros(self) -> dict[PriceBasis, int]:
+        """Micro-dollars per basis with the unattributed spend under the headline basis.
+
+        Returns:
+            Every basis's micro-dollars; the unattributed spend is added to the first of
+            ``metered_bases``, so a budget never under-meters it.
+
+        """
+        reported = {basis: self.cost_micros.get(basis, 0) for basis in PriceBasis}
+        reported[self.metered_bases[0]] += self.unattributed_micros
+        return reported
+
+    @property
     def metered_micros(self) -> int:
         """The micro-dollars a budget meters: the sum over ``metered_bases``.
 
         Returns:
-            The metered cost in micro-dollars.
+            The metered cost in micro-dollars, unattributed spend included.
 
         """
-        return sum(self.cost_micros.get(basis, 0) for basis in self.metered_bases)
+        reported = self.reported_micros
+        return sum(reported[basis] for basis in self.metered_bases)
 
 
 ENFORCEMENT_RANK: dict[Enforcement | None, int] = {

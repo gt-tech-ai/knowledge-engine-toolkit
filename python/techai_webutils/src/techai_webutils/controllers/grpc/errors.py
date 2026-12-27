@@ -4,7 +4,7 @@ Maps ``AppError`` codes to gRPC status codes and client-safe messages from the e
 taxonomy (``core/errors/codes.py``), the same source as Go's ``clients/rpc/wire``. A quota
 refusal also carries its machine reason as a standard ``google.rpc.ErrorInfo`` in the
 status details (``status_trailers``), which every gRPC language reads natively (Go
-``status.FromError(err).Details()``).
+``status.FromError(err).Details()``); so does a routing refusal, under its own domain.
 """
 
 from __future__ import annotations
@@ -22,7 +22,12 @@ from techai_webutils.core.errors.codes import (
     LOG_LEVEL,
     SAFE_MESSAGE,
 )
-from techai_webutils.core.errors.errors import AppError, ErrorCode, QuotaExceededError
+from techai_webutils.core.errors.errors import (
+    AppError,
+    ErrorCode,
+    QuotaExceededError,
+    RoutingRefusedError,
+)
 
 if TYPE_CHECKING:
     from techai_webutils.core.interfaces.logger import Logger
@@ -95,6 +100,11 @@ QUOTA_ERROR_DOMAIN = "quota.knowledge-engine"
 """The ``ErrorInfo.domain`` of a quota refusal's details: the reason codes it carries
 (``budget_exhausted``, ``quota_exceeded``, ``rate_limited``, …) are the engine's."""
 
+ROUTING_ERROR_DOMAIN = "routing.knowledge-engine"
+"""The ``ErrorInfo.domain`` of a routing refusal's details: its reason is the rule that
+removed the last model (``RefusalRule``), its metadata the ``scope`` that set it and the
+figures behind a cap (``estimated_cost_usd``, ``cap_usd``, ``latency_ms``, ``cap_ms``)."""
+
 STATUS_DETAILS_KEY = "grpc-status-details-bin"
 """The trailing-metadata key gRPC carries a serialized ``google.rpc.Status`` under."""
 
@@ -109,7 +119,9 @@ def status_trailers(
     an ``ErrorInfo{reason, domain=QUOTA_ERROR_DOMAIN}``. The reason is a machine code
     already safe for the caller, and a budget refusal adds the ``binding`` that refused
     and its ``resets_at`` to ``ErrorInfo.metadata`` when it has them; no other detail (the
-    org id) is sent. Any other error carries nothing.
+    org id) is sent. A ``RoutingRefusedError`` carries ``ErrorInfo{reason=<rule>,
+    domain=ROUTING_ERROR_DOMAIN}`` with its scope and cap figures as metadata. Any other
+    error carries nothing.
 
     Args:
         err: The handler's exception.
@@ -120,10 +132,15 @@ def status_trailers(
         ``((STATUS_DETAILS_KEY, <serialized Status>),)``, or ``()``.
 
     """
-    if not isinstance(err, QuotaExceededError):
+    if isinstance(err, QuotaExceededError):
+        domain, keys = QUOTA_ERROR_DOMAIN, ("binding", "resets_at")
+    elif isinstance(err, RoutingRefusedError):
+        domain = ROUTING_ERROR_DOMAIN
+        keys = tuple(key for key in err.details if key != "reason")
+    else:
         return ()
-    info = ErrorInfo(reason=str(err.details.get("reason", "")), domain=QUOTA_ERROR_DOMAIN)
-    for key in ("binding", "resets_at"):
+    info = ErrorInfo(reason=str(err.details.get("reason", "")), domain=domain)
+    for key in keys:
         if value := err.details.get(key):
             info.metadata[key] = str(value)
     packed = AnyProto()

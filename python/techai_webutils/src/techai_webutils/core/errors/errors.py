@@ -30,6 +30,7 @@ __all__ = [
     "InvalidInputError",
     "NotFoundError",
     "QuotaExceededError",
+    "RoutingRefusedError",
     "UnauthorizedError",
     "UnavailableError",
 ]
@@ -268,6 +269,44 @@ class QuotaExceededError(AppError):
             if value
         }
         super().__init__(ErrorCode.RESOURCE_EXHAUSTED, message, details=details)
+
+
+class RoutingRefusedError(AppError):
+    """A routing policy left no model for a call (``FORBIDDEN``).
+
+    It names the rule that removed the last candidate and the scope node that set it,
+    so a caller can say which setting to change instead of a generic denial. Like any
+    ``FORBIDDEN`` it is permanent: the same call is refused until the policy changes.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        rule: str,
+        scope: str = "",
+        facts: dict[str, str] | None = None,
+    ) -> None:
+        """Initialize with a message, the refusing rule and where it was set.
+
+        ``details`` carries ``reason`` (the rule), ``scope`` when known, and each fact
+        (for a cap: the estimate and the cap); an empty value is left out.
+
+        Args:
+            message: What was refused and why, for logs.
+            rule: The rule that removed the last candidate (a ``RefusalRule`` value).
+            scope: The scope node whose policy set that rule; empty when unknown.
+            facts: Machine-readable figures behind the refusal (``estimated_cost_usd``,
+                ``cap_usd``, ``latency_ms``, ``cap_ms``).
+
+        """
+        details = {"reason": str(rule)}
+        details |= {
+            key: value
+            for key, value in (("scope", scope), *(facts or {}).items())
+            if value
+        }
+        super().__init__(ErrorCode.FORBIDDEN, message, details=details)
 
 
 class FailedPreconditionError(AppError):

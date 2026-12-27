@@ -162,8 +162,8 @@ class RoutingPolicy:
     max_escalations: int | None = None
     """Most steps up one call takes; ``None`` keeps the gateway's."""
     check: str | None = None
-    """``none`` turns the gateway's draft check off for this tenant; ``overlord`` keeps
-    it, and checks only where the gateway configures a check. ``None`` keeps the
+    """``none`` turns the gateway's draft check off for this tenant; ``overlord`` turns it
+    on wherever the gateway configures a check or was given a checker. ``None`` keeps the
     gateway's."""
     stream_policy: str | None = None
     """``passthrough`` or ``buffered`` (hold a stream to check it); ``None`` keeps the
@@ -174,6 +174,21 @@ class RoutingPolicy:
     version: int = 0
     """The policy's stored version; a change invalidates the plans cached under the
     previous one."""
+    sources: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    """Field name → the scope node whose policy set it (a store's own labels, such as
+    ``tenant`` or ``workspace``); a refusal names it. Absent when unknown."""
+
+    def source_of(self, name: str) -> str:
+        """Return the scope node that set field ``name``; empty when unknown.
+
+        Args:
+            name: A ``RoutingPolicy`` field name.
+
+        Returns:
+            The scope node, or ``""``.
+
+        """
+        return self.sources.get(name, "")
 
     def allowed(self, step: str) -> tuple[str, ...]:
         """Return the ids allowed for ``step``: its own list plus ``*``.
@@ -221,7 +236,10 @@ class RouteRequirements:
     prompt_tokens: int = 0
     """Estimated prompt tokens."""
     max_tokens: int = 0
-    """Requested output tokens."""
+    """Requested output tokens: the most the call may generate (the window check)."""
+    expected_output_tokens: int = 0
+    """The output tokens a cost estimate prices: a realistic completion, at most
+    ``max_tokens``; 0 prices ``max_tokens``."""
     streaming: bool = False
     """Whether the call streams."""
     tools: bool = False
@@ -234,6 +252,35 @@ class RouteRequirements:
     """Whether the call needs a long context window."""
     reasoning: bool = False
     """Whether the call needs extended reasoning."""
+
+    @property
+    def priced_output_tokens(self) -> int:
+        """The output tokens a cost estimate (and a cost cap) prices.
+
+        Returns:
+            ``expected_output_tokens`` when set, else ``max_tokens``.
+
+        """
+        return self.expected_output_tokens or self.max_tokens
+
+
+class RefusalRule(StrEnum):
+    """The rule that removed a call's last candidate model (a refusal's reason)."""
+
+    DATA_POLICY = "data_policy"
+    """Residency, zero retention or the off-cloud rule."""
+    DENY_LIST = "deny_list"
+    """The step's deny list."""
+    ALLOW_LIST = "allow_list"
+    """The step's allow list."""
+    STRANDED_PIN = "stranded_pin"
+    """A pinned model the catalog lacks or the policy's other rules remove."""
+    COST_CAP = "cost_cap"
+    """``max_cost_per_request`` against the call's estimated cost."""
+    LATENCY_CAP = "latency_cap"
+    """``max_latency_ms`` against a model's latency prior."""
+    QUALITY_FLOOR = "quality_floor"
+    """The route's quality floor."""
 
 
 @dataclass(frozen=True, slots=True)

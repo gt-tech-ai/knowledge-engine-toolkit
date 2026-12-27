@@ -305,9 +305,11 @@ collaborator or zero timeout skips its layer; recovery needs none.
   Lua script. A counter hash keeps tokens and the cost in micro-dollars per price basis
   (`cost_micro_usd:list`, `cost_micro_usd:contract`, `cost_micro_usd:shadow`); the all-basis
   `cost_micro_usd` is still written but deprecated, and on read what it holds beyond the per-basis
-  fields counts as `list`. A cost limit meters its window's **headline basis**: billed spend
-  (`list` plus `contract`) whenever there is any, else shadow, never the two summed
-  (`foundation/tokens/cost.metered_bases`); `usage` reports `cost_by_basis`, `metered_bases` and
+  fields is **unattributed** spend (recorded before they existed): it never decides the headline
+  basis and is metered under whichever basis heads the window, so it can neither hide a
+  self-hosted scope's shadow spend nor go unmetered. A cost limit meters its window's **headline
+  basis**: billed spend (`list` plus `contract`) whenever there is any, else shadow, never the two
+  summed (`foundation/tokens/cost.metered_bases`); `usage` reports `cost_by_basis`, `metered_bases` and
   `metered_cost_usd`. A period is a sum of days: `daily` today, `rolling_30d` the last 30, `monthly` the
   days since the limit's `reset_day` (1–28). Limits are one hash per node and period
   (`<prefix>:l:{org}:{level}:{id}:{period}`: `tokens`, `cost_usd`, `enforcement`, `reset_day`,
@@ -319,7 +321,8 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `<level>:<id>:rpm`; `clients/decorators/quota_gate.admit_or_raise` is the once-per-query gate a
   server calls before any model call (it applies the `BudgetPolicy`, counts the outcome and records
   the refusal; its `QuotaExceededError` carries the `binding` and `resets_at`, as a budget
-  refusal's does, so the caller can name the refusing scope). `record_refusal` appends a zero-token `refusal` entry without touching a counter.
+  refusal's does, so the caller can name the refusing scope). `record_refusal` appends a zero-token `refusal` entry, carrying the current trace id as a usage
+  entry does, without touching a counter.
   **Stale limits fail closed.** Beside the limits the owner writes a marker hash per org,
   `<prefix>:m:{org}`, with one field per capped limit (`<level>:<id>:<period>`, the org node's id
   `-`) whose value is its enforcement; it outlives the limits hash. `check_budget` reads it in the
@@ -1081,6 +1084,11 @@ bound with `With` / `bind` too; v1 keeps the legacy keys.
   code, rebinding a key replaces its value, and at most `logger.MaxContextAttrs` (16) keys are kept.
   Python's counterpart is `foundation.logger.context.log_context(**fields)` (structlog context
   variables, scoped to a `with` block, merged by the structlog kind only).
+- **Unconfigured processes.** Until `configure_logging` runs (a test, a script), `get_logger`
+  gives structlog console output whose tracebacks carry no frame locals (`plain_traceback`):
+  structlog's own development default renders every frame's locals, and a frame holding a gRPC
+  channel turned one logged exception into minutes of rendering. A process that configured
+  structlog itself is left alone.
 - **Lean library lines.** Python's `configure_logging` holds noisy libraries (AWS, HTTP, gRPC,
   and `opensearch` / `opensearchpy.trace`, which log every request and request body) at WARNING
   whatever the app level; an error whose code logs below error (above) carries no stack.
@@ -2179,6 +2187,20 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   planner about a step-bound step, the `local` planner answers it. It is not an admin's model pin
   (`RoutingPolicy.pins`), which names a model and skips the plan. `clients/embedding/memo.MemoizedEmbedding`
   embeds a text once per request, so the classifier and the semantic cache share one call.
+  **Refusals.** When the policy leaves no model the call raises `RoutingRefusedError`
+  (`FORBIDDEN`) naming the `RefusalRule` that removed the last candidate and the scope node that
+  set it (`RoutingPolicy.sources`, field → node; the `config` store records `tenant` or
+  `workspace`, a consumer's store its own labels). The filter applies its rules as stages over
+  the models that fit (allow list, deny list, then data policy: `allow_list`, `deny_list`,
+  `data_policy`); a pin the catalog lacks or the rules remove is `stranded_pin` (with
+  `removed_by`). `cost_aware` stages its caps (`cost_cap` with the cheapest `estimated_cost_usd`
+  and `cap_usd`, `latency_cap` with the fastest `latency_ms` and `cap_ms`, then
+  `quality_floor`). Over gRPC the rule rides `ErrorInfo{reason, domain="routing.knowledge-engine"}`
+  with the scope and figures as metadata (`controllers/grpc/errors.status_trailers`).
+  **Cost estimate.** A call's estimated cost, its policy cost cap and the plan's cost cap price
+  the prompt plus `RouteRequirements.priced_output_tokens`: `routed.expected_output_tokens`
+  (default 512, a typical answer) bounded by the call's `max_tokens`, which stays the window
+  check; 0 prices `max_tokens`, the worst case.
 - **Routing — adaptive execution.** A `Plan` carries directives as well as endpoints
   (`reasoning_level`, `context_strategy`, `tools`, `max_cost_usd`, `max_latency_ms`,
   `escalate`, `teacher_pending`, `requirements`, `shadow_classification`); the `overlord`
@@ -2205,8 +2227,9 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   logged, and a stream is checked only under `stream_policy: buffered`. A tenant's
   `RoutingPolicy` may override these per call (`AdaptiveExecution.settings_for`):
   `escalate` (the `enabled` switch), `confidence_threshold`, `max_escalations`,
-  `stream_policy`, and `check: none` to turn the check off (a check still runs only where the
-  gateway configures one); an absent field keeps the gateway's. `routed.plan_cache`
+  `stream_policy`, and `check` (`none` turns the check off; `overlord` turns it on wherever the
+  gateway configures a check or was given a checker, so a tenant can opt in over a deployment
+  whose own check is off); an absent field keeps the gateway's. `routed.plan_cache`
   (`PlanCacheSettings`: `noop` by default, or `redis` over the injected KE `Cache`) wraps the
   live planner in `routed/sticky.StickyRoutePlanner`: a call with a `conversation_id` is keyed
   `PlanCacheKey(org, workspace, conversation, class, requirements hash, policy version)`, a

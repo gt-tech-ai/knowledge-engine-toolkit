@@ -112,3 +112,27 @@ def test_routing_policy_from_mapping_reads_escalation_overrides() -> None:
         with pytest.raises(AppError) as caught:
             _ = routing_policy_from_mapping(bad)
         assert caught.value.code is ErrorCode.INVALID_INPUT, bad
+
+
+def test_config_store_records_where_each_field_was_set() -> None:
+    """Test that a configured policy names the scope node that set each field.
+
+    **Why this test is important:**
+      - A refusal names the scope that set its rule; the store is the only place that
+        knows whether a field came from the tenant's or the workspace's policy.
+
+    **What it tests:**
+      - the tenant's policy records its fields as ``tenant``, a workspace's as
+        ``workspace``; a field neither sets has no source
+    """
+    store = routing_policy_store_from_config({
+        "policies": {"org-1": {"deny": {"*": ["m"]}}},
+        "workspaces": {"org-1/ws-a": {"max_cost_per_request": "0.01"}},
+    })
+
+    tenant = store.policy("org-1", "ws-b")
+    workspace = store.policy("org-1", "ws-a")
+
+    assert tenant.source_of("deny") == "tenant"
+    assert workspace.source_of("max_cost_per_request") == "workspace"
+    assert not workspace.source_of("deny")

@@ -11,7 +11,7 @@ from techai_webutils.clients.model_gateway.routed.filter import (
     FilterResult,
     filter_candidates,
 )
-from techai_webutils.core.errors import AppError, ErrorCode
+from techai_webutils.core.errors import AppError, ErrorCode, RoutingRefusedError
 from techai_webutils.core.interfaces.model_gateway import RouteContext
 from techai_webutils.core.types.routing import (
     Capabilities,
@@ -331,3 +331,117 @@ def test_filter_never_returns_policy_violating_endpoint(
         assert ref.zero_retention or not policy.zero_retention
         assert policy.allow_off_cloud or not ref.leaves_cloud_boundary
         assert ref.model_id not in denied
+
+
+@pytest.mark.parametrize(
+    ("policy", "rule", "scope"),
+    [
+        (
+            RoutingPolicy(
+                deny={"*": ("anthropic/sonnet", "anthropic/haiku", "meta/small")},
+                sources={"deny": "workspace"},
+            ),
+            "deny_list",
+            "workspace",
+        ),
+        (
+            RoutingPolicy(
+                allow={"generate": ("meta/small",)},
+                sources={"allow": "user", "allow_off_cloud": "tenant"},
+            ),
+            "data_policy",
+            "tenant",
+        ),
+        (
+            RoutingPolicy(
+                region="eu-central-1",
+                allow_off_cloud=True,
+                sources={"region": "tenant", "allow": "workspace"},
+            ),
+            "data_policy",
+            "tenant",
+        ),
+        (
+            RoutingPolicy(
+                allow={"generate": ("nobody/else",)},
+                sources={"allow": "workspace"},
+            ),
+            "allow_list",
+            "workspace",
+        ),
+    ],
+    ids=["deny-list", "allow-list-meets-data-policy", "region", "allow-list"],
+)
+def test_a_policy_refusal_names_its_rule_and_the_scope_that_set_it(
+    catalog_raw: dict[str, object], policy: RoutingPolicy, rule: str, scope: str
+) -> None:
+    """Test that a refusal says which rule removed the last model and where it was set.
+
+    **Why this test is important:**
+      - Every refusal read as "the data policy, a deny list or an allow list", so an
+        admin could not tell which setting to change, nor at which scope.
+
+    **What it tests:**
+      - a deny list set at the workspace that denies every model: ``deny_list``,
+        ``workspace``
+      - an allow list naming only an off-cloud model, off-cloud set at the tenant:
+        ``data_policy`` (the allowed model is removed by the data policy), ``tenant``
+      - a region no endpoint runs in: ``data_policy``, the region's scope
+      - an allow list naming no catalog model: ``allow_list``, ``workspace``
+      - each is a ``FORBIDDEN`` ``RoutingRefusedError``
+
+    Args:
+        catalog_raw: A catalog: Sonnet (two regions), Haiku.
+        policy: The refusing policy.
+        rule: The rule the refusal names.
+        scope: The scope node it names.
+
+    """
+    with pytest.raises(RoutingRefusedError) as caught:
+        _ = filter_candidates(_refs(catalog_raw), policy, _GEN, _SMALL_REQ)
+
+    assert caught.value.code is ErrorCode.FORBIDDEN
+    assert (caught.value.details["reason"], caught.value.details["scope"]) == (
+        rule,
+        scope,
+    )
+
+
+def test_a_stranded_pin_is_named_with_the_rule_that_stranded_it(
+    catalog_raw: dict[str, object],
+) -> None:
+    """Test that a pin the catalog lacks or the policy removes is a stranded pin.
+
+    **Why this test is important:**
+      - A pinned model removed by the policy's own rules, or retired from the catalog,
+        refuses every call of its step; the admin has to be told it is the pin.
+
+    **What it tests:**
+      - a workspace pin to the off-cloud model without ``allow_off_cloud``:
+        ``stranded_pin``, scope ``workspace``, ``removed_by`` ``data_policy``
+      - a pin to a model the catalog lacks: ``stranded_pin`` (not ``INVALID_INPUT``)
+
+    Args:
+        catalog_raw: A catalog: Sonnet (two regions), Haiku.
+
+    """
+    refs = _refs(catalog_raw)
+    with pytest.raises(RoutingRefusedError) as removed:
+        _ = filter_candidates(
+            refs,
+            RoutingPolicy(pins={"*": "meta/small"}, sources={"pins": "workspace"}),
+            _GEN,
+            _SMALL_REQ,
+        )
+    with pytest.raises(RoutingRefusedError) as missing:
+        _ = filter_candidates(
+            refs, RoutingPolicy(pins={"*": "retired/model"}), _GEN, _SMALL_REQ
+        )
+
+    assert removed.value.details == {
+        "reason": "stranded_pin",
+        "scope": "workspace",
+        "removed_by": "data_policy",
+    }
+    assert missing.value.details["reason"] == "stranded_pin"
+    assert missing.value.code is ErrorCode.FORBIDDEN

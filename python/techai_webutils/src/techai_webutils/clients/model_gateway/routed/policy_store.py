@@ -3,7 +3,8 @@
 A lookup is keyed only by the request's own tenant and workspace, so one tenant's pins or
 allow-list can never resolve into another's route. A workspace policy replaces its
 tenant's; a tenant with no policy gets the default ``RoutingPolicy()`` (people decide, no
-pins).
+pins). Each configured field is recorded in the policy's ``sources`` as set at ``tenant``
+or ``workspace``, so a refusal can name where its rule was set.
 """
 
 from __future__ import annotations
@@ -26,8 +27,12 @@ if TYPE_CHECKING:
 
     from techai_webutils.core.interfaces.routing import RoutingPolicyStore
 
-_POLICY_FIELDS = frozenset(f.name for f in fields(RoutingPolicy))
-"""The keys a policy mapping may carry."""
+_POLICY_FIELDS = frozenset(f.name for f in fields(RoutingPolicy)) - {"sources"}
+"""The keys a policy mapping may carry (``sources`` is the store's, never configured)."""
+SOURCE_TENANT = "tenant"
+"""The scope node a tenant's configured policy is set at."""
+SOURCE_WORKSPACE = "workspace"
+"""The scope node a workspace's configured policy is set at."""
 _DEFAULT = RoutingPolicy()
 """The policy of a tenant with none configured."""
 
@@ -56,11 +61,15 @@ def _rules(raw: object, what: str) -> Mapping[str, tuple[str, ...]]:
     })
 
 
-def routing_policy_from_mapping(raw: Mapping[str, object]) -> RoutingPolicy:
+def routing_policy_from_mapping(
+    raw: Mapping[str, object], *, source: str = ""
+) -> RoutingPolicy:
     """Return the ``RoutingPolicy`` a configuration mapping describes.
 
     Args:
         raw: The policy's config block.
+        source: The scope node the block is set at; each field it sets is recorded
+            under it in ``sources`` (empty records none).
 
     Returns:
         The ``RoutingPolicy`` a configuration mapping describes.
@@ -100,6 +109,8 @@ def routing_policy_from_mapping(raw: Mapping[str, object]) -> RoutingPolicy:
         except InvalidOperation:
             msg = "routing policy max_cost_per_request must be a decimal"
             raise invalid(msg) from None
+    if source:
+        values["sources"] = MappingProxyType(dict.fromkeys(raw, source))
     return cast("Callable[..., RoutingPolicy]", RoutingPolicy)(**values)
 
 
@@ -217,7 +228,9 @@ def routing_policy_store_from_config(raw: Mapping[str, object]) -> RoutingPolicy
         msg = f"unknown routing policy store kind: {kind!r}"
         raise invalid(msg)
     policies = {
-        tenant: routing_policy_from_mapping(as_mapping(spec, f"policy {tenant}"))
+        tenant: routing_policy_from_mapping(
+            as_mapping(spec, f"policy {tenant}"), source=SOURCE_TENANT
+        )
         for tenant, spec in as_mapping(raw.get("policies", {}), "policies").items()
     }
     overrides: dict[tuple[str, str], RoutingPolicy] = {}
@@ -227,7 +240,7 @@ def routing_policy_store_from_config(raw: Mapping[str, object]) -> RoutingPolicy
             msg = f"workspace policy key {key!r} must be tenant/workspace"
             raise invalid(msg)
         overrides[tenant, workspace] = routing_policy_from_mapping(
-            as_mapping(spec, f"policy {key}")
+            as_mapping(spec, f"policy {key}"), source=SOURCE_WORKSPACE
         )
     return ConfigPolicyStore(
         policies=MappingProxyType(policies),
