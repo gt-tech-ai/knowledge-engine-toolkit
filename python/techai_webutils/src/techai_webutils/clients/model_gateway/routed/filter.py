@@ -7,21 +7,26 @@ list; each drop records a reason (``capability``, ``data_policy``, ``denied``,
 ``not_allowed``). An explicit choice — the end user's (``user`` mode, or ``overlord`` with
 ``user_override``) or else a pin — narrows the candidates to that model *before* the
 rules, so neither can bypass them. An empty result is never a silent default:
-``FORBIDDEN`` when a policy rule removed a candidate, else ``INVALID_INPUT`` (no model
-fits the request).
+``RoutingRefusedError`` (``FORBIDDEN``) when a policy rule removed a candidate, else
+``INVALID_INPUT`` (no model fits the request). The refusal names the rule that removed
+the last candidate, applying the rules as successive stages to the models that fit (the
+allow list, then the deny list, then the data policy, so the lists' own choices are
+weighed against the data policy last): the first stage that leaves none is the one
+named, with the scope node that set it (``RoutingPolicy.sources``). A pin that
+the catalog lacks, or that the rules remove, is ``stranded_pin``.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
-from techai_webutils.core.errors import AppError, ErrorCode
-from techai_webutils.core.types.routing import PlanRequirements
+from techai_webutils.core.errors import AppError, ErrorCode, RoutingRefusedError
+from techai_webutils.core.types.routing import PlanRequirements, RefusalRule
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from techai_webutils.core.interfaces.model_gateway import RouteContext
     from techai_webutils.core.types.routing import (
@@ -133,6 +138,94 @@ def _data_policy_ok(ref: CatalogEndpointRef, policy: RoutingPolicy) -> bool:
     )
 
 
+_DATA_POLICY_FIELDS: Final[
+    tuple[tuple[str, Callable[[CatalogEndpointRef, RoutingPolicy], bool]], ...]
+] = (
+    ("region", lambda ref, policy: not policy.region or ref.region == policy.region),
+    (
+        "zero_retention",
+        lambda ref, policy: ref.zero_retention or not policy.zero_retention,
+    ),
+    (
+        "allow_off_cloud",
+        lambda ref, policy: policy.allow_off_cloud or not ref.leaves_cloud_boundary,
+    ),
+)
+"""Each data-policy field and whether an endpoint satisfies it, in the order a refusal
+names the field that set the rule."""
+
+
+def _data_policy_scope(
+    refs: tuple[CatalogEndpointRef, ...], policy: RoutingPolicy
+) -> str:
+    """Return the scope node of the first data-policy field that rejects any of ``refs``.
+
+    Args:
+        refs: The endpoints the data policy removed.
+        policy: The tenant's routing policy.
+
+    Returns:
+        That field's scope node; empty when unknown.
+
+    """
+    for name, satisfied in _DATA_POLICY_FIELDS:
+        if any(not satisfied(ref, policy) for ref in refs):
+            return policy.source_of(name)
+    return ""
+
+
+def _refusing_rule(
+    pool: tuple[CatalogEndpointRef, ...],
+    policy: RoutingPolicy,
+    step: str,
+    req: RouteRequirements,
+) -> tuple[RefusalRule, str]:
+    """Return the policy stage that removed the last candidate, and its scope node.
+
+    Args:
+        pool: The endpoints the call could have used (narrowed to an explicit choice).
+        policy: The tenant's routing policy.
+        step: The pipeline step.
+        req: What the call needs.
+
+    Returns:
+        The rule and the scope node that set it (empty when unknown).
+
+    """
+    left = tuple(ref for ref in pool if _fits(ref, req))
+    allowed = policy.allowed(step)
+    stages: tuple[
+        tuple[
+            RefusalRule,
+            Callable[[CatalogEndpointRef], bool],
+            Callable[[tuple[CatalogEndpointRef, ...]], str],
+        ],
+        ...,
+    ] = (
+        (
+            RefusalRule.ALLOW_LIST,
+            lambda ref: not allowed or ref.model_id in allowed,
+            lambda _removed: policy.source_of("allow"),
+        ),
+        (
+            RefusalRule.DENY_LIST,
+            lambda ref: ref.model_id not in policy.denied(step),
+            lambda _removed: policy.source_of("deny"),
+        ),
+        (
+            RefusalRule.DATA_POLICY,
+            lambda ref: _data_policy_ok(ref, policy),
+            lambda removed: _data_policy_scope(removed, policy),
+        ),
+    )
+    for rule, keeps, scope_of in stages:
+        kept = tuple(ref for ref in left if keeps(ref))
+        if not kept:
+            return rule, scope_of(left)
+        left = kept
+    return RefusalRule.DATA_POLICY, ""
+
+
 def _rejection(
     ref: CatalogEndpointRef, policy: RoutingPolicy, step: str, req: RouteRequirements
 ) -> str | None:
@@ -198,14 +291,23 @@ def filter_candidates(
         The endpoints that may serve ``ctx``'s request under ``policy``.
 
     Raises:
-        AppError: ``FORBIDDEN`` when policy leaves nothing; ``INVALID_INPUT`` when no
-            model fits the request or an explicit choice names a model the catalog lacks.
+        RoutingRefusedError: ``FORBIDDEN`` when policy leaves nothing, naming the rule
+            (``stranded_pin`` for a pin the catalog lacks or the rules remove).
+        AppError: ``INVALID_INPUT`` when no model fits the request or the end user's
+            choice names a model the catalog lacks.
 
     """
     direct, decider = _direct_choice(policy, ctx)
     pool = refs
     if direct is not None:
         pool = tuple(ref for ref in refs if ref.model_id == direct)
+        if not pool and decider == "admin_pin":
+            msg = f"pinned model {direct!r} is not in the catalog"
+            raise RoutingRefusedError(
+                msg,
+                rule=RefusalRule.STRANDED_PIN,
+                scope=policy.source_of("pins"),
+            )
         if not pool:
             msg = f"model {direct!r} is not in the catalog"
             raise AppError(ErrorCode.INVALID_INPUT, msg)
@@ -219,7 +321,17 @@ def filter_candidates(
             rejections[ref.key] = reason
     if not kept:
         if _POLICY_REASONS & set(rejections.values()):
-            raise AppError(ErrorCode.FORBIDDEN, "routing policy allows no endpoint")
+            rule, scope = _refusing_rule(pool, policy, ctx.step, req)
+            if decider == "admin_pin":
+                msg = f"pinned model {direct!r} is removed by {rule}"
+                raise RoutingRefusedError(
+                    msg,
+                    rule=RefusalRule.STRANDED_PIN,
+                    scope=policy.source_of("pins"),
+                    facts={"removed_by": str(rule)},
+                )
+            msg = f"routing policy allows no endpoint ({rule})"
+            raise RoutingRefusedError(msg, rule=rule, scope=scope)
         raise AppError(ErrorCode.INVALID_INPUT, "no model fits the request")
     return FilterResult(
         kept=tuple(kept),

@@ -39,8 +39,6 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, cast, final
 
-from opentelemetry import trace
-
 from techai_webutils.clients.decorators.ai_enricher import GEN_AI_SYSTEM_BY_PROVIDER
 from techai_webutils.core.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.audit import AuditRecord
@@ -53,6 +51,7 @@ from techai_webutils.core.interfaces.safety import (
     blocked_error,
 )
 from techai_webutils.foundation.logger.logger import get_logger
+from techai_webutils.foundation.tracer.propagate import current_trace_id
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -89,17 +88,6 @@ def _utcnow() -> datetime:
 
     """
     return datetime.now(UTC)
-
-
-def _trace_id() -> str:
-    """Return the current span's trace id (hex), or ``""`` outside a recorded span.
-
-    Returns:
-        The current span's trace id (hex), or ``""`` outside a recorded span.
-
-    """
-    ctx = trace.get_current_span().get_span_context()
-    return f"{ctx.trace_id:032x}" if ctx.is_valid else ""
 
 
 def _messages(args: tuple[object, ...], kwargs: dict[str, object]) -> list[LLMMessage]:
@@ -349,7 +337,7 @@ class AuditProxy:
         flags = tuple(flag for result in options.results for flag in result.flags)
         return AuditRecord(
             request_id=ctx.request_id,
-            trace_id=_trace_id(),
+            trace_id=current_trace_id(),
             tenant_id=ctx.tenant_id,
             workspace_id=ctx.workspace_id,
             user_id=ctx.user_id,

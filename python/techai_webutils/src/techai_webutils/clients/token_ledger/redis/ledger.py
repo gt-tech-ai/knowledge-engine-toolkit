@@ -129,6 +129,7 @@ from techai_webutils.core.interfaces.token_ledger import (
 from techai_webutils.foundation.lifecycle import NoOpAsyncResource
 from techai_webutils.foundation.logger.logger import get_logger
 from techai_webutils.foundation.tokens.cost import MICRO_DOLLAR, parse_basis
+from techai_webutils.foundation.tracer.propagate import current_trace_id
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -387,7 +388,8 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
     ) -> None:
         """Append a zero-token ``refusal`` entry to the usage stream; never raises.
 
-        It touches no counter: a refused call used nothing.
+        It touches no counter: a refused call used nothing. The entry carries the trace
+        the call was refused in (empty outside a span), as a usage entry does.
 
         Args:
             scope: Who the refused call was charged to.
@@ -406,6 +408,7 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
                 input_tokens=0,
                 output_tokens=0,
                 ts=self._clock(),
+                trace_id=current_trace_id(),
                 step=step,
                 reason=reason,
                 binding=binding,
@@ -782,10 +785,10 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
             input_tokens=total.input_tokens,
             output_tokens=total.output_tokens,
             embed_tokens=total.embed_tokens,
-            cost_usd=_dollars(sum(total.cost_micros.values())),
+            cost_usd=_dollars(sum(total.reported_micros.values())),
             cost_by_basis={
                 basis.value: _dollars(micros)
-                for basis, micros in total.cost_micros.items()
+                for basis, micros in total.reported_micros.items()
             },
             metered_bases=tuple(basis.value for basis in total.metered_bases),
         )

@@ -35,7 +35,11 @@ OUTCOME_CANCELLED = "cancelled"
 
 
 def requirements_of(
-    messages: list[LLMMessage], config: LLMConfig | None, *, streaming: bool
+    messages: list[LLMMessage],
+    config: LLMConfig | None,
+    *,
+    streaming: bool,
+    expected_output_tokens: int = 0,
 ) -> RouteRequirements:
     """Estimate what a call needs from its messages and per-call config.
 
@@ -43,15 +47,22 @@ def requirements_of(
         messages: The conversation.
         config: Per-call settings; ``None`` uses the defaults.
         streaming: Whether the call streams.
+        expected_output_tokens: The completion a cost estimate prices; it never exceeds
+            the call's ``max_tokens`` (0 prices ``max_tokens``).
 
     Returns:
         The requirements of the call.
 
     """
     chars = sum(len(message.content) for message in messages)
+    max_tokens = config.max_tokens if config is not None else 0
+    expected = expected_output_tokens
+    if max_tokens and expected:
+        expected = min(expected, max_tokens)
     return RouteRequirements(
         prompt_tokens=chars // _CHARS_PER_TOKEN,
-        max_tokens=config.max_tokens if config is not None else 0,
+        max_tokens=max_tokens,
+        expected_output_tokens=expected,
         streaming=streaming,
     )
 

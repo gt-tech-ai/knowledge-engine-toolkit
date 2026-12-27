@@ -17,6 +17,7 @@ from techai_webutils.clients.model_gateway import (
 )
 from techai_webutils.clients.model_gateway.builder import ModelGatewayDependencies
 from techai_webutils.clients.model_gateway.routed import RoutedGateway
+from techai_webutils.clients.model_gateway.routed.calls import requirements_of
 from techai_webutils.clients.model_gateway.routed.catalog import (
     ModelCatalog,
     parse_routes,
@@ -30,7 +31,7 @@ from techai_webutils.clients.model_gateway.routed.policy_store import (
 from techai_webutils.core.errors import AppError, ErrorCode, UnavailableError
 from techai_webutils.core.interfaces.cache import Cache
 from techai_webutils.core.interfaces.embedding import EmbeddingProvider, EmbeddingResult
-from techai_webutils.core.interfaces.llm import LLMMessage, LLMProvider
+from techai_webutils.core.interfaces.llm import LLMConfig, LLMMessage, LLMProvider
 from techai_webutils.core.interfaces.model_gateway import (
     ModelGateway,
     RouteContext,
@@ -600,3 +601,42 @@ async def test_a_route_on_a_tier_serves_the_tiers_first_model_and_withheld_ids_d
     assert (await build(frozenset()).resolve(ctx)).model_name() == "sonnet-use1"
     kept = await build(frozenset({"anthropic/sonnet"})).resolve(ctx)
     assert kept.model_name() == "haiku-use1"
+
+
+def test_requirements_price_the_expected_completion_within_max_tokens() -> None:
+    """Test that a call's requirements price a realistic completion, bounded above.
+
+    **Why this test is important:**
+      - The cost estimate (and a policy's cost cap) priced ``max_tokens``, the most a
+        call may generate, so a cap above what answers really cost refused them all.
+
+    **What it tests:**
+      - ``max_tokens`` 4,096 with 512 expected prices 512 and keeps 4,096 for the
+        window check
+      - an expected completion above ``max_tokens`` is bounded by it (100)
+      - no expected completion prices ``max_tokens``; no ``max_tokens`` prices the
+        expected completion
+    """
+    messages = [LLMMessage(role="user", content="x" * 400)]
+
+    def priced(max_tokens: int, expected: int) -> tuple[int, int]:
+        """Return the window and priced output tokens of one call.
+
+        Args:
+            max_tokens: The call's ``max_tokens`` (0 for no config).
+            expected: The gateway's expected completion.
+
+        Returns:
+            ``max_tokens`` and ``priced_output_tokens`` of the requirements.
+
+        """
+        config = LLMConfig(max_tokens=max_tokens) if max_tokens else None
+        req = requirements_of(
+            messages, config, streaming=False, expected_output_tokens=expected
+        )
+        return req.max_tokens, req.priced_output_tokens
+
+    assert priced(4096, 512) == (4096, 512)
+    assert priced(100, 512) == (100, 100)
+    assert priced(4096, 0) == (4096, 4096)
+    assert priced(0, 512) == (0, 512)

@@ -28,9 +28,10 @@ import json
 import logging
 import re
 from io import StringIO
-from typing import NoReturn, cast
+from typing import NoReturn, cast, override
 
 import pytest
+import structlog
 
 import techai_webutils.foundation.logger.logger as mod
 from techai_webutils.core.errors.codes import ErrorCode
@@ -598,3 +599,57 @@ class TestLogSchemaV2:
         with pytest.raises(AppError) as info:
             _ = LogSchema(name="v3")
         assert info.value.code is ErrorCode.INVALID_INPUT
+
+
+class _LoudLocal:
+    """A frame local whose ``repr`` records that a renderer asked for it."""
+
+    rendered: bool = False
+    """Whether ``repr`` ran."""
+
+    @override
+    def __repr__(self) -> str:
+        """Record the render and return a marker.
+
+        Returns:
+            The marker text.
+
+        """
+        type(self).rendered = True
+        return "LOUD-LOCAL"
+
+
+def test_unconfigured_get_logger_renders_tracebacks_without_locals(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Test that a process that never configured logging prints no frame locals.
+
+    **Why this test is important:**
+      - structlog's development defaults print every frame's locals with a traceback;
+        a frame holding a gRPC channel made one logged exception render for minutes, so
+        a failing test hung instead of failing.
+
+    **What it tests:**
+      - with structlog unconfigured, ``get_logger(...).exception`` prints the traceback
+        (``ValueError: boom``) and never renders a frame local
+
+    Args:
+        capsys: Captures what the console renderer prints.
+
+    """
+    structlog.reset_defaults()
+    try:
+        logger = get_logger("unconfigured")
+        loud = _LoudLocal()
+        try:
+            _raise_boom()
+        except ValueError:
+            logger.exception("failed", holder=type(loud).__name__)
+        out = capsys.readouterr().out
+    finally:
+        structlog.reset_defaults()
+        _ = configure_logging()
+
+    assert "ValueError: boom" in out
+    assert not _LoudLocal.rendered
+    assert "LOUD-LOCAL" not in out

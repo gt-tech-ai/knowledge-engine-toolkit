@@ -232,6 +232,7 @@ class RoutedGateway(ModelGateway):
                 self._publish,
                 cost=self._request_cost,
             )
+        self._expected_output_tokens = options.expected_output_tokens
         self._adaptive = AdaptiveExecution(
             options.escalation,
             checker=options.checker,
@@ -359,6 +360,7 @@ class RoutedGateway(ModelGateway):
                 escalation=escalation,
                 checker=options.checker,
                 plan_cache=plan_cache,
+                expected_output_tokens=config.expected_output_tokens,
             )
         )
 
@@ -397,7 +399,7 @@ class RoutedGateway(ModelGateway):
             The priced cost, or ``None`` when unpriced.
 
         """
-        return self._cost(model_id, req.prompt_tokens, req.max_tokens)
+        return self._cost(model_id, req.prompt_tokens, req.priced_output_tokens)
 
     def _cost(
         self, model_id: str, input_tokens: int, output_tokens: int
@@ -469,7 +471,7 @@ class RoutedGateway(ModelGateway):
             plan = self._adaptive.escalated(
                 await self._planner.plan(ctx, route_input),
                 lambda key: self._cost(
-                    key.rsplit("@", 1)[0], req.prompt_tokens, req.max_tokens
+                    key.rsplit("@", 1)[0], req.prompt_tokens, req.priced_output_tokens
                 ),
                 self._catalog.refs,
                 escalation,
@@ -484,7 +486,7 @@ class RoutedGateway(ModelGateway):
             sticky=plan.reason == STICKY,
             policy_commit=policy_commit,
             estimated_cost=self._cost(
-                decision.model_id, req.prompt_tokens, req.max_tokens
+                decision.model_id, req.prompt_tokens, req.priced_output_tokens
             ),
         )
         if self._shadow is not None and filtered.direct_model is None:
@@ -584,7 +586,12 @@ class RoutedGateway(ModelGateway):
 
         """
         ctx = self._context()
-        req = requirements_of(messages, config, streaming=streaming)
+        req = requirements_of(
+            messages,
+            config,
+            streaming=streaming,
+            expected_output_tokens=self._expected_output_tokens,
+        )
         return ctx, await self._decide(ctx, query_of(messages), req)
 
     @override
