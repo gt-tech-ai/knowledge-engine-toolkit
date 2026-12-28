@@ -383,7 +383,7 @@ async def test_a_marker_field_without_its_limits_hash_is_stale_on_a_real_redis(
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_ceiling_caps_a_refusal_across_every_team(redis_client: Redis) -> None:
+async def test_ceiling_floors_a_refusal_across_every_team(redis_client: Redis) -> None:
     """Test the ceiling hash contract against a real server, at the default prefix.
 
     **Why this test is important:**
@@ -392,12 +392,12 @@ async def test_ceiling_caps_a_refusal_across_every_team(redis_client: Redis) -> 
         the caller belongs to and not only the one charged.
 
     **What it tests:**
-      - an exhausted hard org budget refuses with enforcement ``hard`` while no ceiling
+      - an exhausted soft org budget refuses with enforcement ``soft`` while no ceiling
         is stored
-      - with ``token_ledger:p:org1:team:t2`` field ``ceiling`` = ``shadow`` (a team the
+      - with ``token_ledger:p:org1:team:t2`` field ``ceiling`` = ``hard`` (a team the
         caller belongs to but is not charged to), the same call refuses with enforcement
-        ``shadow`` and the same binding
-      - the org's own ``soft`` ceiling beside it leaves ``shadow``, the strictest
+        ``hard`` and the same binding
+      - the org's own ``shadow`` ceiling beside it leaves ``hard``, the strictest
 
     Args:
         redis_client: A ``decode_responses`` async client on the session's Redis.
@@ -411,12 +411,12 @@ async def test_ceiling_caps_a_refusal_across_every_team(redis_client: Redis) -> 
     team, org = "token_ledger:p:org1:team:t2", "token_ledger:p:org1:org:-"
     try:
         _ = await redis_client.hset(
-            limits, mapping={"tokens": "0", "enforcement": "hard"}
+            limits, mapping={"tokens": "0", "enforcement": "soft"}
         )
         before = await ledger.check_budget(scope)
-        _ = await redis_client.hset(team, "ceiling", "shadow")
-        shadow = await ledger.check_budget(scope)
-        _ = await redis_client.hset(org, "ceiling", "soft")
+        _ = await redis_client.hset(team, "ceiling", "hard")
+        hard = await ledger.check_budget(scope)
+        _ = await redis_client.hset(org, "ceiling", "shadow")
         both = await ledger.check_budget(scope)
     finally:
         _ = await redis_client.delete(limits, team, org)
@@ -424,26 +424,26 @@ async def test_ceiling_caps_a_refusal_across_every_team(redis_client: Redis) -> 
     assert (before.allowed, before.binding, before.enforcement) == (
         False,
         "org:-:monthly",
-        Enforcement.HARD,
+        Enforcement.SOFT,
     )
-    assert (shadow.binding, shadow.enforcement) == ("org:-:monthly", Enforcement.SHADOW)
-    assert both.enforcement == Enforcement.SHADOW
+    assert (hard.binding, hard.enforcement) == ("org:-:monthly", Enforcement.HARD)
+    assert both.enforcement == Enforcement.HARD
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_team_of_another_org_caps_nothing(redis_client: Redis) -> None:
+async def test_a_team_of_another_org_floors_nothing(redis_client: Redis) -> None:
     """Test that a ceiling stored under another organization never reaches a scope.
 
     **Why this test is important:**
-      - ``team_ids`` only ever loosens enforcement; if a team id could name a ceiling
-        outside the caller's organization, one tenant's ``shadow`` would serve another
-        tenant's exhausted budget.
+      - A team id names a ceiling under the caller's own organization only; if it could
+        reach outside it, one tenant's ceiling would set the enforcement of another
+        tenant's budget.
 
     **What it tests:**
-      - with ``token_ledger:p:org2:team:t2`` field ``ceiling`` = ``shadow``, a caller of
-        ``org1`` listing team ``t2`` over an exhausted hard org budget still refuses at
-        ``hard``, and the decision carries no ceiling
+      - with ``token_ledger:p:org2:team:t2`` field ``ceiling`` = ``hard``, a caller of
+        ``org1`` listing team ``t2`` over an exhausted soft org budget still refuses at
+        ``soft``, and the decision carries no ceiling
 
     Args:
         redis_client: A ``decode_responses`` async client on the session's Redis.
@@ -457,16 +457,16 @@ async def test_a_team_of_another_org_caps_nothing(redis_client: Redis) -> None:
     foreign = "token_ledger:p:org2:team:t2"
     try:
         _ = await redis_client.hset(
-            limits, mapping={"tokens": "0", "enforcement": "hard"}
+            limits, mapping={"tokens": "0", "enforcement": "soft"}
         )
-        _ = await redis_client.hset(foreign, "ceiling", "shadow")
+        _ = await redis_client.hset(foreign, "ceiling", "hard")
         decision = await ledger.check_budget(scope)
     finally:
         _ = await redis_client.delete(limits, foreign)
 
     assert (decision.allowed, decision.enforcement, decision.ceiling) == (
         False,
-        Enforcement.HARD,
+        Enforcement.SOFT,
         None,
     )
 

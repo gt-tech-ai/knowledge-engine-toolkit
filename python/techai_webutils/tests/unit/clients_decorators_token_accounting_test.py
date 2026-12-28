@@ -507,7 +507,7 @@ async def test_per_budget_enforces_the_budget_level_under_a_shadow_policy() -> N
       - a ``SHADOW`` policy serves an exhausted budget stored as ``soft``
       - the same policy with ``per_budget=True`` raises ``QuotaExceededError`` before the
         inner call, records no usage, and records the refusal with enforcement ``soft``
-      - under ``per_budget=True`` a decision a ceiling capped to ``shadow`` is served
+      - under ``per_budget=True`` a budget stored as ``shadow`` is served
     """
     soft_spent = dataclasses.replace(_SPENT, enforcement=Enforcement.SOFT)
 
@@ -542,9 +542,9 @@ async def test_per_budget_enforces_the_budget_level_under_a_shadow_policy() -> N
     refused_inner, refused_ledger = _llm(), _ledger(soft_spent)
     with pytest.raises(QuotaExceededError):
         _ = await wrap(refused_inner, refused_ledger, per_budget=True).complete(_MESSAGES)
-    capped = dataclasses.replace(_SPENT, enforcement=Enforcement.SHADOW)
-    capped_inner = _llm()
-    _ = await wrap(capped_inner, _ledger(capped), per_budget=True).complete(_MESSAGES)
+    shadow = dataclasses.replace(_SPENT, enforcement=Enforcement.SHADOW)
+    shadow_inner = _llm()
+    _ = await wrap(shadow_inner, _ledger(shadow), per_budget=True).complete(_MESSAGES)
 
     cast("MagicMock", cast("AsyncMock", served_inner.complete).assert_awaited_once)()
     cast("MagicMock", cast("AsyncMock", refused_inner.complete).assert_not_awaited)()
@@ -553,7 +553,7 @@ async def test_per_budget_enforces_the_budget_level_under_a_shadow_policy() -> N
         "MagicMock",
         cast("AsyncMock", refused_ledger.record_refusal).assert_awaited_once_with,
     )(_SCOPE, "generate", "budget_exhausted", "", Enforcement.SOFT)
-    cast("MagicMock", cast("AsyncMock", capped_inner.complete).assert_awaited_once)()
+    cast("MagicMock", cast("AsyncMock", shadow_inner.complete).assert_awaited_once)()
 
 
 @pytest.mark.asyncio

@@ -65,6 +65,12 @@ All notable changes to this project are recorded here. The format follows
   scope root sets the key, as `Engine.Resolve` reads it: a stale looser value at an ancestor
   below an unset root no longer lets a looser write through, and the refusal names the zero
   node (the default).
+- Python: `foundation.tokens.policy.cap_enforcement` is `floor_enforcement`, and the Redis
+  ledger's `capped` is `floored`; `effective_enforcement` takes the stricter of the level and the
+  decision's ceiling, and a failed-open decision whose ceiling is stricter than the policy's
+  level takes that level's ledger-error default (a `hard` ceiling fails closed under a `soft`
+  policy, whatever `on_ledger_error` says). `UsageScope.team_ids` now only tightens, so it must
+  list every team of the caller.
 
 ### Deprecated
 
@@ -84,6 +90,10 @@ All notable changes to this project are recorded here. The format follows
   A value looser than the default stored below an unset root used to bind on read although the
   edit check refuses such a write; `Engine.Resolve` now returns the default with an empty
   `Binding` and the zero `Source`.
+- Python: the token ledger floors each decision at the strictest enforcement ceiling over the
+  scope's nodes (`hard > soft > shadow`); a lower node can only tighten. The fold picked the
+  loosest ceiling and capped the decision at it, so one node set to `shadow` served the
+  exhausted budgets above it. The stored `ceiling` field and its values are unchanged.
 
 ## [0.0.121] - 2026-12-27
 

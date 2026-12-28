@@ -34,12 +34,14 @@ workspace and user (``team:<id>``, ``workspace:<id>``, ``user:<id>``):
   owner. ``check_budget`` reads it in the limits pipeline and ``admit`` on a refusal, on
   the scope's nodes and on a team node for every team in ``UsageScope.team_ids`` (the
   caller is bound by each of its teams though only ``team_id`` is charged). The
-  strictest ceiling (``shadow`` < ``soft`` < ``hard``) caps the decision's stored
-  ``enforcement`` after the deciding limit is chosen, so ``binding`` is unchanged, and
-  rides on the decision as ``ceiling``, where the budget policy caps whatever level it
-  applies; a missing or unknown value is no ceiling, ``hard`` caps nothing, and an
-  unreadable ceiling on ``admit`` leaves the refusal uncapped. ``team_ids`` only
-  loosens, so it must come from the caller's own memberships, never request input.
+  strictest ceiling (``shadow`` < ``soft`` < ``hard``: ``hard`` on any node wins)
+  floors the decision's stored ``enforcement`` after the deciding limit is chosen, so
+  ``binding`` is unchanged, and rides on the decision as ``ceiling``, where the budget
+  policy floors whatever level it applies; a lower node can only tighten. A missing or
+  unknown value is no ceiling, ``shadow`` floors nothing, and an unreadable ceiling on
+  ``admit`` leaves the refusal at its own level (it already refuses). ``team_ids`` only
+  tightens, so it must list every one of the caller's own memberships, never request
+  input.
 - **Request counters** — ``<prefix>:r:{org}:{level}:{id}:{minute}``, one ``INCR`` per
   ``admit`` at each node that has an ``rpm``, expiring after 120 s.
 - **Usage stream** — ``TokenLedgerConfig.stream``; one entry per record with the fields
@@ -90,9 +92,9 @@ from techai_webutils.clients.token_ledger.redis.decision import (
     ENFORCEMENT_RANK,
     MICROS,
     Counters,
-    capped,
     cost_field,
     decide,
+    floored,
     parse_enforcement,
     parse_limits,
     standing,
@@ -441,7 +443,7 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
         Args:
             org: The organization.
             nodes: The scope's nodes.
-            ceilings: The nodes whose enforcement ceiling caps the decision.
+            ceilings: The nodes whose enforcement ceiling floors the decision.
 
         Returns:
             Each (node, period) that has a limits hash, with its fields; each one the
@@ -487,7 +489,7 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
 
         Args:
             org: The organization.
-            nodes: The nodes whose enforcement ceiling caps the decision.
+            nodes: The nodes whose enforcement ceiling floors the decision.
 
         Returns:
             The strictest ceiling, or ``None``.
@@ -574,7 +576,7 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
     async def _evaluate(self, scope: UsageScope) -> BudgetDecision:
         """Read the limits, the ceilings and the counters, and decide.
 
-        The decision's enforcement is capped at the strictest ceiling on the scope's
+        The decision's enforcement is floored at the strictest ceiling on the scope's
         nodes and every team in ``team_ids``, after the deciding limit is chosen, so
         ``binding`` is unchanged.
 
@@ -590,7 +592,7 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
             org, scope_nodes(scope), ceiling_nodes(scope)
         )
         decision = await self._judge(org, read, stale)
-        return capped(decision, strictest_ceiling(ceilings))
+        return floored(decision, strictest_ceiling(ceilings))
 
     async def _judge(
         self,
@@ -694,7 +696,7 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
                 enforcement=enforcement,
                 binding=f"{node.key()}:rpm",
             )
-            return await self._cap_refusal(org, scope, refusal)
+            return await self._floor_refusal(org, scope, refusal)
         return BudgetDecision(
             allowed=True,
             reason="within_quota" if limited else "no_limit",
@@ -702,13 +704,13 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
             remaining_cost_usd=None,
         )
 
-    async def _cap_refusal(
+    async def _floor_refusal(
         self, org: str, scope: UsageScope, refusal: BudgetDecision
     ) -> BudgetDecision:
-        """Cap a quota refusal at the scope's strictest ceiling.
+        """Floor a quota refusal at the scope's strictest ceiling.
 
-        A Redis error leaves the refusal uncapped: a ceiling only loosens, so an
-        unreadable one keeps the stricter answer.
+        A Redis error leaves the refusal at its own level: the call is refused either
+        way, and the policy still judges it at that level or stricter.
 
         Args:
             org: The organization.
@@ -716,17 +718,17 @@ class RedisTokenLedger(NoOpAsyncResource, TokenLedger):
             refusal: The quota refusal.
 
         Returns:
-            The capped refusal.
+            The floored refusal.
 
         """
         try:
             ceiling = await self._read_ceilings(org, ceiling_nodes(scope))
         except Exception:
             self._logger.warning(
-                "token ceiling read failed; refusal uncapped", org_id=org, exc_info=True
+                "token ceiling read failed; refusal unfloored", org_id=org, exc_info=True
             )
             return refusal
-        return capped(refusal, ceiling)
+        return floored(refusal, ceiling)
 
     async def _reset_day(self, org: str, node: ScopeNode, period: Period) -> int:
         """Return the reset day stored on ``node``'s monthly limits hash (1 by default).

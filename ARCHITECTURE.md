@@ -267,7 +267,7 @@ collaborator or zero timeout skips its layer; recovery needs none.
   (`shadow` serves and counts `ai_budget_would_exceed_total{org,outcome=served,reason}`; `soft`
   and `hard` count `outcome=refused`, append a zero-token `refusal` entry through
   `TokenLedger.record_refusal(scope, step, reason, binding, enforcement)` (the
-  decision's `soft` or `hard` level, after any ceiling), then reject an
+  decision's `soft` or `hard` level, floored at any ceiling), then reject an
   exhausted budget with `QuotaExceededError` before the inner call (its message names the
   binding limit through `token_ledger.describe_binding`, `workspace w1 (monthly)`, else the
   org); a ledger error — raised, or a
@@ -332,18 +332,21 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `shadow` one; both count `ai_budget_limits_stale_total{org,outcome}`. An exhausted limit at the
   same or a stricter level still wins as `budget_exhausted`.
   Everything else fails open on a Redis error. `usage(scope, period)` totals the scope's deepest node.
-  **Enforcement ceilings cap the level.** The settings owner writes a hash per node,
+  **Enforcement ceilings floor the level.** The settings owner writes a hash per node,
   `<prefix>:p:{org}:{level}:{id}`, field `ceiling` (`shadow`, `soft` or `hard`). `check_budget`
   reads it in the limits pipeline, and `admit` on a refusal, on the scope's nodes plus a team
   node for every team in `UsageScope.team_ids` (a caller is bound by each of its teams though
-  only `team_id` is charged). The strictest ceiling caps the decision's stored `enforcement`
-  after the deciding limit is chosen, stale ones included, so `binding` is unchanged, and rides
-  on the decision as `BudgetDecision.ceiling`: the budget policy (`foundation/tokens/policy`)
-  caps whatever level it applies at it, the policy's own or, under `per_budget`, the
-  budget's, and a refusal records that capped level. A missing or unknown value is no ceiling
-  and `hard` caps nothing. An unreadable ceiling on `admit` leaves the refusal uncapped, the
-  stricter answer. `team_ids` only ever loosens, so the consumer derives it on the server
-  from the authenticated caller's memberships, never from request input.
+  only `team_id` is charged). The strictest ceiling (`hard > soft > shadow`: `hard` on any node
+  wins, so a lower node can only tighten) floors the decision's stored `enforcement` after the
+  deciding limit is chosen, stale ones included, so `binding` is unchanged, and rides on the
+  decision as `BudgetDecision.ceiling`: the budget policy (`foundation/tokens/policy`) floors
+  whatever level it applies at it, the policy's own or, under `per_budget`, the budget's, on
+  every path (a failed-open decision whose ceiling is stricter than the policy takes that
+  level's ledger-error default, so a `hard` ceiling fails closed under a `soft` policy), and a
+  refusal records that floored level. A missing or unknown value is no ceiling and `shadow`
+  floors nothing. An unreadable ceiling on `admit` leaves the refusal at its own level; the
+  call is refused either way. `team_ids` only ever tightens, so the consumer derives it on the
+  server from every one of the authenticated caller's memberships, never from request input.
   The key layout replaced the earlier per-window counters (`TokenLedgerConfig.window` is gone):
   counters start from zero at the first deploy, and the durable ledger's owner rebuilds them.
 - **Python — audit proxy.** `clients/decorators/audit_proxy.AuditProxy` runs the input
@@ -917,7 +920,7 @@ once, so a key that breaks a rule fails at generation or boot with `INVALID_INPU
 `Combine` is the fold alone and `CombineFloored` the floored fold. Python's
 `techai_webutils.foundation.settings.combine` folds the same way (`combine(…, floor=CombineFloor(…))`), under a `CombineSpec` that carries the spec fields the fold reads, for hot-path readers that receive entries a resolver already gathered;
 `testdata/settings/combine_vectors.json` drives both suites. The Redis token ledger's enforcement
-ceiling is one such reader (a `strictest` constraint, order `lower`, over `shadow < soft < hard`).
+ceiling is one such reader (a `strictest` constraint, order `higher`, over `shadow < soft < hard`).
 
 ## Configuration
 
