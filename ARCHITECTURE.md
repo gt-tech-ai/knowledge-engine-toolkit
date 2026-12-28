@@ -1061,6 +1061,16 @@ route's `RouteEntry.BodyField` prefix dropped; kept under `body: "*"`), document
 the logger given with `transport/jsonapi.WithLogger`, and every such failure counts
 `jsonapi_binding_failures_total` (`WithMetrics`).
 
+**A server refuses a route table older than its descriptors.** The JSON:API middleware
+envelopes only the routes its generated table names and passes any other path through, so a
+binary built with a stale table answers a new RPC with raw proto JSON. `transport/jsonapi.CheckRoutes`
+compares the table with the service descriptors the server links and returns one `INTERNAL`
+error naming every missing, stale and extra row; the composition root calls it before
+`Middleware` and refuses to start on it. Its rows come from `foundation/openapi/routes`, the one
+annotation reader, classifier and route walk the generator (`openapi.BuildRouteTable`) and its
+completeness gate also use, so the check and the generator cannot disagree. That package links
+only the protobuf runtime: a server that checks its routes does not carry the OpenAPI converter.
+
 ## Logging
 
 A logger emits one of two schemas. **v1**, the original output, is the default, so a consumer

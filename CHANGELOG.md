@@ -26,6 +26,18 @@ All notable changes to this project are recorded here. The format follows
   `gen_ai.response.model` and `gen_ai.usage.{input,output}_tokens`); `llm.ProviderStub`,
   `ProviderOllama`, `ProviderBedrock` and `OperationChat` name the values. `tracer.Annotate` sets
   attributes on the span active in a context.
+- Go: `jsonapi.CheckRoutes(cfg, services...)` compares a server's JSON:API route table with the
+  service descriptors it serves and returns one `INTERNAL` error listing every missing, stale and
+  extra row; a composition root calls it before `Middleware` and refuses to start on it, since a
+  table older than its descriptors passes the new routes' raw bodies through.
+  `routes.Of(services...)` derives the rows the generator would emit from linked
+  descriptors.
+- Go: `foundation/openapi/routes`, the annotation reader, classifier and route walk the
+  generator, its completeness gate and the route check share. It links only the protobuf
+  runtime, so a server that checks its routes does not link the OpenAPI converter or
+  `go/format`. `openapi.Role`, `Binding`, `Classify`, `RouteEntry` and `Violation` are now
+  aliases of its types, and `BuildRouteTable` and `CheckCompleteness` call its `Build` and
+  `CheckCompleteness`; their behavior is unchanged.
 
 ### Changed
 

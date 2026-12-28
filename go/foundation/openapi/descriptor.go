@@ -7,15 +7,12 @@ import (
 	"slices"
 	"strings"
 
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
-	"google.golang.org/protobuf/types/descriptorpb"
-	"google.golang.org/protobuf/types/dynamicpb"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/apperr"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/openapi/routes"
 )
 
 // BuildDescriptorSet runs `buf build -o -` in protoDir and returns the marshaled
@@ -37,61 +34,6 @@ func BuildDescriptorSet(
 	return res.Stdout, nil
 }
 
-// Full names of the JSON:API annotation extensions declared in
-// contracts/proto/jsonapi/v1/annotations.proto. These are the converter's only
-// hard-coded contract knowledge — the generic annotation vocabulary, not any
-// per-service API data.
-const (
-	// jsonAPIServiceExtension is the full name of the file-level
-	// jsonapi.v1.service option, read from readServiceOption.
-	jsonAPIServiceExtension = "jsonapi.v1.service"
-	// jsonAPIResourceExtension is the full name of the message-level
-	// jsonapi.v1.resource option, read from readResourceOption.
-	jsonAPIResourceExtension = "jsonapi.v1.resource"
-	// jsonAPIOperationExtension is the full name of the method-level
-	// jsonapi.v1.operation option, read from readOperationOption.
-	jsonAPIOperationExtension = "jsonapi.v1.operation"
-)
-
-// loadDescriptorTypes unmarshals a marshaled FileDescriptorSet, builds its file
-// registry, and returns that registry alongside a Types resolver populated with
-// every file's extension definitions (resolved dynamically via dynamicpb). It is
-// the shared front half of readServiceConfigs and BuildRouteTable: both need the
-// jsonapi.v1 extensions resolved from the descriptor set's OWN definitions so the
-// converter never links the generated Go stubs and stays repo-agnostic.
-func loadDescriptorTypes(
-	fdsBytes []byte,
-) (*protoregistry.Files, *protoregistry.Types, error) {
-	var fds descriptorpb.FileDescriptorSet
-
-	err := proto.Unmarshal(fdsBytes, &fds)
-	if err != nil {
-		return nil, nil, apperr.Wrap(
-			err,
-			apperr.CodeInternal,
-			"unmarshal descriptor set",
-		)
-	}
-
-	files, err := protodesc.NewFiles(&fds)
-	if err != nil {
-		return nil, nil, apperr.Wrap(err, apperr.CodeInternal, "build file registry")
-	}
-
-	types := &protoregistry.Types{}
-
-	files.RangeFiles(func(fd protoreflect.FileDescriptor) bool {
-		exts := fd.Extensions()
-		for i := range exts.Len() {
-			_ = types.RegisterExtension(dynamicpb.NewExtensionType(exts.Get(i)))
-		}
-
-		return true
-	})
-
-	return files, types, nil
-}
-
 // readServiceConfigs derives the per-service JSON:API config from the
 // jsonapi.v1 annotations carried in a marshaled FileDescriptorSet (produced by
 // `buf build -o <file>`). It is the single-source-of-truth replacement for the
@@ -110,20 +52,20 @@ func loadDescriptorTypes(
 func readServiceConfigs(
 	fdsBytes []byte,
 ) (configs map[string]serviceConfig, pkgToService map[string]string, err error) {
-	files, types, err := loadDescriptorTypes(fdsBytes)
+	files, types, err := routes.LoadDescriptorSet(fdsBytes)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	svcExt, _ := types.FindExtensionByName(jsonAPIServiceExtension)
-	resExt, _ := types.FindExtensionByName(jsonAPIResourceExtension)
+	svcExt, _ := types.FindExtensionByName(routes.ServiceExtension)
+	resExt, _ := types.FindExtensionByName(routes.ResourceExtension)
 
 	if svcExt == nil || resExt == nil {
 		return nil, nil, apperr.New(
 			apperr.CodeInvalidInput,
 			fmt.Sprintf(
 				"descriptor set is missing the %s / %s extension definitions",
-				jsonAPIServiceExtension, jsonAPIResourceExtension,
+				routes.ServiceExtension, routes.ResourceExtension,
 			),
 		)
 	}
@@ -184,7 +126,7 @@ type configCollector struct {
 // addFile folds one file into the collected configs; a file without the service
 // option is outside the JSON:API surface and contributes nothing.
 func (c *configCollector) addFile(fileDescriptor protoreflect.FileDescriptor) error {
-	svc, ok, err := readServiceOption(fileDescriptor, c.svcExt, c.types)
+	svc, ok, err := routes.ReadService(fileDescriptor, c.svcExt, c.types)
 	if err != nil {
 		return apperr.Wrap(err, apperr.CodeInternal, fileDescriptor.Path())
 	}
@@ -193,7 +135,7 @@ func (c *configCollector) addFile(fileDescriptor protoreflect.FileDescriptor) er
 		return nil
 	}
 
-	err = c.claimPackage(path.Dir(fileDescriptor.Path()), svc.name)
+	err = c.claimPackage(path.Dir(fileDescriptor.Path()), svc.Name)
 	if err != nil {
 		return err
 	}
@@ -203,12 +145,12 @@ func (c *configCollector) addFile(fileDescriptor protoreflect.FileDescriptor) er
 		return err
 	}
 
-	err = c.mergeFileResources(fileDescriptor, svc.name, cfg.resources)
+	err = c.mergeFileResources(fileDescriptor, svc.Name, cfg.resources)
 	if err != nil {
 		return err
 	}
 
-	c.configs[svc.name] = cfg
+	c.configs[svc.Name] = cfg
 
 	return nil
 }
@@ -233,22 +175,22 @@ func (c *configCollector) claimPackage(pkgPath, service string) error {
 // serviceEntry returns the service's config, starting one on first sight. Every
 // file mapped to a service must agree on its base path; otherwise the merged
 // spec's server URL would depend on file order.
-func (c *configCollector) serviceEntry(svc serviceOpt) (serviceConfig, error) {
-	cfg, exists := c.configs[svc.name]
+func (c *configCollector) serviceEntry(svc routes.Service) (serviceConfig, error) {
+	cfg, exists := c.configs[svc.Name]
 	if !exists {
 		return serviceConfig{
-			service:   svc.name,
-			basePath:  svc.basePath,
+			service:   svc.Name,
+			basePath:  svc.BasePath,
 			resources: map[string]resourceConfig{},
 		}, nil
 	}
 
-	if cfg.basePath != svc.basePath {
+	if cfg.basePath != svc.BasePath {
 		return serviceConfig{}, apperr.New(
 			apperr.CodeInvalidInput,
 			fmt.Sprintf(
 				"service %q declares conflicting base paths %q and %q",
-				svc.name, cfg.basePath, svc.basePath,
+				svc.Name, cfg.basePath, svc.BasePath,
 			),
 		)
 	}
@@ -351,15 +293,6 @@ type ServiceView struct {
 	BasePath string
 }
 
-// serviceOpt holds the decoded jsonapi.v1.service file option.
-type serviceOpt struct {
-	// name is the JSON:API service name (e.g. "library"), used to group and route
-	// swagger files to their merged per-service spec.
-	name string
-	// basePath is the service's REST base path (e.g. "/v1/library").
-	basePath string
-}
-
 // mergeFileResources merges every (jsonapi.v1.resource)-annotated message in fd into
 // resources (keyed by resource type), failing on a type-less annotation or on keys that
 // conflict with the same type declared elsewhere in the service.
@@ -388,17 +321,20 @@ func (c *configCollector) mergeMessageResource(
 	svcName string,
 	resources map[string]resourceConfig,
 ) error {
-	currentResourceConfig, found, err := readResourceOption(
-		messageDescriptor,
-		c.resExt,
-		c.types,
-	)
+	resource, found, err := routes.ReadResource(messageDescriptor, c.resExt, c.types)
 	if err != nil {
 		return apperr.Wrap(err, apperr.CodeInternal, fileDescriptor.Path())
 	}
 
 	if !found {
 		return nil
+	}
+
+	currentResourceConfig := resourceConfig{
+		resourceType:  resource.Type,
+		singleKey:     resource.SingleKey,
+		collectionKey: resource.CollectionKey,
+		paginationKey: resource.PaginationKey,
 	}
 
 	if currentResourceConfig.resourceType == "" {
@@ -427,125 +363,6 @@ func (c *configCollector) mergeMessageResource(
 	resources[currentResourceConfig.resourceType] = merged
 
 	return nil
-}
-
-// readServiceOption decodes the jsonapi.v1.service file option, if present.
-func readServiceOption(
-	fd protoreflect.FileDescriptor,
-	ext protoreflect.ExtensionType,
-	types *protoregistry.Types,
-) (serviceOpt, bool, error) {
-	msg, ok, err := extensionMessage(fd.Options(), ext, types)
-	if err != nil || !ok {
-		return serviceOpt{}, false, err
-	}
-
-	return serviceOpt{
-		name:     stringField(msg, "name"),
-		basePath: stringField(msg, "base_path"),
-	}, true, nil
-}
-
-// readResourceOption decodes the jsonapi.v1.resource message option, if present.
-func readResourceOption(
-	md protoreflect.MessageDescriptor,
-	ext protoreflect.ExtensionType,
-	types *protoregistry.Types,
-) (resourceConfig, bool, error) {
-	msg, ok, err := extensionMessage(md.Options(), ext, types)
-	if err != nil || !ok {
-		return resourceConfig{}, false, err
-	}
-
-	return resourceConfig{
-		resourceType:  stringField(msg, "type"),
-		singleKey:     stringField(msg, "single_key"),
-		collectionKey: stringField(msg, "collection_key"),
-		paginationKey: stringField(msg, "pagination_key"),
-	}, true, nil
-}
-
-// readOperationOption decodes the jsonapi.v1.operation METHOD option, if present,
-// and returns its `action` marker. Unlike readResourceOption (a MessageOptions
-// extension read from the response message), this reads a MethodOptions extension
-// from the method's OWN options — reading it from the wrong descriptor would
-// silently default every POST to CREATE-or-error instead of ACTION.
-func readOperationOption(
-	md protoreflect.MethodDescriptor,
-	ext protoreflect.ExtensionType,
-	types *protoregistry.Types,
-) (bool, error) {
-	msg, ok, err := extensionMessage(md.Options(), ext, types)
-	if err != nil || !ok {
-		return false, err
-	}
-
-	return boolField(msg, "action"), nil
-}
-
-// extensionMessage re-decodes an options message against the descriptor set's
-// own type resolver and returns the message-typed extension value if set.
-// protodesc.NewFiles leaves extensions that are absent from the global registry
-// as unknown fields; re-marshaling preserves them and unmarshaling into a
-// dynamic message with the resolver makes them readable. A dynamic message is
-// used (not the concrete *descriptorpb type) because the concrete type does not
-// surface a dynamically-resolved extension via HasExtension.
-func extensionMessage(
-	opts protoreflect.ProtoMessage,
-	ext protoreflect.ExtensionType,
-	types *protoregistry.Types,
-) (protoreflect.Message, bool, error) {
-	if opts == nil {
-		return nil, false, nil
-	}
-
-	raw, err := proto.Marshal(opts)
-	if err != nil {
-		return nil, false, apperr.Wrap(err, apperr.CodeInternal, "marshal options")
-	}
-
-	message := dynamicpb.NewMessage(opts.ProtoReflect().Descriptor())
-
-	var unmarshalOptions proto.UnmarshalOptions
-
-	unmarshalOptions.Resolver = types
-
-	err = unmarshalOptions.Unmarshal(
-		raw,
-		message,
-	)
-	if err != nil {
-		return nil, false, apperr.Wrap(err, apperr.CodeInternal, "decode options")
-	}
-
-	xd := ext.TypeDescriptor()
-	if !message.Has(xd) {
-		return nil, false, nil
-	}
-
-	return message.Get(xd).Message(), true, nil
-}
-
-// stringField reads a string field by its proto (snake_case) name; missing
-// fields read as "".
-func stringField(msg protoreflect.Message, name string) string {
-	fd := msg.Descriptor().Fields().ByName(protoreflect.Name(name))
-	if fd == nil {
-		return ""
-	}
-
-	return msg.Get(fd).String()
-}
-
-// boolField reads a bool field by its proto (snake_case) name; a missing field
-// reads as false.
-func boolField(msg protoreflect.Message, name string) bool {
-	fd := msg.Descriptor().Fields().ByName(protoreflect.Name(name))
-	if fd == nil {
-		return false
-	}
-
-	return msg.Get(fd).Bool()
 }
 
 // mergeResource unions the single/collection/pagination keys of annotations

@@ -2,7 +2,10 @@
 // protoc-gen-openapiv2 into OpenAPI 3 specs with JSON:API envelope schemas. The
 // Swagger 2.0 → OpenAPI 3 conversion is kin-openapi's openapi2conv (convert.go adds
 // the API-key header schemes it is given and keeps each $ref's description and readOnly);
-// the JSON:API envelope, the descriptor reading and the route table are this package's.
+// the JSON:API envelope and the emitted route-table files are this package's. The
+// annotation reading, the classifier and the route walk live in foundation/openapi/routes
+// (re-exported here as Role, Binding, Classify, RouteEntry and Violation), which a server
+// links for its boot-time route check without this converter.
 //
 // The JSON:API envelope semantics (service name, base path, and per-resource
 // single/collection keys) are declared in the proto via the jsonapi.v1
