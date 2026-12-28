@@ -179,7 +179,8 @@ def _traceparent(context: SpanContext) -> str:
         ``00-<trace id>-<span id>-<flags>`` in lower-case hex.
 
     """
-    return f"00-{context.trace_id:032x}-{context.span_id:016x}-{int(context.trace_flags):02x}"
+    flags = int(context.trace_flags)
+    return f"00-{context.trace_id:032x}-{context.span_id:016x}-{flags:02x}"
 
 
 def _vectors() -> list[dict[str, object]]:
