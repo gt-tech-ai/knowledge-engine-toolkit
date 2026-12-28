@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- Python: the previous conversation baggage members are no longer read (`LEGACY_BAGGAGE_*`).
+
+## [0.0.122] - 2026-12-28
+
 ### Added
 
 - Go: `settings.CombineFloored` and `settings.Floor`, and Python: `CombineFloor` and
