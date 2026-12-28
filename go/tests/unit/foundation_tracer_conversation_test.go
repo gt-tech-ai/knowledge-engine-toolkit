@@ -2,6 +2,9 @@ package unit_test
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -21,8 +24,8 @@ const prevTraceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
 // carried as the three W3C baggage members every downstream service reads.
 //
 // Why this test is important:
-//   - The Python services read exactly vv.conversation.id, vv.turn.index and
-//     vv.prev.traceparent; a renamed or mis-encoded member silently unthreads
+//   - The Python reader reads exactly conversation.id, turn.index and
+//     turn.prev_traceparent; a renamed or mis-encoded member silently unthreads
 //     every downstream span of the conversation
 //
 // What it tests:
@@ -45,9 +48,9 @@ func TestInjectConversation_SetsBaggageKeys(t *testing.T) {
 	)
 	bag := baggage.FromContext(ctx)
 
-	assert.Equal(t, "conv_42", bag.Member("vv.conversation.id").Value())
-	assert.Equal(t, "3", bag.Member("vv.turn.index").Value())
-	assert.Equal(t, prevTraceparent, bag.Member("vv.prev.traceparent").Value())
+	assert.Equal(t, "conv_42", bag.Member("conversation.id").Value())
+	assert.Equal(t, "3", bag.Member("turn.index").Value())
+	assert.Equal(t, prevTraceparent, bag.Member("turn.prev_traceparent").Value())
 
 	untouched := tracer.InjectConversation(
 		context.Background(),
@@ -147,3 +150,98 @@ const (
 	// wantAttributesLen is the expected attributes len.
 	wantAttributesLen = 2
 )
+
+// conversationExpect is the conversation a vector's carrier reads as.
+type conversationExpect struct {
+	// Prev is the previous turn's traceparent; nil on the first turn.
+	Prev *string `json:"prev"`
+
+	// ConversationID is the conversation id.
+	ConversationID string `json:"conversation_id"`
+
+	// TurnIndex is the turn's 0-based index.
+	TurnIndex int `json:"turn_index"`
+}
+
+// conversationVector is one row of testdata/tracer/conversation_vectors.json: a baggage
+// carrier and the conversation the reader reads from it.
+type conversationVector struct {
+	// Members are the carrier's baggage members.
+	Members map[string]string `json:"members"`
+
+	// Expect is the conversation read from Members; nil reads no conversation.
+	Expect *conversationExpect `json:"expect"`
+
+	// Name labels the row.
+	Name string `json:"name"`
+
+	// Written marks a row whose Members are exactly what the writer sends for Expect.
+	Written bool `json:"written"`
+}
+
+// TestConversation_WritesTheNewMembers tests that InjectConversation writes exactly the
+// members the shared vectors say a writer sends.
+//
+// Why this test is important:
+//   - The Go writer and the Python reader meet only on the wire; the vectors file is the
+//     one contract both suites read, so a writer that drifts to other member names fails
+//     here instead of silently unthreading conversations.
+//
+// What it tests:
+//   - For every row marked written, injecting its expected conversation sets exactly
+//     its members (conversation.id, turn.index and, with a previous turn,
+//     turn.prev_traceparent) and no other member.
+func TestConversation_WritesTheNewMembers(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile(filepath.Join(
+		textDotDot,
+		textDotDot,
+		textDotDot,
+		"testdata",
+		"tracer",
+		"conversation_vectors.json",
+	))
+	require.NoError(t, err)
+
+	var vectors []conversationVector
+
+	require.NoError(t, json.Unmarshal(raw, &vectors))
+
+	written := 0
+
+	for _, vector := range vectors {
+		if !vector.Written {
+			continue
+		}
+
+		written++
+
+		require.NotNil(t, vector.Expect, vector.Name)
+
+		conversation := tracer.Conversation{
+			ID:        vector.Expect.ConversationID,
+			TurnIndex: vector.Expect.TurnIndex,
+			Prev:      trace.SpanContext{},
+		}
+		if vector.Expect.Prev != nil {
+			prev, ok := tracer.ParseTraceparent(*vector.Expect.Prev)
+			require.True(t, ok, vector.Name)
+
+			conversation.Prev = prev
+		}
+
+		bag := baggage.FromContext(
+			tracer.InjectConversation(context.Background(), &conversation),
+		)
+
+		got := map[string]string{}
+		for _, member := range bag.Members() {
+			got[member.Key()] = member.Value()
+		}
+
+		assert.Equal(t, vector.Members, got, vector.Name)
+	}
+
+	assert.Positive(t, written)
+}

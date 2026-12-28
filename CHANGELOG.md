@@ -17,13 +17,38 @@ All notable changes to this project are recorded here. The format follows
   config aspect, on every path (a child that raises, one that leaves the case ungraded, a nested
   composite), so a caller can tell two children of one kind apart without re-reading the config.
   `grader` still names the kind; outside a composite's components `aspect` is empty.
+- Python: `AiSpanEnricher` stamps `gen_ai.operation.name` (`chat`) and `gen_ai.provider.name` when
+  a model call starts, so a call that raises still carries them, and `gen_ai.response.finish_reasons`
+  (a one-item list) when it ends. `GEN_AI_PROVIDER_BY_CLASS`, `GEN_AI_PROVIDER_UNKNOWN` and
+  `GEN_AI_OPERATION_CHAT` name the values.
+- Go: every `clients/llm` kind stamps the OpenTelemetry GenAI attributes on the client tier's span
+  (`gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, and on success
+  `gen_ai.response.model` and `gen_ai.usage.{input,output}_tokens`); `llm.ProviderStub`,
+  `ProviderOllama`, `ProviderBedrock` and `OperationChat` name the values. `tracer.Annotate` sets
+  attributes on the span active in a context.
 
 ### Changed
 
+- Go and Python: the conversation baggage members are `conversation.id`, `turn.index` and
+  `turn.prev_traceparent` (the first two named as the span attributes they become).
+  `InjectConversation` writes only these; `BaggageConversationID`, `BaggageTurnIndex`,
+  `BaggagePrevTraceparent` (Go) and `BAGGAGE_*` (Python) carry the new values.
 - Go: `Engine.CheckValue` judges a tighten-only write against the registry default unless a
   scope root sets the key, as `Engine.Resolve` reads it: a stale looser value at an ancestor
   below an unset root no longer lets a looser write through, and the refusal names the zero
   node (the default).
+
+### Deprecated
+
+- Python: `extract_conversation` also reads the previous members `vv.conversation.id`,
+  `vv.turn.index` and `vv.prev.traceparent` (`LEGACY_BAGGAGE_*`) when `conversation.id` is
+  absent. They stop being read in the next release; writers must send the new members.
+
+### Removed
+
+- Python: `gen_ai.system` and `gen_ai.response.finish_reason` are no longer set on model spans
+  (use `gen_ai.provider.name` and `gen_ai.response.finish_reasons`), and
+  `GEN_AI_SYSTEM_BY_PROVIDER` is gone (use `GEN_AI_PROVIDER_BY_CLASS`).
 
 ### Fixed
 

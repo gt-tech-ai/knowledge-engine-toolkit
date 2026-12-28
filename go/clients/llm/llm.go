@@ -1,6 +1,13 @@
 // Package llm builds the LLMClient from config: the stub (the default, no I/O), Ollama's
 // chat API or the Amazon Bedrock Converse API, run through the client tier (Decorate).
 // The concrete backends live in the stub/, ollama/ and bedrock/ subpackages.
+//
+// Every kind is built with a GenAI span enricher inside the client tier, so the tier's
+// span for each call carries the OpenTelemetry GenAI attributes: gen_ai.operation.name
+// (OperationChat) and gen_ai.provider.name (ProviderStub, ProviderOllama,
+// ProviderBedrock) and gen_ai.request.model from the call's start, so a failed call
+// carries them too, then gen_ai.response.model and gen_ai.usage.input_tokens and
+// gen_ai.usage.output_tokens on success. The deprecated gen_ai.system is not set.
 package llm
 
 import (
@@ -93,8 +100,8 @@ func kinds() client.Kinds[Config, Deps, interfaces.LLMClient] {
 		Default:  KindStub,
 		Decorate: Decorate,
 		Backends: map[client.Kind]client.Backend[Config, Deps, interfaces.LLMClient]{
-			KindStub: func(context.Context, Config, Deps) (interfaces.LLMClient, error) {
-				return stub.New(), nil
+			KindStub: func(_ context.Context, cfg Config, _ Deps) (interfaces.LLMClient, error) {
+				return withGenAI(stub.New(), ProviderStub, cfg.Model), nil
 			},
 			KindOllama:  client.RefConfig(newOllama),
 			KindBedrock: client.RefConfig(newBedrock),
@@ -121,7 +128,9 @@ func newOllama(_ context.Context, cfg *Config, deps Deps) (interfaces.LLMClient,
 		}
 	}
 
-	return ollama.New(doer, cfg.Ollama.BaseURL, cfg.Model, cfg.Ollama.ContextTokens), nil
+	backend := ollama.New(doer, cfg.Ollama.BaseURL, cfg.Model, cfg.Ollama.ContextTokens)
+
+	return withGenAI(backend, ProviderOllama, cfg.Model), nil
 }
 
 // newBedrock builds the Bedrock backend over Deps.Converse; it needs one.
@@ -131,7 +140,11 @@ func newBedrock(_ context.Context, cfg *Config, deps Deps) (interfaces.LLMClient
 			"llm: the bedrock kind needs a Converse client (Deps.Converse)")
 	}
 
-	return bedrock.New(deps.Converse, cfg.Model), nil
+	return withGenAI(
+		bedrock.New(deps.Converse, cfg.Model),
+		ProviderBedrock,
+		cfg.Model,
+	), nil
 }
 
 // NewFromConfig builds the client cfg.Kind selects and runs it through the client tier.

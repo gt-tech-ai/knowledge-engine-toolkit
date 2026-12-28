@@ -39,7 +39,10 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, cast, final
 
-from techai_webutils.clients.decorators.ai_enricher import GEN_AI_SYSTEM_BY_PROVIDER
+from techai_webutils.clients.decorators.ai_enricher import (
+    GEN_AI_PROVIDER_BY_CLASS,
+    GEN_AI_PROVIDER_UNKNOWN,
+)
 from techai_webutils.core.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.audit import AuditRecord
 from techai_webutils.core.interfaces.llm import LLMMessage, LLMResponse, StreamUsage
@@ -234,7 +237,9 @@ class AuditProxy:
         self._context = options.record_context
         self._clock = options.clock
         served = getattr(inner, "wrapped_provider", inner)
-        self._provider = GEN_AI_SYSTEM_BY_PROVIDER.get(type(served).__name__, "unknown")
+        self._provider = GEN_AI_PROVIDER_BY_CLASS.get(
+            type(served).__name__, GEN_AI_PROVIDER_UNKNOWN
+        )
         self._logger = get_logger("audit_proxy")
         self._failures: MetricCounter | None = None
         if options.metrics is not None:

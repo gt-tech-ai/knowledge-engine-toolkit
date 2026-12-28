@@ -396,13 +396,24 @@ collaborator or zero timeout skips its layer; recovery needs none.
   replica; a Redis error is `UNAVAILABLE` for the caller's policy). Through `allow_key`,
   `max_per_window` 0 is unlimited; `InMemoryRateLimiter.allow` keeps 0 as "allow nothing".
 - **Python — GenAI span enrichment.** `clients/decorators/ai_enricher.AiSpanEnricher` wraps an
-  `LLMProvider` or `RetrievalEngine` and stamps the span already current (the step's) with
-  `gen_ai.system`, `gen_ai.step`, `gen_ai.request.model` (the model asked for),
-  `gen_ai.response.model` (the model that served the call), `gen_ai.usage.{input,output}_tokens`,
-  `gen_ai.response.finish_reason`, or `retrieval.{top_k,result_count,document_ids}`; it opens no span.
+  `LLMProvider` or `RetrievalEngine` and stamps the span already current (the step's) with the
+  OpenTelemetry GenAI attributes: at a model call's start `gen_ai.operation.name` (`chat`) and
+  `gen_ai.provider.name` (`GEN_AI_PROVIDER_BY_CLASS`: `aws.bedrock`, `ollama`, `stub`, else
+  `unknown`), so a call that raises still carries them; when it finishes `gen_ai.step`,
+  `gen_ai.request.model` (the model asked for), `gen_ai.response.model` (the model that served
+  the call), `gen_ai.usage.{input,output}_tokens` and `gen_ai.response.finish_reasons` (a list);
+  or `retrieval.{top_k,result_count,document_ids}`. The deprecated `gen_ai.system` and the
+  singular `gen_ai.response.finish_reason` are not emitted. It opens no span.
   Both `stream` and `stream_with_usage` are wrapped (the latter re-yields its trailing
-  `StreamUsage`). Around a `FallbackLlmProvider`, `gen_ai.system` names the fallback, not the member
-  that served; wrap each member in its own enricher to attribute it.
+  `StreamUsage`). Around a `FallbackLlmProvider`, `gen_ai.provider.name` names the fallback, not
+  the member that served; wrap each member in its own enricher to attribute it.
+- **Go — GenAI span enrichment.** Every `clients/llm` kind is built with an enricher inside the
+  client tier, so the tier's span for a `Complete` carries `gen_ai.operation.name` (`chat`),
+  `gen_ai.provider.name` (`llm.ProviderStub`, `ProviderOllama`, `ProviderBedrock`) and
+  `gen_ai.request.model` from the call's start, then `gen_ai.response.model` and
+  `gen_ai.usage.{input,output}_tokens` on success (`types.Completion` carries no finish reason).
+  It stamps through `foundation/tracer.Annotate`, which sets attributes on the span active in a
+  context and does nothing without one.
   Optional content capture records `gen_ai.content.{prompt,completion}` events, PII-redacted by
   `foundation/logger/redact.redact_pii` (the Go `RedactPII` port; both suites read
   `testdata/redact_vectors.json`) and capped at 4 KiB. With an injected `MetricsProvider` it emits
@@ -597,8 +608,12 @@ and `name` (the component or primitive) first, then its own labels.
 
 A multi-turn conversation is one trace per turn, grouped by id and linked turn to turn. The edge
 that owns the conversation puts three W3C baggage members on each turn (Go
-`foundation/tracer.InjectConversation`): `vv.conversation.id` (opaque, `^[A-Za-z0-9_-]{1,64}$`),
-`vv.turn.index` (0-based) and `vv.prev.traceparent` (the previous turn's root span). The turn's
+`foundation/tracer.InjectConversation`): `conversation.id` (opaque, `^[A-Za-z0-9_-]{1,64}$`),
+`turn.index` (0-based) and `turn.prev_traceparent` (the previous turn's root span); the first
+two are named as the span attributes they become. For one release the Python reader also reads
+the previous member names (`LEGACY_BAGGAGE_*`) when `conversation.id` is absent, choosing one set
+by that presence and never mixing the two; the writer sends only the new names, and
+`testdata/tracer/conversation_vectors.json` pins writer and reader together. The turn's
 root span carries the attributes `conversation.id` and `turn.index` and one span link to the
 previous root (Go `ConversationStartOptions`; Python `foundation/tracer/conversation`:
 `extract_conversation`, `stamp_conversation`, `conversation_links`). A missing or malformed id or
@@ -2136,7 +2151,8 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   `current_route_decision()`) and `clients/model_gateway` (`passthrough` wraps one provider built
   by the required, injected `provider_factory`, e.g. `clients.llm.new_llm_from_config`; `routed` filters, plans and executes over a model catalog).
   `resolve` is async because planning may consult a classifier or a remote planner.
-  `AiSpanEnricher` keys `gen_ai.system` on a gateway's `wrapped_provider`.
+  `AiSpanEnricher` keys `gen_ai.provider.name` on a gateway's `wrapped_provider`, so a routed
+  call is labelled by the provider the gateway wraps.
 - **Routing:** `core/types/routing.py` (capabilities, endpoint refs, routes, `RoutingPolicy`,
   plans) and `core/interfaces/routing.py` (`RouteClassifier`, `CandidateRanker`, `RoutePlanner`,
   `RoutingPolicyStore`, `CommittedPolicyStore`, `RouteDecisionSink`).
