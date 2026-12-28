@@ -285,12 +285,12 @@ def _llm_judge(
     if rubric not in set(rubrics):
         msg = f"unknown llm_judge rubric: {rubric!r}"
         raise AppError(ErrorCode.INVALID_INPUT, msg)
+    built_in: dict[JudgeRubric, Callable[[], JudgePrompt]] = {
+        rubrics.REFERENCE: lambda: prompt_cls(needs_reference=True),
+        rubrics.GROUNDED: prompt_cls.grounded,
+    }
     if prompt is None:
-        prompt = (
-            prompt_cls.grounded()
-            if rubric == rubrics.GROUNDED
-            else prompt_cls(needs_reference=True)
-        )
+        prompt = built_in[rubrics(rubric)]()
     return grader_cls(llm, prompt, pass_score)
 
 
