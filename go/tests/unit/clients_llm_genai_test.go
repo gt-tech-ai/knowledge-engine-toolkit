@@ -8,11 +8,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.uber.org/mock/gomock"
 
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/clients/llm"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/core/interfaces"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/foundation/decorate"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/stdx"
+	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/fixtures"
 	"github.com/gt-tech-ai/knowledge-engine-toolkit/go/tests/mocks"
 )
 
@@ -109,4 +112,68 @@ func TestLLM_GenAIStampsTheModelSpan(t *testing.T) {
 	assert.Equal(t, llmModel, attrs["gen_ai.request.model"].AsString())
 	assert.NotContains(t, attrs, attribute.Key("gen_ai.response.model"))
 	assert.NotContains(t, attrs, attribute.Key("gen_ai.system"))
+}
+
+// genAITierTracer is a mocked tier tracer whose Start opens a span of provider under
+// the name the tier gives it; the returned span's End ends that SDK span.
+func genAITierTracer(
+	ctrl *gomock.Controller, provider *sdktrace.TracerProvider,
+) *mocks.MockTracer {
+	tier := mocks.NewMockTracer(ctrl)
+
+	tier.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(
+			ctx context.Context, name string, _ ...interfaces.SpanOption,
+		) (context.Context, interfaces.Span) {
+			ctx, opened := provider.Tracer("tier").Start(ctx, name)
+			span := mocks.NewMockSpan(ctrl)
+
+			span.EXPECT().SetAttribute(gomock.Any(), gomock.Any()).AnyTimes()
+			span.EXPECT().RecordError(gomock.Any()).AnyTimes()
+			span.EXPECT().SetStatus(gomock.Any(), gomock.Any()).AnyTimes()
+			span.EXPECT().End().Do(func() { opened.End() })
+
+			return ctx, span
+		})
+
+	return tier
+}
+
+// TestLLM_GenAIStampsTheTiersSpan tests that the enricher stamps the span the client
+// tier opens for the call.
+//
+// Why this test is important:
+//   - The enricher opens no span and sits inside the tier; built outside it, it would
+//     stamp the caller's span, and the tier's "<name>.complete" span that trace
+//     explorers group model calls by would carry no provider or model.
+//
+// What it tests:
+//   - A stub client whose tier tracer opens a recorded SDK span records one span,
+//     "llm.complete", carrying gen_ai.provider.name "stub" and gen_ai.operation.name
+//     "chat".
+func TestLLM_GenAIStampsTheTiersSpan(t *testing.T) {
+	t.Parallel()
+
+	provider, recorder := recordingProvider(t)
+	tier := genAITierTracer(gomock.NewController(t), provider)
+	stubCfg := llm.DefaultConfig()
+	deps := llmDeps(func(row *llm.Deps) {
+		row.Decorations = decorate.Fixed(fixtures.BuildRef(func(dec *decorate.Deps) {
+			dec.Tracer = tier
+		}))
+	})
+
+	client, err := llm.NewFromConfig(t.Context(), &stubCfg, deps)
+	require.NoError(t, err)
+
+	_, err = client.Complete(t.Context(), llmRequest())
+	require.NoError(t, err)
+
+	ended := recorder.Ended()
+	require.Len(t, ended, 1)
+	assert.Equal(t, "llm.complete", ended[0].Name())
+
+	attrs := spanAttributes(ended[0])
+	assert.Equal(t, llm.ProviderStub, attrs["gen_ai.provider.name"].AsString())
+	assert.Equal(t, llm.OperationChat, attrs["gen_ai.operation.name"].AsString())
 }

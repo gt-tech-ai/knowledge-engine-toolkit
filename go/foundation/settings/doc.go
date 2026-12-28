@@ -50,6 +50,9 @@
 // only for stale data: a value CheckValue admits below an unset root is already at
 // least as strict as the default, because CheckValue judges a write against the same
 // floor. With two axes whose roots differ, a value at either root turns the floor off.
+// A tighten-only ancestor key needs an empty default, or its floor would bind below
+// every unset root and only a root could set it; NewRegistry refuses one that has
+// another.
 //
 // Combine is the fold alone and CombineFloored the floored fold; the Python package
 // techai_webutils.foundation.settings folds the same way, and

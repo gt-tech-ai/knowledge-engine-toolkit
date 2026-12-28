@@ -128,10 +128,12 @@ class LlmJudgeGrader(Grader):
 
         Returns:
             A not-graded verdict under a rubric that needs sources (logged once at
-            warning), else a failing grade.
+            warning), else a failing grade. The not-graded rationale names the code
+            only: the provider's message or the raw reply can echo the sources, which
+            are tenant text, and the rationale is stored.
 
         """
         if not self._prompt.needs_sources:
             return _failed(error, detail)
         logger.warning("llm judge could not grade", extra={"error_code": str(error.code)})
-        return GradeResult.abstain(NAME, f"judge failed ({error.code}): {detail}")
+        return GradeResult.abstain(NAME, f"judge failed ({error.code})")

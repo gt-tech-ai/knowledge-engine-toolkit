@@ -11,9 +11,9 @@ On the wrapped method (``answer`` by default) it:
    given the call's arguments; ``fixed_sample_rate(sample_rate)`` when none is set),
    clamped to ``[0, 1]``, and with that probability schedules one background grade
    (``asyncio.create_task``), unless ``max_inflight`` grades are already running, when the
-   sample is dropped and counted. A provider that raises or returns NaN samples nothing
-   (fails closed), is counted in ``eval_online_rate_errors_total`` and is logged
-   ``online eval rate failed`` with its code once per run of failures;
+   sample is dropped and counted. A provider that raises or returns NaN or an infinity
+   samples nothing (fails closed), is counted in ``eval_online_rate_errors_total`` and is
+   logged ``online eval rate failed`` with its code once per run of failures;
 3. in that task, under the span ``eval.online.grade``, asks the injected ``capture`` what
    the call is graded as (``None`` or no org skips it), grades it, records an
    ``OnlineEvalSample`` (tenant labels, trace id and grade; never content) through the
@@ -201,7 +201,11 @@ class EvalSamplingProxy:
         self._fact_errors: MetricCounter | None = None
         self._gauge: MetricGauge | None = None
         self._rate_errors: MetricCounter | None = None
-        self._rate_of = options.rate or fixed_sample_rate(options.sample_rate)
+        self._rate_of = (
+            options.rate
+            if options.rate is not None
+            else fixed_sample_rate(options.sample_rate)
+        )
         self._rate_failing = False
         if options.metrics is not None:
             self._samples = options.metrics.counter(
@@ -277,9 +281,9 @@ class EvalSamplingProxy:
     def _rate(self, args: tuple[object, ...], kwargs: dict[str, object]) -> float:
         """Return this call's sample rate, clamped to ``[0, 1]``; 0.0 when it fails.
 
-        A provider that raises an ``Exception`` or returns NaN is counted in
-        ``eval_online_rate_errors_total`` and logged at warning with its code on the first
-        failure after a success, so a broken provider cannot flood the log. A
+        A provider that raises an ``Exception`` or returns NaN or an infinity is counted
+        in ``eval_online_rate_errors_total`` and logged at warning with its code on the
+        first failure after a success, so a broken provider cannot flood the log. A
         non-``Exception`` (cancellation) propagates.
 
         Args:
@@ -299,7 +303,7 @@ class EvalSamplingProxy:
                     "online eval rate failed", error_code=str(code), exc_info=True
                 )
             return self._rate_failed()
-        if math.isnan(value):
+        if not math.isfinite(value):
             if not self._rate_failing:
                 self._logger.warning(
                     "online eval rate failed", error_code=str(ErrorCode.INVALID_INPUT)

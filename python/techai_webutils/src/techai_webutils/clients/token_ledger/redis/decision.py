@@ -4,6 +4,8 @@ Pure functions over a ledger's reads: ``Counters`` is one counter hash (tokens, 
 per price basis), a ``Limit`` one limits hash that caps tokens or cost, a ``Standing``
 what is left of it, and ``decide`` picks the most restrictive; ``strictest_ceiling``
 folds the nodes' enforcement ceilings toward the strictest and ``floored`` applies it.
+``Stale`` is a marked limit whose hash is gone, and ``FAILED_OPEN`` the answer to a Redis
+failure.
 """
 
 from __future__ import annotations
@@ -18,7 +20,12 @@ from techai_webutils.clients.token_ledger.redis.scopes import (
     next_reset,
     window_days,
 )
-from techai_webutils.core.interfaces.token_ledger import BudgetDecision, Enforcement
+from techai_webutils.core.interfaces.token_ledger import (
+    LEDGER_UNAVAILABLE_REASON,
+    LIMITS_STALE_REASON,
+    BudgetDecision,
+    Enforcement,
+)
 from techai_webutils.foundation.settings import CombineEntry, CombineSpec, combine
 from techai_webutils.foundation.tokens.cost import (
     MICRO_DOLLAR,
@@ -36,6 +43,48 @@ if TYPE_CHECKING:
 
 MICROS = Decimal(1_000_000)
 """Micro-dollars per dollar (the cost counter is an integer of micro-dollars)."""
+
+FAILED_OPEN = BudgetDecision(
+    allowed=True,
+    reason=LEDGER_UNAVAILABLE_REASON,
+    remaining_tokens=None,
+    remaining_cost_usd=None,
+)
+"""What the ledger answers when Redis fails: a ledger error, which the budget policy's
+ledger-error rule judges. It carries no ceiling, since the ceilings are read with the
+limits."""
+
+
+@dataclass(frozen=True, slots=True)
+class Stale:
+    """A limit the marker names whose limits hash is gone."""
+
+    binding: str
+    """The marked limit, ``<level>:<id>:<period>``."""
+    enforcement: Enforcement | None
+    """The level the marker stores for it, or ``None`` when it is unreadable."""
+
+    def decision(self, found: BudgetDecision | None = None) -> BudgetDecision:
+        """Return the decision a stale limit gives: refused, its level on it.
+
+        Args:
+            found: The decision the readable limits gave, whose remaining allowance the
+                stale decision keeps (a ranker reads it); ``None`` when none was read.
+
+        Returns:
+            A ``limits_stale`` decision naming this limit; the caller's policy decides
+            whether it refuses.
+
+        """
+        return BudgetDecision(
+            allowed=False,
+            reason=LIMITS_STALE_REASON,
+            remaining_tokens=None if found is None else found.remaining_tokens,
+            remaining_cost_usd=None if found is None else found.remaining_cost_usd,
+            enforcement=self.enforcement,
+            binding=self.binding,
+        )
+
 
 TOTAL_COST_FIELD = "cost_micro_usd"
 """The counter field holding every basis's cost summed. Deprecated: it mixes notional

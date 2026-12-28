@@ -12,7 +12,8 @@
 //
 // The table must match the descriptors the server serves: a route missing from it is
 // passed through unenveloped. A composition root calls CheckRoutes with the table and
-// the served service descriptors before Middleware, and refuses to start on its error.
+// the descriptors of every service it serves before Middleware, and refuses to start on
+// its error.
 package jsonapi
 
 import (

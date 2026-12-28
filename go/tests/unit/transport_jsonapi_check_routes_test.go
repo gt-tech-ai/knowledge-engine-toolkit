@@ -413,3 +413,50 @@ func TestCheckRoutes_ChecksEveryBindingOfAMethod(t *testing.T) {
 	assert.Contains(t, err.Error(),
 		checkMissing+checkUpdateDocument+" "+checkPut+" "+textAPIV1DocumentsDocument)
 }
+
+// TestCheckRoutes_RefusesADuplicateOrCollidingRow tests that a repeated row, and another
+// service's row on a wanted method and path, are refused.
+//
+// Why this test is important:
+//   - The middleware matches a request by method and path, so two rows for one route
+//     leave which one envelopes the response to table order; a row of a service the
+//     check was not given must still not take a route the checked service owns.
+//
+// What it tests:
+//   - the GetDocument row listed twice is named duplicate;
+//   - an other.v1.OtherService.Get row with method "get" on the GetDocument path is
+//     named colliding, upper-cased, though its service is not judged otherwise.
+func TestCheckRoutes_RefusesADuplicateOrCollidingRow(t *testing.T) {
+	t.Parallel()
+
+	svc, cfg := checkDocSurface(t)
+	getRow := slices.IndexFunc(cfg.Routes, func(row codec.RouteEntry) bool {
+		return row.RPC == checkGetDocument
+	})
+	require.GreaterOrEqual(t, getRow, 0, "the fresh table has a GetDocument row")
+
+	twice := cfg
+
+	twice.Routes = append(slices.Clone(cfg.Routes), cfg.Routes[getRow])
+
+	err := jsonapi.CheckRoutes(twice, svc)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(),
+		"duplicate "+checkGetDocument+" "+textGetUpper+" "+textAPIV1DocumentsDocument)
+
+	other := cfg.Routes[getRow]
+
+	other.RPC, other.Method = "other.v1.OtherService.Get", "get"
+
+	colliding := cfg
+
+	colliding.Routes = append(slices.Clone(cfg.Routes), other)
+
+	err = jsonapi.CheckRoutes(colliding, svc)
+	require.Error(t, err)
+	assert.Contains(
+		t,
+		err.Error(),
+		"colliding other.v1.OtherService.Get "+textGetUpper+" "+textAPIV1DocumentsDocument,
+	)
+}

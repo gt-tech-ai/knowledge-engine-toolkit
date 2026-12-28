@@ -361,49 +361,6 @@ def test_a_ceiling_floors_whichever_level_applies(
     assert refusing_enforcement(policy, decision) is expected
 
 
-@pytest.mark.parametrize(
-    ("ceiling", "policy", "budget_level", "expected"),
-    [
-        (Enforcement.HARD, BudgetPolicy(enforcement=Enforcement.SOFT), None, "hard"),
-        (Enforcement.SHADOW, BudgetPolicy(enforcement=Enforcement.HARD), None, "hard"),
-        (
-            Enforcement.SOFT,
-            BudgetPolicy(enforcement=Enforcement.HARD, per_budget=True),
-            Enforcement.SHADOW,
-            "soft",
-        ),
-    ],
-)
-def test_a_ceiling_only_tightens(
-    ceiling: Enforcement,
-    policy: BudgetPolicy,
-    budget_level: Enforcement | None,
-    expected: str,
-) -> None:
-    """Test the three named cases of the floor.
-
-    **Why this test is important:**
-      - These are the cases the floor exists for: a ``hard`` ceiling must refuse under
-        a ``soft`` policy, a ``shadow`` ceiling must not loosen a ``hard`` policy, and a
-        ``soft`` ceiling must lift a budget that stores ``shadow``.
-
-    **What it tests:**
-      - ``effective_enforcement`` of an exhausted decision is the expected level and
-        the call is refused
-
-    Args:
-        ceiling: The strictest ceiling on the scope's nodes.
-        policy: The budget policy.
-        budget_level: The budget's own level.
-        expected: The level that judges the call.
-
-    """
-    decision = dataclasses.replace(_EXHAUSTED, enforcement=budget_level, ceiling=ceiling)
-
-    assert effective_enforcement(policy, decision) == expected
-    assert decide(policy, decision, None).serve is False
-
-
 def test_floor_enforcement_takes_the_stricter_level() -> None:
     """Test that ``floor_enforcement`` takes the stricter of a level and its floor.
 

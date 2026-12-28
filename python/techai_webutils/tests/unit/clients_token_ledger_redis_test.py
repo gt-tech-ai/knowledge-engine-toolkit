@@ -34,6 +34,7 @@ from techai_webutils.clients.token_ledger.redis.scopes import (
 )
 from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
 from techai_webutils.core.interfaces.token_ledger import (
+    LEDGER_UNAVAILABLE_REASON,
     BudgetDecision,
     Enforcement,
     Period,
@@ -868,14 +869,16 @@ async def test_admit_floors_at_the_strictest_ceiling() -> None:
 
     **Why this test is important:**
       - The request quota and the budget share one ceiling, so a ``hard`` ceiling on a
-        caller's team must make a soft rpm refusal hard; an unreadable ceiling leaves
-        the refusal at its own level, since the call is refused either way.
+        caller's team must make a soft rpm refusal hard. An unreadable ceiling is a
+        ledger error: serving the refusal at its own level would let a ``shadow`` rpm
+        through where an unread ``hard`` ceiling refuses it.
 
     **What it tests:**
       - an org over a ``soft`` rpm with team t2's ceiling ``hard`` refuses with
         ``quota_exceeded``, binding ``org:-:rpm``, enforcement ``hard``
       - a ``shadow`` ceiling leaves it ``soft``
-      - when the ceiling read raises, the refusal stays ``soft``
+      - when the ceiling read raises, ``admit`` answers the failed-open decision
+        (``ledger_unavailable_fail_open``), for the policy's ledger-error rule
     """
     floored = await _admit_with_ceilings([None, None, None, None, b"hard"])
     shadow = await _admit_with_ceilings([b"shadow", None, None, None, None])
@@ -888,7 +891,7 @@ async def test_admit_floors_at_the_strictest_ceiling() -> None:
         Enforcement.HARD,
     )
     assert shadow.enforcement == Enforcement.SOFT
-    assert failed.enforcement == Enforcement.SOFT
+    assert (failed.allowed, failed.reason) == (True, LEDGER_UNAVAILABLE_REASON)
 
 
 def _counter_row(

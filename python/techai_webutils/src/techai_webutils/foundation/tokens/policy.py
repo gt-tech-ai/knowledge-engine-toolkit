@@ -21,12 +21,14 @@ overrides the soft/hard default; ``shadow`` never rejects. With ``per_budget`` s
 exhausted budget uses the enforcement its owner stored on it
 (``BudgetDecision.enforcement``) when the decision carries one; ledger errors keep the
 policy's own. Whatever level applies is then floored at the decision's enforcement
-ceiling (``BudgetDecision.ceiling``), with or without ``per_budget``, on every path: a
-``hard`` ceiling on any node refuses an exhausted budget even under a ``shadow`` policy,
-and makes a ledger error that carries it fail closed even under a ``soft`` one (the
-floored level's default, whatever ``on_ledger_error`` says). A ceiling only ever
-tightens. A rejection is a coded ``QuotaExceededError`` raised by the caller, before the
-model call, and the refusal records the level that refused (``refusing_enforcement``).
+ceiling (``BudgetDecision.ceiling``), with or without ``per_budget``: a ``hard`` ceiling
+on any node refuses an exhausted budget even under a ``shadow`` policy. A failed-open
+decision that still carries a ceiling stricter than the policy's level takes that level's
+ledger-error default, whatever ``on_ledger_error`` says (a ``hard`` ceiling fails closed
+under a ``soft`` policy); a raised check, and a backend that reads its ceilings with its
+limits (the Redis ledger), carry none, so the policy's own rule applies. A ceiling only
+ever tightens. A rejection is a coded ``QuotaExceededError`` raised by the caller, before
+the model call, and the refusal records the level that refused (``refusing_enforcement``).
 """
 
 from __future__ import annotations
@@ -168,10 +170,11 @@ def _ledger_error_action(
 ) -> OnLedgerError:
     """Return what a ledger error does, floored at the ceiling a decision carries.
 
-    A raised check carries no ceiling and follows the policy. A failed-open decision
-    whose ceiling is stricter than the policy's level takes that level's default
-    (``hard`` denies), since an override set for a looser level does not loosen a
-    ceiling.
+    A raised check carries no ceiling and follows the policy, as does a failed-open
+    decision from a backend that reads its ceilings with its limits (the Redis ledger's
+    carry none). A failed-open decision that still carries a ceiling stricter than the
+    policy's level takes that level's default (``hard`` denies), since an override set
+    for a looser level does not loosen a ceiling.
 
     Args:
         policy: The budget policy.

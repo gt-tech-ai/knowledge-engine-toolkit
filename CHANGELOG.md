@@ -8,7 +8,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Removed
 
-- Python: the previous conversation baggage members are no longer read (`LEGACY_BAGGAGE_*`).
+- Pending, and due before this section is released: Python stops reading the previous
+  conversation baggage members (`LEGACY_BAGGAGE_*`). Until that change lands they are still
+  read.
 
 ## [0.0.122] - 2026-12-28
 
@@ -33,9 +35,11 @@ All notable changes to this project are recorded here. The format follows
   `ProviderOllama`, `ProviderBedrock` and `OperationChat` name the values. `tracer.Annotate` sets
   attributes on the span active in a context.
 - Go: `jsonapi.CheckRoutes(cfg, services...)` compares a server's JSON:API route table with the
-  service descriptors it serves and returns one `INTERNAL` error listing every missing, stale and
-  extra row; a composition root calls it before `Middleware` and refuses to start on it, since a
-  table older than its descriptors passes the new routes' raw bodies through.
+  service descriptors it serves and returns one `INTERNAL` error listing every missing, stale,
+  extra and duplicate row, and every other service's row colliding with a wanted method and path;
+  a composition root passes every service it registers, calls it before `Middleware` and refuses
+  to start on it, since a table older than its descriptors passes the new routes' raw bodies
+  through.
   `routes.Of(services...)` derives the rows the generator would emit from linked
   descriptors.
 - Go: `foundation/openapi/routes`, the annotation reader, classifier and route walk the
@@ -46,15 +50,17 @@ All notable changes to this project are recorded here. The format follows
   `CheckCompleteness`; their behavior is unchanged.
 - Python: the `llm_judge` `grounded` rubric grades an answer with no reference against the
   sources its output carries: `JudgeRubric` (`reference`, `grounded`), `GROUNDED_RUBRIC`,
-  `JudgePrompt.grounded()` (with `needs_sources`, `max_sources` 8 and `max_source_chars` 2000),
+  `JudgePrompt.grounded()` (with `needs_sources`, `max_sources` 8 and `max_source_chars` 2000;
+  below 1 is `INVALID_INPUT`; tag contents and source ids are HTML-escaped),
   `GraderConfig.rubric` (default `reference`; an unknown one is `INVALID_INPUT`), `EvalSource`
   and `EvalOutput.sources`. An output without sources, a failed judge call or an unparseable
-  reply leaves the case ungraded under it (logged `llm judge could not grade`); the reference
+  reply leaves the case ungraded under it (logged `llm judge could not grade`, the rationale
+  naming the code only); the reference
   rubric still fails the case on a call or reply failure. An injected prompt wins over the
   configured rubric.
 - Python: `EvalSamplingOptions.rate`, `SampleRateProvider` and `fixed_sample_rate`: the online
   eval proxy reads each call's sample rate from an injected synchronous provider, clamps it to
-  `[0, 1]`, and fails closed to 0 when the provider raises or returns NaN, counting
+  `[0, 1]`, and fails closed to 0 when the provider raises or returns NaN or an infinity, counting
   `eval_online_rate_errors_total` and logging `online eval rate failed` once per run of
   failures. A fixed `sample_rate` stays the default; setting both is `INVALID_INPUT`. The
   background grade runs in a copy of the caller's context (now documented and tested).
@@ -73,10 +79,12 @@ All notable changes to this project are recorded here. The format follows
   node (the default).
 - Python: `foundation.tokens.policy.cap_enforcement` is `floor_enforcement`, and the Redis
   ledger's `capped` is `floored`; `effective_enforcement` takes the stricter of the level and the
-  decision's ceiling, and a failed-open decision whose ceiling is stricter than the policy's
-  level takes that level's ledger-error default (a `hard` ceiling fails closed under a `soft`
-  policy, whatever `on_ledger_error` says). `UsageScope.team_ids` now only tightens, so it must
-  list every team of the caller.
+  decision's ceiling. A failed-open decision that still carries a ceiling stricter than the
+  policy's level takes that level's ledger-error default (a `hard` ceiling fails closed under a
+  `soft` policy, whatever `on_ledger_error` says); the Redis ledger's failed-open decisions carry
+  none, so the policy's own rule decides. An unreadable ceiling on the Redis ledger's `admit` is
+  a ledger error (the failed-open decision), as on `check_budget`, not the refusal at its own
+  level. `UsageScope.team_ids` now only tightens, so it must list every team of the caller.
 
 ### Deprecated
 

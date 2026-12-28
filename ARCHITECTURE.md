@@ -340,12 +340,14 @@ collaborator or zero timeout skips its layer; recovery needs none.
   wins, so a lower node can only tighten) floors the decision's stored `enforcement` after the
   deciding limit is chosen, stale ones included, so `binding` is unchanged, and rides on the
   decision as `BudgetDecision.ceiling`: the budget policy (`foundation/tokens/policy`) floors
-  whatever level it applies at it, the policy's own or, under `per_budget`, the budget's, on
-  every path (a failed-open decision whose ceiling is stricter than the policy takes that
-  level's ledger-error default, so a `hard` ceiling fails closed under a `soft` policy), and a
-  refusal records that floored level. A missing or unknown value is no ceiling and `shadow`
-  floors nothing. An unreadable ceiling on `admit` leaves the refusal at its own level; the
-  call is refused either way. `team_ids` only ever tightens, so the consumer derives it on the
+  whatever level it applies at it, the policy's own or, under `per_budget`, the budget's, and
+  a refusal records that floored level. A missing or unknown value is no ceiling and `shadow`
+  floors nothing. An unreadable ceiling is a ledger error on both paths: `check_budget` reads
+  it in the limits pipeline and `admit` after a refusal, and either way the call gets the
+  failed-open decision (`LEDGER_UNAVAILABLE_REASON`, no ceiling), judged by the policy's
+  ledger-error rule. The policy floors a ledger error only for a backend whose failed-open
+  decision still carries a ceiling: one stricter than the policy's level takes that level's
+  ledger-error default (a `hard` ceiling fails closed under a `soft` policy). `team_ids` only ever tightens, so the consumer derives it on the
   server from every one of the authenticated caller's memberships, never from request input.
   The key layout replaced the earlier per-window counters (`TokenLedgerConfig.window` is gone):
   counters start from zero at the first deploy, and the durable ledger's owner rebuilds them.
@@ -368,10 +370,11 @@ collaborator or zero timeout skips its layer; recovery needs none.
   and I/O-free, so a runtime setting turns sampling off on the next answer;
   `fixed_sample_rate(sample_rate)` when none is set), clamps it to `[0, 1]` and with that
   probability grades the call in an `asyncio` task (at most `max_inflight` at once; a sample
-  beyond is dropped and counted). A provider that raises or returns NaN samples nothing, counts
-  `eval_online_rate_errors_total` and logs `online eval rate failed` once per run of failures.
-  The task is created inside the call, so it runs in a copy of the caller's `contextvars`
-  context: the request's usage scope and route context reach the grader and its model calls. The injected `capture` maps the call to an `OnlineEvalCapture` (case, output,
+  beyond is dropped and counted). A provider that raises or returns NaN or an infinity samples
+  nothing, counts `eval_online_rate_errors_total` and logs `online eval rate failed` once per
+  run of failures. The task is created inside the call, so it runs in a copy of the caller's
+  `contextvars` context: the request's usage scope and route context reach the grader and its
+  model calls. The injected `capture` maps the call to an `OnlineEvalCapture` (case, output,
   tenant labels; `None` or no org skips it); the grade is recorded as a content-free,
   tenant-scoped `OnlineEvalSample` (`core/interfaces/online_eval`) through an
   `OnlineEvalSink`, moves the `eval_online_pass_rate` EWMA gauge, counts it in
@@ -1074,8 +1077,9 @@ the logger given with `transport/jsonapi.WithLogger`, and every such failure cou
 envelopes only the routes its generated table names and passes any other path through, so a
 binary built with a stale table answers a new RPC with raw proto JSON. `transport/jsonapi.CheckRoutes`
 compares the table with the service descriptors the server links and returns one `INTERNAL`
-error naming every missing, stale and extra row; the composition root calls it before
-`Middleware` and refuses to start on it. Its rows come from `foundation/openapi/routes`, the one
+error naming every missing, stale, extra and duplicate row, and every other service's row on a
+method and path a checked service routes; the composition root passes every service it
+registers, calls it before `Middleware` and refuses to start on it. Its rows come from `foundation/openapi/routes`, the one
 annotation reader, classifier and route walk the generator (`openapi.BuildRouteTable`) and its
 completeness gate also use, so the check and the generator cannot disagree. That package links
 only the protobuf runtime: a server that checks its routes does not carry the OpenAPI converter.
@@ -2099,7 +2103,9 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   injected judge `LLMProvider` scoring by a `JudgePrompt` rubric (an injected prompt, else
   the built-in one `GraderConfig.rubric` names: `reference`, against
   `expected.reference_answer`, or `grounded`, against the `EvalOutput.sources` the output
-  carries, with no reference, for sampled live answers), built at an eval composition root
+  carries, with no reference, for sampled live answers; the question, answer and source texts
+  go inside tags, HTML-escaped so a source cannot close its tag, and a judge failure under it
+  stores only the code as the rationale), built at an eval composition root
   and never on the request path; `composite`, the weighted mean of child
   graders labelled by aspect, passing when its required children pass, each child's verdict
   kept in `GradeResult.components` and labelled with its config aspect (`GradeResult.aspect`;

@@ -6,7 +6,9 @@ Two rubrics are built in (``JudgeRubric``). The **reference** rubric
 (only when the case has one), the answer and its citations. The **grounded** rubric
 (``GROUNDED_RUBRIC``, ``JudgePrompt.grounded``) grades without a reference: the user
 message is the question, the answer and each of the output's sources in tags, at most
-``max_sources`` of them, each cut to ``max_source_chars``.
+``max_sources`` of them, each cut to ``max_source_chars``. Everything placed inside a tag
+is untrusted text, so ``&``, ``<`` and ``>`` in it (and ``"`` in a source id) are escaped
+as HTML entities: a source or answer cannot close its tag and speak outside it.
 
 Either way the rubric and the reply format are the system message, and ``parse`` reads the
 reply, which must be a JSON object ``{"score": <number in [0, 1]>, "reason": "<text>"}``,
@@ -15,6 +17,7 @@ optionally inside a code fence; anything else is ``INVALID_INPUT``.
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from dataclasses import dataclass
@@ -92,6 +95,21 @@ class JudgePrompt:
     max_source_chars: int = 2000
     """The most characters of one source's text a grounded render sends."""
 
+    def __post_init__(self) -> None:
+        """Refuse a source budget below one.
+
+        Raises:
+            AppError: ``INVALID_INPUT`` when ``max_sources`` or ``max_source_chars`` is
+                below 1, which would grade a grounded answer against nothing.
+
+        """
+        if self.max_sources < 1 or self.max_source_chars < 1:
+            msg = (
+                "judge prompt max_sources and max_source_chars must be at least 1, got "
+                f"{self.max_sources} and {self.max_source_chars}"
+            )
+            raise AppError(ErrorCode.INVALID_INPUT, msg)
+
     @classmethod
     def grounded(cls) -> JudgePrompt:
         """Return the built-in grounded prompt: no reference, graded by the sources.
@@ -158,15 +176,22 @@ class JudgePrompt:
 
         Returns:
             The question, the answer and the first ``max_sources`` sources, each cut to
-            ``max_source_chars``, in tags, one per line.
+            ``max_source_chars``, in tags, one per line, every tag's contents and every
+            id escaped.
 
         """
-        lines = [f"<question>{question}</question>", f"<answer>{output.answer}</answer>"]
+        lines = [
+            f"<question>{html.escape(question, quote=False)}</question>",
+            f"<answer>{html.escape(output.answer, quote=False)}</answer>",
+        ]
         for source in output.sources[: self.max_sources]:
             text = source.text
             if len(text) > self.max_source_chars:
                 text = text[: self.max_source_chars] + _ELLIPSIS
-            lines.append(f'<source id="{source.id}">{text}</source>')
+            lines.append(
+                f'<source id="{html.escape(source.id)}">'
+                f"{html.escape(text, quote=False)}</source>"
+            )
         return "\n".join(lines)
 
     @staticmethod
