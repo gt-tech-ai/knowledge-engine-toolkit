@@ -88,7 +88,10 @@ func (e *Engine) CanEdit(
 // default is CodeInvalidInput, since no resource's walk applies it; a lock-only write
 // or a clear of it passes. Otherwise a tighten-only key refuses LOOSER_THAN_ANCESTOR,
 // with By the binding ancestor (the zero node for the registry default), when folding
-// the ancestors' entries with value changes it. A key without TightenOnly, a clear (a
+// the ancestors' entries with value changes it. The fold starts from the registry
+// default unless an ancestor root (the first ancestor on each axis) stores a value, as
+// Resolve reads the key, so a stale looser ancestor below an unset root does not let a
+// looser write through. A key without TightenOnly, a clear (a
 // nil or null value), a node with no ancestors and the bare entry of a constraint
 // always pass; on a qualified intersection the check is per resource. It takes no
 // caller: it follows a passing CanEdit and is not an authorization check. A value the
@@ -394,7 +397,21 @@ func (e *Engine) checkNarrowed(
 		return failed(err)
 	}
 
-	return narrowed(spec, entries, node, resource, value)
+	return narrowed(spec, entries, ancestorRoots(perAxis), node, resource, value)
+}
+
+// ancestorRoots are the first ancestor of each axis, each once: the scope roots an edit
+// is judged under, as Resolve reads them.
+func ancestorRoots(perAxis [][]types.SettingsNode) []types.SettingsNode {
+	roots := make([]types.SettingsNode, 0, len(perAxis))
+
+	for _, ancestors := range perAxis {
+		if len(ancestors) > 0 && !slices.Contains(roots, ancestors[0]) {
+			roots = append(roots, ancestors[0])
+		}
+	}
+
+	return roots
 }
 
 // dedupe keeps each node's first occurrence, in order.
@@ -410,20 +427,24 @@ func dedupe(nodes []types.SettingsNode) []types.SettingsNode {
 	return out
 }
 
-// narrowed folds the ancestors' entries (the registry default when none has a value)
-// with value and refuses when the fold changes it.
+// narrowed folds the ancestors' entries with value, from the key's floor (its registry
+// default unless one of roots sets the key, as Resolve folds it), and refuses when the
+// fold changes value, naming the first binding ancestor, or the zero node when the
+// floor binds. A union takes no floor; it folds from the registry default when no
+// ancestor has a value.
 func narrowed(
-	spec *types.SettingsSpec, entries []types.SettingsEntry, node types.SettingsNode,
-	resource string, value *structpb.Value,
+	spec *types.SettingsSpec, entries []types.SettingsEntry, roots []types.SettingsNode,
+	node types.SettingsNode, resource string, value *structpb.Value,
 ) (types.SettingsEditDecision, error) {
+	zero := types.SettingsNode{Kind: "", ID: ""}
 	base := slices.DeleteFunc(
 		entries,
 		func(entry types.SettingsEntry) bool { return !hasValue(entry.Value) },
 	)
-	if len(base) == 0 {
-		base = []types.SettingsEntry{
-			omission(types.SettingsNode{Kind: "", ID: ""}, resource),
-		}
+	floor := floorOf(spec, roots)
+
+	if floor.Value == nil && len(base) == 0 {
+		base = []types.SettingsEntry{omission(zero, resource)}
 		base[0].Value = spec.Codec.Default
 	}
 
@@ -435,7 +456,7 @@ func narrowed(
 
 	fold.ResourceKind = ""
 
-	combined, err := Combine(&fold, probe)
+	combined, err := CombineFloored(&fold, probe, floor)
 	if err != nil {
 		return failed(err)
 	}
@@ -454,7 +475,7 @@ func narrowed(
 		}
 	}
 
-	return refused(types.SettingsReasonLooserThanAncestor, base[0].Node, resource), nil
+	return refused(types.SettingsReasonLooserThanAncestor, zero, resource), nil
 }
 
 // checkResource refuses a resource entry when an ancestor restricts and the

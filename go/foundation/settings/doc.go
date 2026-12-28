@@ -42,8 +42,18 @@
 // to a Go type, refusing a value resolved for another key; Engine.ResolveSet answers
 // membership for a resource-qualified key, universe included.
 //
-// Combine is the fold alone, and the Python package techai_webutils.foundation.settings
-// folds the same way; testdata/settings/combine_vectors.json pins both.
+// A tighten-only constraint (not a union, not a resource-qualified intersection) folds
+// from a floor, its registry default, unless a scope root stores a value: per axis, the
+// first node of the request's path at which the key may be set. A value stored below an
+// unset root that is looser than the default then never binds, and Resolve reports the
+// floor as an empty Binding with the zero Source. The floor changes a resolved value
+// only for stale data: a value CheckValue admits below an unset root is already at
+// least as strict as the default, because CheckValue judges a write against the same
+// floor. With two axes whose roots differ, a value at either root turns the floor off.
+//
+// Combine is the fold alone and CombineFloored the floored fold; the Python package
+// techai_webutils.foundation.settings folds the same way, and
+// testdata/settings/combine_vectors.json pins both.
 //
 // Engine.CanEdit refuses in a fixed order, so the reason is deterministic:
 // KEY_NOT_AT_NODE, NOT_NODE_ADMIN, LOCKED, BELOW_MIN_ROLE. A key's minimum role at a

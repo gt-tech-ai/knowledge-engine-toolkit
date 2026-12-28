@@ -766,3 +766,94 @@ func keysOf(m map[string]types.SettingsResolved) []string {
 
 	return out
 }
+
+const (
+	// stStrict is a tighten-only strictest constraint (lower binds) over a boolean
+	// defaulting to false, settable at root, space, group and member.
+	stStrict = "k.strict"
+	// stLoose is stStrict without TightenOnly.
+	stLoose = "k.loose"
+	// stInner is stStrict settable only below the root, at space and group.
+	stInner = "k.inner"
+)
+
+// stFloorRegistry is the fixture registry with stStrict, stLoose and stInner added.
+func stFloorRegistry(tb testing.TB) *settings.Registry {
+	tb.Helper()
+
+	strictBool := func(
+		name string, tighten bool, nodes ...types.SettingsNodeKind,
+	) types.SettingsSpec {
+		spec := stSpec(name, types.SettingsConstraint, settings.Bool(false))
+
+		spec.Op, spec.Order = types.SettingsStrictest, types.SettingsOrderLower
+		spec.TightenOnly, spec.Nodes = tighten, nodes
+
+		return spec
+	}
+
+	reg, err := settings.NewRegistry(stAxes(), append(
+		stSpecs(),
+		strictBool(stStrict, true, stRoot, stSpace, stGroup, stMember),
+		strictBool(stLoose, false, stRoot, stSpace, stGroup, stMember),
+		strictBool(stInner, true, stSpace, stGroup),
+	))
+	require.NoError(tb, err)
+
+	return reg
+}
+
+// TestSettings_ResolveFloorsATightenOnlyConstraint tests that Resolve folds a
+// tighten-only constraint from its registry default.
+//
+// Why this test is important:
+//   - The edit check refuses a value looser than the default below an unset root, but
+//     a value stored before the key became tighten-only (or written around the check)
+//     used to bind on read; every reader would enforce a value no edit could set.
+//
+// What it tests:
+//   - A looser value at a space under an unset root resolves to the default, with an
+//     empty Binding and the zero Source.
+//   - A value at the root turns the floor off: the root and the space bind.
+//   - A key without TightenOnly is not floored.
+//   - A member under two valued groups is floored when the root is unset: the root
+//     comes from the request's scope, not from the entries.
+//   - On a key not settable at the root, the first settable node of each axis is the
+//     scope root, so a space value binds, as CheckValue allows it.
+func TestSettings_ResolveFloorsATightenOnlyConstraint(t *testing.T) {
+	t.Parallel()
+
+	reg := stFloorRegistry(t)
+	resolveOf := func(key string, entries ...types.SettingsEntry) types.SettingsResolved {
+		return stNewOver(t, reg, map[string][]types.SettingsEntry{key: entries}).
+			resolve(t, key, "")
+	}
+
+	floored := resolveOf(stStrict, stEntry(stS(), "", stTrue(), false, ""))
+	assert.False(t, floored.Value.GetBoolValue())
+	assert.Empty(t, floored.Binding)
+	assert.Equal(t, types.SettingsNode{Kind: "", ID: ""}, floored.Source)
+	assert.Len(t, floored.Applied, 1)
+
+	rooted := resolveOf(stStrict,
+		stEntry(stR(), "", stTrue(), false, ""),
+		stEntry(stS(), "", stTrue(), false, ""),
+	)
+	assert.True(t, rooted.Value.GetBoolValue())
+	assert.Equal(t, []types.SettingsNode{stR(), stS()}, rooted.Binding)
+
+	loose := resolveOf(stLoose, stEntry(stS(), "", stTrue(), false, ""))
+	assert.True(t, loose.Value.GetBoolValue())
+	assert.Equal(t, []types.SettingsNode{stS()}, loose.Binding)
+
+	groups := resolveOf(stStrict,
+		stEntry(stG1(), "", stTrue(), false, ""),
+		stEntry(stG2(), "", stTrue(), false, ""),
+	)
+	assert.False(t, groups.Value.GetBoolValue())
+	assert.Empty(t, groups.Binding)
+
+	inner := resolveOf(stInner, stEntry(stS(), "", stTrue(), false, ""))
+	assert.True(t, inner.Value.GetBoolValue())
+	assert.Equal(t, []types.SettingsNode{stS()}, inner.Binding)
+}

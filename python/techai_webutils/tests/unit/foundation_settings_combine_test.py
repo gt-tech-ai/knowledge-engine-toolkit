@@ -10,6 +10,7 @@ from techai_webutils.core.errors import AppError, ErrorCode
 from techai_webutils.foundation.settings import (
     Combined,
     CombineEntry,
+    CombineFloor,
     CombineSpec,
     combine,
 )
@@ -46,7 +47,13 @@ def _fold(vector: dict[str, object]) -> Combined:
         resource_kind=cast("str", vector.get("resource_kind", "")),
         lockable=cast("bool", vector.get("lockable", False)),
     )
-    return combine(spec, _entries(vector))
+    if "floor" not in vector:
+        return combine(spec, _entries(vector))
+    floor = CombineFloor(
+        value=vector["floor"],
+        roots=frozenset(cast("list[str]", vector.get("roots", []))),
+    )
+    return combine(spec, _entries(vector), floor=floor)
 
 
 def test_combine_matches_go_vectors() -> None:
@@ -58,8 +65,9 @@ def test_combine_matches_go_vectors() -> None:
 
     **What it tests:**
       - for each case in ``testdata/settings/combine_vectors.json`` (also read by the Go
-        suite), the value, universe flag and binding indexes match ``expect``; a case
-        that expects an error raises an ``AppError`` coded ``INVALID_INPUT``.
+        suite), folded with a ``CombineFloor`` when the case names a ``floor`` and its
+        ``roots``, the value, universe flag and binding indexes match ``expect``; a
+        case that expects an error raises an ``AppError`` coded ``INVALID_INPUT``.
     """
     vectors = _vectors()
     assert vectors

@@ -6,6 +6,28 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Go: `settings.CombineFloored` and `settings.Floor`, and Python: `CombineFloor` and
+  `combine(…, floor=…)`. A tighten-only fold starts from the key's registry default unless a
+  scope root (per axis, the first node of the path at which the key may be set) stores a value;
+  the floor is dropped from `Binding`, so an empty `Binding` with a value means the floor binds.
+  A union or a resource-qualified intersection takes no floor (`INVALID_INPUT`).
+
+### Changed
+
+- Go: `Engine.CheckValue` judges a tighten-only write against the registry default unless a
+  scope root sets the key, as `Engine.Resolve` reads it: a stale looser value at an ancestor
+  below an unset root no longer lets a looser write through, and the refusal names the zero
+  node (the default).
+
+### Fixed
+
+- Go: a tighten-only constraint resolves from the registry default when no scope root sets it.
+  A value looser than the default stored below an unset root used to bind on read although the
+  edit check refuses such a write; `Engine.Resolve` now returns the default with an empty
+  `Binding` and the zero `Source`.
+
 ## [0.0.121] - 2026-12-27
 
 ### Added

@@ -883,9 +883,18 @@ once, so a key that breaks a rule fails at generation or boot with `INVALID_INPU
   minimum role may admit its holders in place of administering the node), and
   `Engine.CheckValue` refuses `LOOSER_THAN_ANCESTOR` for a tighten-only key's value its
   ancestors would narrow, naming the binding ancestor.
+- A **tighten-only** constraint (not a union, not a resource-qualified intersection) folds from a
+  floor, its registry default, unless a **scope root** stores a value: per axis, the first node of
+  the request's path at which the key may be set (`CombineFloored`, `Floor`). A value stored below
+  an unset root that is looser than the default (written before the key became tighten-only, or
+  around the edit check) therefore never binds; `Binding` is empty and `Source` the zero node when
+  the floor binds. `CheckValue` judges a write against the same floor, so the read and the edit
+  check cannot disagree. The floor changes a resolved value only for such stale data: any value
+  the edit check admits below an unset root is already at least as strict as the default. With
+  two axes whose roots differ, a value at either root turns the floor off.
 
-`Combine` is the fold alone. Python's `techai_webutils.foundation.settings.combine` folds the
-same way, under a `CombineSpec` that carries the spec fields the fold reads, for hot-path readers that receive entries a resolver already gathered;
+`Combine` is the fold alone and `CombineFloored` the floored fold. Python's
+`techai_webutils.foundation.settings.combine` folds the same way (`combine(…, floor=CombineFloor(…))`), under a `CombineSpec` that carries the spec fields the fold reads, for hot-path readers that receive entries a resolver already gathered;
 `testdata/settings/combine_vectors.json` drives both suites. The Redis token ledger's enforcement
 ceiling is one such reader (a `strictest` constraint, order `lower`, over `shadow < soft < hard`).
 

@@ -1,8 +1,12 @@
 """The four settings operators over pre-resolved entries.
 
-A port of Go ``settings.Combine`` (``go/foundation/settings/combine.go``);
-``testdata/settings/combine_vectors.json`` drives both languages' tests, so the two
-cannot fold the same values differently.
+A port of Go ``settings.Combine`` and ``settings.CombineFloored``
+(``go/foundation/settings/combine.go``); ``testdata/settings/combine_vectors.json``
+drives both languages' tests, so the two cannot fold the same values differently.
+
+A tighten-only key folds from a floor (:class:`CombineFloor`): its registry default,
+the loosest value any node may hold, unless a scope root sets the key. A value stored
+below an unset root that is looser than the default then cannot bind.
 """
 
 from __future__ import annotations
@@ -78,10 +82,26 @@ class Combined:
     """The indexes of the entries that bind."""
 
 
+@dataclass(frozen=True, slots=True)
+class CombineFloor:
+    """The value a tighten-only fold starts from, and the nodes that may set past it."""
+
+    value: object
+    """The floor, the key's registry default; ``None`` means no floor."""
+
+    roots: frozenset[str] = frozenset()
+    """The scope roots (``"kind:id"``): a value stored at one turns the floor off,
+    because a root may set any value the codec accepts."""
+
+
 _NO_VALUE = Combined(value=None)
 
 
-def combine(spec: CombineSpec, entries: Sequence[CombineEntry]) -> Combined:
+def combine(
+    spec: CombineSpec,
+    entries: Sequence[CombineEntry],
+    floor: CombineFloor | None = None,
+) -> Combined:
     """Fold a constraint key's entries, root first, by its operator.
 
     Entries with no value are skipped, except on a resource-qualified intersection,
@@ -95,18 +115,44 @@ def combine(spec: CombineSpec, entries: Sequence[CombineEntry]) -> Combined:
     folds to its members in order, numbers by value (an integral float as an ``int``)
     and strings by text, as Go does. A ``None`` value is no value.
 
+    With a ``floor`` whose value is not ``None`` and no valued entry at one of its
+    ``roots``, the floor is folded as a first entry and dropped from ``binding``
+    afterwards, so the indexes still point into ``entries``; an empty ``binding`` with
+    a value means the floor binds.
+
     Args:
         spec: The key's operator, order, ranks, resource kind and lockability.
         entries: The applicable entries, root first.
+        floor: The tighten-only floor; ``None`` folds the entries alone.
 
     Returns:
         The folded value, universe flag and binding indexes.
 
     Raises:
-        InvalidInputError: On an unknown operator, ``strictest`` with no valid order, or
-            a string value outside ``ranks``.
+        InvalidInputError: On an unknown operator, ``strictest`` with no valid order, a
+            string value outside ``ranks``, or a floor on a union or a
+            resource-qualified intersection.
 
     """
+    if floor is None or floor.value is None:
+        return _combine(spec, entries)
+    if spec.op == _UNION:
+        msg = "settings: a union takes no floor"
+        raise InvalidInputError(msg)
+    if spec.op == _INTERSECTION and spec.resource_kind:
+        msg = "settings: a qualified intersection takes no floor"
+        raise InvalidInputError(msg)
+    if any(entry.value is not None and entry.node in floor.roots for entry in entries):
+        return _combine(spec, entries)
+    folded = _combine(spec, [CombineEntry(node="", value=floor.value), *entries])
+    return Combined(
+        value=folded.value,
+        universe=folded.universe,
+        binding=tuple(at - 1 for at in folded.binding if at > 0),
+    )
+
+
+def _combine(spec: CombineSpec, entries: Sequence[CombineEntry]) -> Combined:
     qualified = bool(spec.resource_kind)
     if spec.op == _STRICTEST:
         return _strictest(entries, spec.order, spec.ranks)
