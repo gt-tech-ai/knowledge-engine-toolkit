@@ -13,6 +13,10 @@ All notable changes to this project are recorded here. The format follows
   scope root (per axis, the first node of the path at which the key may be set) stores a value;
   the floor is dropped from `Binding`, so an empty `Binding` with a value means the floor binds.
   A union or a resource-qualified intersection takes no floor (`INVALID_INPUT`).
+- Python: `GradeResult.aspect`. A `composite` labels each of its `components` with the child's
+  config aspect, on every path (a child that raises, one that leaves the case ungraded, a nested
+  composite), so a caller can tell two children of one kind apart without re-reading the config.
+  `grader` still names the kind; outside a composite's components `aspect` is empty.
 
 ### Changed
 

@@ -14,6 +14,7 @@ What it tests:
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, MagicMock, create_autospec
@@ -228,17 +229,49 @@ async def test_composite_preserves_child_grades() -> None:
 
     What it tests:
         ``components`` holds the children's results in config order, with their own
-        names and scores, and the composite is named ``composite``.
+        names and scores, each labelled with its config aspect (``cited``, ``judge``)
+        while ``grader`` still names the kind, and the composite is named
+        ``composite`` with an empty aspect of its own.
     """
-    grader = grader_from_config(_composite(_stub("a"), _recall("b")))
+    grader = grader_from_config(_composite(_stub("cited"), _recall("judge")))
 
     result = await grader.grade(_CASE, _OUTPUT)
 
     assert result.grader == "composite"
+    assert not result.aspect
     assert [(c.grader, c.score) for c in result.components] == [
         ("stub", 1.0),
         ("recall@2", 0.5),
     ]
+    assert tuple(c.aspect for c in result.components) == ("cited", "judge")
+
+
+@pytest.mark.asyncio
+async def test_composite_labels_a_raising_child_and_an_ungraded_one() -> None:
+    """Test that a raising child and an ungraded child carry their aspects.
+
+    Why this test is important:
+        A report keys each component by its aspect; a component that lost its label on
+        the error or ungraded path would be filed under its kind and collide with a
+        sibling of the same kind.
+
+    What it tests:
+        Over a stub (``ok``), a ranking child that raises on a case without judgments
+        (``broken``) and an ``exact_match`` child that leaves the case ungraded
+        (``unmatched``), the components carry those aspects in config order; the
+        raising one keeps ``grader`` set to its aspect, and the ungraded one keeps
+        ``graded=False``.
+    """
+    case = EvalCase(id="q-4", inputs={"query": "?"}, expected={}, metadata={})
+    grader = grader_from_config(
+        _composite(_stub("ok"), _recall("broken"), _exact("unmatched"))
+    )
+
+    result = await grader.grade(case, _OUTPUT)
+
+    assert [c.aspect for c in result.components] == ["ok", "broken", "unmatched"]
+    assert result.components[1].grader == "broken"
+    assert not result.components[2].graded
 
 
 @pytest.mark.asyncio
@@ -284,8 +317,9 @@ def test_builder_builds_a_composite_and_caps_depth() -> None:
         until the process runs out of stack.
 
     What it tests:
-        A two-child config builds a ``CompositeGrader``; three nested composites build;
-        four raise ``AppError(INVALID_INPUT)``.
+        A two-child config builds a ``CompositeGrader``; three nested composites build,
+        and a nested composite's component is labelled by the outer aspect while its
+        own components keep their aspects; four raise ``AppError(INVALID_INPUT)``.
     """
     level3 = _composite(_composite(_composite(_stub("x"), aspect="l3"), aspect="l2"))
     level4 = _composite(level3.children[0], aspect="l1")
@@ -294,6 +328,13 @@ def test_builder_builds_a_composite_and_caps_depth() -> None:
         grader_from_config(_composite(_stub("a"), _recall("b"))), CompositeGrader
     )
     assert isinstance(grader_from_config(level3), CompositeGrader)
+    nested = asyncio.run(
+        grader_from_config(
+            _composite(_stub("top"), _composite(_stub("inner"), aspect="outer"))
+        ).grade(_CASE, _OUTPUT)
+    )
+    assert [c.aspect for c in nested.components] == ["top", "outer"]
+    assert [c.aspect for c in nested.components[1].components] == ["inner"]
     with pytest.raises(AppError) as exc:
         _ = grader_from_config(_composite(level4))
     assert exc.value.code == ErrorCode.INVALID_INPUT

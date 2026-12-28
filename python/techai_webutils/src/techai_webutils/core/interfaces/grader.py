@@ -48,6 +48,10 @@ class GradeResult:
     graded: bool = True
     """``False`` when the grader could not grade the case (it lacks the reference the
     grader needs): the case is left out of rates and means instead of scoring 0."""
+    aspect: str = ""
+    """The aspect a composite labelled this verdict with, from its config; empty
+    outside a composite's ``components``. ``grader`` keeps naming the grader kind, so two
+    children of one kind are told apart by their aspect."""
 
     @classmethod
     def abstain(cls, grader: str, rationale: str) -> GradeResult:
