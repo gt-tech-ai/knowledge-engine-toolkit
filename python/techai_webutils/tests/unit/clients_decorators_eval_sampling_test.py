@@ -16,7 +16,9 @@ What it tests:
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, ClassVar, cast, final
+import contextvars
+import math
+from typing import TYPE_CHECKING, ClassVar, NoReturn, cast, final
 from unittest.mock import AsyncMock, MagicMock, call, create_autospec
 
 import pytest
@@ -25,11 +27,17 @@ from techai_webutils.clients.decorators import eval_sampling
 from techai_webutils.clients.decorators.eval_sampling import (
     EvalSamplingOptions,
     EvalSamplingProxy,
+    fixed_sample_rate,
 )
 from techai_webutils.core.errors import AppError, ErrorCode
 from techai_webutils.core.interfaces.dataset import EvalCase
 from techai_webutils.core.interfaces.fact_publisher import FactPublisher
-from techai_webutils.core.interfaces.grader import EvalOutput, Grader, GradeResult
+from techai_webutils.core.interfaces.grader import (
+    EvalOutput,
+    EvalSource,
+    Grader,
+    GradeResult,
+)
 from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
 from techai_webutils.core.interfaces.online_eval import (
     OnlineEvalCapture,
@@ -40,6 +48,7 @@ from techai_webutils.core.interfaces.online_eval import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from techai_webutils.core.interfaces.online_eval import SampleRateProvider
     from techai_webutils.core.types.fact import Fact
 
 _ANSWER = "New hires get 15 days."
@@ -134,13 +143,17 @@ class _Rig:
         rate: float = 1.0,
         max_inflight: int = 4,
         grade: GradeResult | Exception | None = None,
+        rate_provider: SampleRateProvider | None = None,
+        draw: float = 0.5,
     ) -> None:
         """Build the proxy over mocked boundaries.
 
         Args:
-            rate: The sample rate.
+            rate: The fixed sample rate (ignored when ``rate_provider`` is set).
             max_inflight: The in-flight cap.
             grade: What the grader returns or raises (a passing grade by default).
+            rate_provider: The per-call rate; ``None`` keeps the fixed ``rate``.
+            draw: What the injected ``rng`` returns.
 
         """
         self.inner: MagicMock = cast(
@@ -173,11 +186,12 @@ class _Rig:
                 grader=cast("Grader", self.grader),
                 sink=cast("OnlineEvalSink", self.sink),
                 capture=_capture,
-                sample_rate=rate,
+                sample_rate=rate if rate_provider is None else 0.0,
                 max_inflight=max_inflight,
-                rng=lambda: 0.5,
+                rng=lambda: draw,
                 metrics=cast("MetricsProvider", self.metrics),
                 facts=cast("FactPublisher", self.facts),
+                rate=rate_provider,
             ),
         )
 
@@ -783,3 +797,349 @@ def test_grade_counter_labels_are_org_and_passed_only() -> None:
         )
         in calls
     )
+
+
+_RATE_ERRORS = "eval_online_rate_errors_total"
+"""The counter of rate reads that failed and sampled nothing."""
+
+
+def _rate_errors(rig: _Rig) -> int:
+    """Return how many failed rate reads ``rig`` counted.
+
+    Args:
+        rig: The rig whose metrics are read.
+
+    Returns:
+        The ``eval_online_rate_errors_total`` increments; 0 when never registered.
+
+    """
+    counter = rig.counters.get(_RATE_ERRORS)
+    return 0 if counter is None else cast("MagicMock", counter.inc).call_count
+
+
+@pytest.mark.asyncio
+async def test_the_rate_is_read_per_call() -> None:
+    """The proxy asks the rate provider on every call, with that call's arguments.
+
+    Why this test is important:
+        Turning online evals off must take effect on the next answer, not the next
+        deploy; a rate read once at build time would need a redeploy.
+
+    What it tests:
+        A provider returning 0.0 then 1.0 (draw 0.5) schedules no grade for the first
+        call and one for the second, and it saw each call's arguments.
+    """
+    seen: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    rates = iter((0.0, 1.0))
+
+    def provider(args: tuple[object, ...], kwargs: dict[str, object]) -> float:
+        """Return the next rate and remember the call.
+
+        Args:
+            args: The call's positional arguments.
+            kwargs: The call's keyword arguments.
+
+        Returns:
+            The next rate.
+
+        """
+        seen.append((args, kwargs))
+        return next(rates)
+
+    rig = _Rig(rate_provider=provider)
+
+    _ = await rig.answer("first?")
+    await rig.proxy.drain()
+    assert rig.grade_call.await_count == 0
+    _ = await rig.answer("second?")
+    await rig.proxy.drain()
+
+    assert rig.grade_call.await_count == 1
+    assert seen == [(("first?",), {}), (("second?",), {})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("rate", "draw", "graded"), [(1.7, 0.99, 1), (-0.3, 0.0, 0)])
+async def test_a_rate_outside_the_unit_interval_is_clamped(
+    rate: float, draw: float, graded: int
+) -> None:
+    """A provider's rate outside ``[0, 1]`` is clamped, never trusted.
+
+    Why this test is important:
+        The rate comes from a runtime setting; a value above 1 or below 0 must still
+        mean "everything" or "nothing", not an error on the request path.
+
+    What it tests:
+        1.7 samples at a draw of 0.99; -0.3 never samples, even at a draw of 0.
+
+    Args:
+        rate: The provider's rate.
+        draw: The random draw.
+        graded: How many grades must run.
+
+    """
+    rig = _Rig(rate_provider=lambda _args, _kwargs: rate, draw=draw)
+
+    _ = await rig.answer()
+    await rig.proxy.drain()
+
+    assert rig.grade_call.await_count == graded
+
+
+def _raise_unavailable(_args: tuple[object, ...], _kwargs: dict[str, object]) -> NoReturn:
+    """Raise a coded failure, as a settings read that lost its backend would.
+
+    Args:
+        _args: The call's positional arguments (unused).
+        _kwargs: The call's keyword arguments (unused).
+
+    Raises:
+        AppError: ``UNAVAILABLE``, always.
+
+    """
+    raise AppError(ErrorCode.UNAVAILABLE, "settings down")
+
+
+def _raise_runtime(_args: tuple[object, ...], _kwargs: dict[str, object]) -> NoReturn:
+    """Raise an uncoded failure.
+
+    Args:
+        _args: The call's positional arguments (unused).
+        _kwargs: The call's keyword arguments (unused).
+
+    Raises:
+        RuntimeError: Always.
+
+    """
+    msg = "bug"
+    raise RuntimeError(msg)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "logged"),
+    [
+        (_raise_unavailable, {"error_code": "UNAVAILABLE", "exc_info": True}),
+        (_raise_runtime, {"error_code": "INTERNAL", "exc_info": True}),
+        (lambda _args, _kwargs: math.nan, {"error_code": "INVALID_INPUT"}),
+    ],
+)
+async def test_a_failing_rate_provider_fails_closed_and_is_counted(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: SampleRateProvider,
+    logged: dict[str, object],
+) -> None:
+    """A rate provider that fails samples nothing, and the failure is counted.
+
+    Why this test is important:
+        The rate read is on the request path: it must never fail an answer, and a broken
+        provider at full load must not flood the log.
+
+    What it tests:
+        A provider raising a coded error, raising an uncoded one, or returning NaN
+        schedules no grade, returns the answer unchanged and counts
+        ``eval_online_rate_errors_total`` once per call; one warning
+        ``online eval rate failed`` names the code (with the traceback when the
+        provider raised), and a second failure logs nothing more until a read succeeds.
+
+    Args:
+        monkeypatch: Swaps the module's logger factory for a mock before the proxy is
+            built.
+        provider: The failing rate provider.
+        logged: The fields the warning carries: its code, and ``exc_info`` when the
+            provider raised.
+
+    """
+    logger = MagicMock()
+    monkeypatch.setattr(eval_sampling, "get_logger", lambda _name: logger)
+    rig = _Rig(rate_provider=provider)
+
+    assert await rig.answer() == _ANSWER
+    assert await rig.answer() == _ANSWER
+    await rig.proxy.drain()
+
+    assert rig.grade_call.await_count == 0
+    assert _rate_errors(rig) == _TWO
+    cast("MagicMock", logger.warning).assert_called_once_with(
+        "online eval rate failed", **logged
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_rate_warning_logs_again_after_a_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failure after a successful read is logged again.
+
+    Why this test is important:
+        Logging only the first failure of a streak must not silence a provider that
+        recovers and then breaks again.
+
+    What it tests:
+        fail, succeed, fail logs two warnings and counts two errors.
+
+    Args:
+        monkeypatch: Swaps the module's logger factory for a mock before the proxy is
+            built.
+
+    """
+    logger = MagicMock()
+    monkeypatch.setattr(eval_sampling, "get_logger", lambda _name: logger)
+    rates = iter((math.nan, 0.0, math.nan))
+    rig = _Rig(rate_provider=lambda _args, _kwargs: next(rates))
+
+    for _ in range(_THREE):
+        _ = await rig.answer()
+
+    assert _rate_errors(rig) == _TWO
+    assert cast("MagicMock", logger.warning).call_count == _TWO
+
+
+@pytest.mark.asyncio
+async def test_a_fixed_rate_stays_the_default() -> None:
+    """Without a provider the fixed rate behaves as before.
+
+    Why this test is important:
+        Every composition root built before the provider existed sets only
+        ``sample_rate``; it must keep the zero-cost passthrough and its sampling.
+
+    What it tests:
+        ``sample_rate`` 0.0 with no provider hands back the inner method itself; 0.5 at
+        a draw of 0.5 samples nothing and at a draw of 0.4 samples one.
+    """
+    off = _Rig(rate=0.0)
+    assert off.workflow.answer is off.answer_call
+
+    half = _Rig(rate=0.5)
+    _ = await half.answer()
+    lower = _Rig(rate=0.5, draw=0.4)
+    _ = await lower.answer()
+    await half.proxy.drain()
+    await lower.proxy.drain()
+
+    assert (half.grade_call.await_count, lower.grade_call.await_count) == (0, 1)
+
+
+def test_a_provider_and_a_nonzero_sample_rate_are_refused() -> None:
+    """Options carrying both a rate provider and a fixed rate are refused.
+
+    Why this test is important:
+        Two sources for one rate would leave the operator unsure which one is live.
+
+    What it tests:
+        ``sample_rate`` 0.5 with a provider raises ``INVALID_INPUT``; a provider with
+        ``sample_rate`` 0.0 builds; ``fixed_sample_rate`` refuses a rate outside
+        ``[0, 1]`` and returns its rate whatever the call.
+    """
+    grader = cast("Grader", create_autospec(Grader, instance=True))
+    sink = cast("OnlineEvalSink", create_autospec(OnlineEvalSink, instance=True))
+
+    with pytest.raises(AppError) as exc:
+        _ = EvalSamplingOptions(
+            grader=grader,
+            sink=sink,
+            capture=_capture,
+            sample_rate=0.5,
+            rate=lambda _args, _kwargs: 1.0,
+        )
+    assert exc.value.code is ErrorCode.INVALID_INPUT
+
+    _ = EvalSamplingOptions(
+        grader=grader, sink=sink, capture=_capture, rate=lambda _args, _kwargs: 1.0
+    )
+    with pytest.raises(AppError) as fixed:
+        _ = fixed_sample_rate(1.5)
+    assert fixed.value.code is ErrorCode.INVALID_INPUT
+    assert fixed_sample_rate(0.25)(("q",), {}) == pytest.approx(0.25)
+
+
+_REQUEST = contextvars.ContextVar("request", default="")
+"""Stands in for a consumer's request scope (its usage scope or route context)."""
+
+
+@pytest.mark.asyncio
+async def test_the_grade_runs_in_the_callers_context() -> None:
+    """The background grade sees the caller's context variables.
+
+    Why this test is important:
+        The judge's model calls are accounted to the request's org through a context
+        variable; a grade that ran outside the caller's context would be charged to
+        nobody.
+
+    What it tests:
+        A ``ContextVar`` set before the call is what the grader reads inside the grade,
+        and resetting it after the call does not change what the grade saw.
+    """
+    rig = _Rig()
+    seen: list[str] = []
+    release = asyncio.Event()
+
+    async def grade(_case: EvalCase, _output: EvalOutput) -> GradeResult:
+        """Wait for the reset, then read the request variable.
+
+        Args:
+            _case: The eval case (unused).
+            _output: The graded output (unused).
+
+        Returns:
+            A passing grade.
+
+        """
+        _ = await release.wait()
+        seen.append(_REQUEST.get())
+        return _grade(passed=True)
+
+    rig.grade_call.side_effect = grade
+    token = _REQUEST.set("org-1")
+    _ = await rig.answer()
+    _REQUEST.reset(token)
+    release.set()
+    await rig.proxy.drain()
+
+    assert seen == ["org-1"]
+
+
+@pytest.mark.asyncio
+async def test_the_grader_receives_the_captured_sources() -> None:
+    """The grader receives the capture's output, sources included.
+
+    Why this test is important:
+        A grounded judge grades against the sources the capture supplies; a proxy that
+        rebuilt the output would drop them and leave every live answer ungraded.
+
+    What it tests:
+        A capture returning an output with one source hands the grader exactly that
+        output.
+    """
+    output = EvalOutput(
+        answer=_ANSWER,
+        citations=("d1",),
+        trace_id="t-1",
+        sources=(EvalSource(id="d1", text="t1"),),
+    )
+    rig = _Rig()
+    captured = _capture(("pto?",), {}, _ANSWER)
+    assert captured is not None
+    rig.proxy = EvalSamplingProxy(
+        rig.inner,
+        EvalSamplingOptions(
+            grader=cast("Grader", rig.grader),
+            sink=cast("OnlineEvalSink", rig.sink),
+            capture=lambda _a, _k, _r: OnlineEvalCapture(
+                case=captured.case,
+                output=output,
+                org_id="o-1",
+                workspace_id="w-1",
+                request_id="r-1",
+                model="m",
+                prompt_version="v1",
+            ),
+            sample_rate=1.0,
+            rng=lambda: 0.5,
+        ),
+    )
+
+    _ = await rig.answer()
+    await rig.proxy.drain()
+
+    rig.grade_call.assert_awaited_once_with(captured.case, output)

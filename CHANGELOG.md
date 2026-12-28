@@ -46,6 +46,12 @@ All notable changes to this project are recorded here. The format follows
   reply leaves the case ungraded under it (logged `llm judge could not grade`); the reference
   rubric still fails the case on a call or reply failure. An injected prompt wins over the
   configured rubric.
+- Python: `EvalSamplingOptions.rate`, `SampleRateProvider` and `fixed_sample_rate`: the online
+  eval proxy reads each call's sample rate from an injected synchronous provider, clamps it to
+  `[0, 1]`, and fails closed to 0 when the provider raises or returns NaN, counting
+  `eval_online_rate_errors_total` and logging `online eval rate failed` once per run of
+  failures. A fixed `sample_rate` stays the default; setting both is `INVALID_INPUT`. The
+  background grade runs in a copy of the caller's context (now documented and tested).
 
 ### Changed
 

@@ -14,6 +14,7 @@ from techai_webutils.clients.decorators.audit_proxy import AuditEnforcement, Aud
 from techai_webutils.clients.decorators.eval_sampling import (
     EvalSamplingOptions,
     EvalSamplingProxy,
+    fixed_sample_rate,
 )
 from techai_webutils.clients.decorators.quota_gate import admit_or_raise
 from techai_webutils.clients.decorators.token_accounting import (
@@ -34,6 +35,7 @@ __all__ = [
     "TokenAccountingProxy",
     "UsageTapProvider",
     "admit_or_raise",
+    "fixed_sample_rate",
     "tap_usage",
     "usage_from_llm",
 ]

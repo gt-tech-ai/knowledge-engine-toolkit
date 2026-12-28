@@ -360,9 +360,15 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `INTERNAL`).
 - **Python — online eval sampling.** `clients/decorators/eval_sampling.EvalSamplingProxy`
   is the outermost layer of the AI band, inside recovery. It returns each `answer` (the
-  `EvalSamplingOptions.method`) first, then, with probability `sample_rate`, grades the call
-  in an `asyncio` task (at most `max_inflight` at once; a sample beyond is dropped and
-  counted). The injected `capture` maps the call to an `OnlineEvalCapture` (case, output,
+  `EvalSamplingOptions.method`) first, then reads that call's rate from the injected
+  `SampleRateProvider` (`EvalSamplingOptions.rate`, given the call's arguments, synchronous
+  and I/O-free, so a runtime setting turns sampling off on the next answer;
+  `fixed_sample_rate(sample_rate)` when none is set), clamps it to `[0, 1]` and with that
+  probability grades the call in an `asyncio` task (at most `max_inflight` at once; a sample
+  beyond is dropped and counted). A provider that raises or returns NaN samples nothing, counts
+  `eval_online_rate_errors_total` and logs `online eval rate failed` once per run of failures.
+  The task is created inside the call, so it runs in a copy of the caller's `contextvars`
+  context: the request's usage scope and route context reach the grader and its model calls. The injected `capture` maps the call to an `OnlineEvalCapture` (case, output,
   tenant labels; `None` or no org skips it); the grade is recorded as a content-free,
   tenant-scoped `OnlineEvalSample` (`core/interfaces/online_eval`) through an
   `OnlineEvalSink`, moves the `eval_online_pass_rate` EWMA gauge, counts it in
@@ -371,7 +377,7 @@ collaborator or zero timeout skips its layer; recovery needs none.
   with `source=online`. Nothing in the task reaches the caller (counted
   `eval_online_samples_total{outcome=error}`), and a metrics emission that raises is logged
   at warning with its series name and skipped, never failing an answer; at `sample_rate`
-  0.0 every attribute is the inner one. `drain()` awaits the running grades on shutdown.
+  0.0 with no rate provider every attribute is the inner one. `drain()` awaits the running grades on shutdown.
 - **Python — semantic cache proxy.** `clients/semantic_cache/proxy.SemanticCacheProxy`
   is a read-through decorator around one bound method (`SemanticCacheBinding`: the unary `method`,
   optionally a `stream_method`, and how arguments map to a query and a `CacheNamespace`). A hit
