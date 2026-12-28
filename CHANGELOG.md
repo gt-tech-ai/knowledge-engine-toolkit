@@ -38,9 +38,19 @@ All notable changes to this project are recorded here. The format follows
   `go/format`. `openapi.Role`, `Binding`, `Classify`, `RouteEntry` and `Violation` are now
   aliases of its types, and `BuildRouteTable` and `CheckCompleteness` call its `Build` and
   `CheckCompleteness`; their behavior is unchanged.
+- Python: the `llm_judge` `grounded` rubric grades an answer with no reference against the
+  sources its output carries: `JudgeRubric` (`reference`, `grounded`), `GROUNDED_RUBRIC`,
+  `JudgePrompt.grounded()` (with `needs_sources`, `max_sources` 8 and `max_source_chars` 2000),
+  `GraderConfig.rubric` (default `reference`; an unknown one is `INVALID_INPUT`), `EvalSource`
+  and `EvalOutput.sources`. An output without sources, a failed judge call or an unparseable
+  reply leaves the case ungraded under it (logged `llm judge could not grade`); the reference
+  rubric still fails the case on a call or reply failure. An injected prompt wins over the
+  configured rubric.
 
 ### Changed
 
+- Python: a `JudgePrompt` that does not need a reference renders no `Reference answer` line
+  when the case has none (it rendered `Reference answer: (none)`).
 - Go and Python: the conversation baggage members are `conversation.id`, `turn.index` and
   `turn.prev_traceparent` (the first two named as the span attributes they become).
   `InjectConversation` writes only these; `BaggageConversationID`, `BaggageTurnIndex`,

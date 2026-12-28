@@ -16,6 +16,16 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, slots=True)
+class EvalSource:
+    """One source an answer was generated from, with its text."""
+
+    id: str
+    """The source's id (a chunk or document id, as the producer names it)."""
+    text: str
+    """The text the answer was generated from."""
+
+
+@dataclass(frozen=True, slots=True)
 class EvalOutput:
     """What the system under test produced for one case."""
 
@@ -28,6 +38,9 @@ class EvalOutput:
     retrieved: tuple[str, ...] = ()
     """Ids of the documents retrieval ranked for the case, best first (ranking
     graders)."""
+    sources: tuple[EvalSource, ...] = ()
+    """The sources the answer was generated from, in order, with their text; empty when
+    the producer supplies none. A grounded judge reads them."""
 
 
 @dataclass(frozen=True, slots=True)

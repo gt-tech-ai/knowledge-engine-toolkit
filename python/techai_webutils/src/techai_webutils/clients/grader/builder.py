@@ -4,13 +4,15 @@
 quality against golden blocks, one ``ParseAspect`` per grader), ``ranking`` (a retrieval
 ranking against relevance judgments, one ``RankingMetric`` at cutoff ``k`` per grader),
 ``code`` (deterministic checks of the answer, ``GraderConfig.checks``) or ``llm_judge``
-(an injected judge ``LLMProvider`` scores the answer by a ``JudgePrompt`` rubric; eval
-context only) or ``composite`` (the weighted mean of child graders, built recursively,
-passing when its required children pass). ``code``, ``llm_judge`` and ``composite`` are
-imported lazily.
+(an injected judge ``LLMProvider`` scores the answer by a ``JudgePrompt`` rubric: the
+injected prompt, else the built-in one ``GraderConfig.rubric`` names, ``reference`` or
+``grounded``; eval context only) or ``composite`` (the weighted mean of child graders,
+built recursively, passing when its required children pass). ``code``, ``llm_judge`` and
+``composite`` are imported lazily.
 An unknown kind, a ``parse`` grader with no or an unknown aspect, a ``ranking`` grader
 with an unknown metric or a cutoff below 1, a ``code`` grader with no, an unknown or a
-misconfigured check, an ``llm_judge`` grader with no judge model, a malformed or more than
+misconfigured check, an ``llm_judge`` grader with no judge model or an unknown rubric, a
+malformed or more than
 ``MAX_COMPOSITE_DEPTH`` deep ``composite`` grader, or a pass score outside ``[0, 1]``
 raises ``AppError(INVALID_INPUT)``.
 """
@@ -32,7 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     from techai_webutils.clients.grader.code import CheckSpec
-    from techai_webutils.clients.grader.llm_judge import JudgePrompt
+    from techai_webutils.clients.grader.llm_judge import JudgePrompt, JudgeRubric
     from techai_webutils.core.interfaces.grader import Grader
     from techai_webutils.core.interfaces.llm import LLMProvider
 
@@ -87,6 +89,10 @@ class GraderConfig:
     """The judge model an eval composition root builds (``new_llm_from_config``) and
     injects into an ``llm_judge`` grader: a cheaper model than the answering one. The
     factory never builds it."""
+    rubric: str = "reference"
+    """The ``JudgeRubric`` an ``llm_judge`` grader uses when no prompt is injected:
+    ``reference`` (grades against ``expected.reference_answer``) or ``grounded`` (grades
+    against the output's sources); unused by other kinds."""
     children: tuple[GraderConfig, ...] = ()
     """A ``composite`` grader's children, in order; unused by other kinds."""
     weights: Mapping[str, float] = field(default_factory=dict[str, float])
@@ -168,8 +174,8 @@ def grader_from_config(
     Raises:
         AppError: ``INVALID_INPUT`` for an unknown kind, a ``parse`` kind with no or an
             unknown aspect, a ``ranking`` kind with an unknown metric or a cutoff below
-            1, an ``llm_judge`` kind with no ``llm``, or composites nested more than
-            ``MAX_COMPOSITE_DEPTH`` deep.
+            1, an ``llm_judge`` kind with no ``llm`` or an unknown rubric, or
+            composites nested more than ``MAX_COMPOSITE_DEPTH`` deep.
 
     """
     if config.kind == GraderKind.COMPOSITE:
@@ -194,7 +200,7 @@ def grader_from_config(
         if llm is None:
             msg = "llm_judge grader requires a judge LLMProvider"
             raise AppError(ErrorCode.INVALID_INPUT, msg)
-        return _llm_judge(llm, judge_prompt, config.pass_score)
+        return _llm_judge(llm, judge_prompt, config.pass_score, config.rubric)
     if config.kind == GraderKind.RANKING:
         return _ranking(config)
     if config.kind != GraderKind.PARSE:
@@ -249,25 +255,43 @@ def _code(checks: Sequence[CheckSpec]) -> Grader:
     return build(checks)
 
 
-def _llm_judge(llm: LLMProvider, prompt: JudgePrompt | None, pass_score: float) -> Grader:
+def _llm_judge(
+    llm: LLMProvider, prompt: JudgePrompt | None, pass_score: float, rubric: str
+) -> Grader:
     """Build the ``llm_judge`` grader, importing its package lazily.
 
     Args:
         llm: The judge model.
-        prompt: The rubric; ``None`` keeps the embedded default, which grades against a
-            reference answer (a case without one is left ungraded).
+        prompt: The injected rubric prompt; ``None`` uses the built-in one ``rubric``
+            names.
         pass_score: The bar a judged score must reach.
+        rubric: The built-in rubric: ``reference`` grades against a reference answer (a
+            case without one is left ungraded), ``grounded`` against the output's
+            sources (an output without any is left ungraded).
 
     Returns:
         The ``llm_judge`` grader.
 
+    Raises:
+        AppError: ``INVALID_INPUT`` for an unknown rubric.
+
     """
     module = importlib.import_module("techai_webutils.clients.grader.llm_judge")
-    prompt_cls = cast("Callable[..., JudgePrompt]", module.JudgePrompt)
+    prompt_cls = cast("type[JudgePrompt]", module.JudgePrompt)
     grader_cls = cast(
         "Callable[[LLMProvider, JudgePrompt, float], Grader]", module.LlmJudgeGrader
     )
-    return grader_cls(llm, prompt or prompt_cls(needs_reference=True), pass_score)
+    rubrics = cast("type[JudgeRubric]", module.JudgeRubric)
+    if rubric not in set(rubrics):
+        msg = f"unknown llm_judge rubric: {rubric!r}"
+        raise AppError(ErrorCode.INVALID_INPUT, msg)
+    if prompt is None:
+        prompt = (
+            prompt_cls.grounded()
+            if rubric == rubrics.GROUNDED
+            else prompt_cls(needs_reference=True)
+        )
+    return grader_cls(llm, prompt, pass_score)
 
 
 def _composite(

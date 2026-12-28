@@ -2087,8 +2087,11 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   against golden blocks; `ranking`, recall@k, nDCG@k and reciprocal rank; `code`, hermetic
   checks of the answer: `exact_match`, `regex`, `contains`, `json_schema` (the `grader-code`
   extra), `citation_precision`, `citation_recall` and the `rubric` proxy; `llm_judge`, an
-  injected judge `LLMProvider` scoring by a `JudgePrompt` rubric, built at an eval
-  composition root and never on the request path; `composite`, the weighted mean of child
+  injected judge `LLMProvider` scoring by a `JudgePrompt` rubric (an injected prompt, else
+  the built-in one `GraderConfig.rubric` names: `reference`, against
+  `expected.reference_answer`, or `grounded`, against the `EvalOutput.sources` the output
+  carries, with no reference, for sampled live answers), built at an eval composition root
+  and never on the request path; `composite`, the weighted mean of child
   graders labelled by aspect, passing when its required children pass, each child's verdict
   kept in `GradeResult.components` and labelled with its config aspect (`GradeResult.aspect`;
   `grader` keeps the kind, so two children of one kind stay apart); and `abstention.AbstentionGrader`, a decorator a
@@ -2100,7 +2103,10 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   per baselined grader, the `eval_score_drift` gauge `{model, prompt_version, grader, org}`,
   fail-open). **Ungraded cases.** A grader that cannot grade a case (the `code` checks
   `exact_match` and `citation_*` without their `expected` key; the `llm_judge` reference
-  rubric without `reference_answer`, which never calls the model) returns
+  rubric without `reference_answer` and the grounded rubric without sources, neither of
+  which calls the model; the grounded rubric when the judge call fails or its reply does
+  not parse, logged as `llm judge could not grade`, where the reference rubric fails the
+  case) returns
   `GradeResult.abstain(...)` (`graded=False`, score 0.0, not passed). `composite` renormalizes
   its weights over graded children (all ungraded: ungraded); `ThresholdEvaluator` combines
   graded grades only (`EvalResult.graded`); `run_eval` rates over graded cases, so
