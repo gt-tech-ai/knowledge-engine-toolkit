@@ -20,11 +20,15 @@ A ledger error is a raised ``check_budget`` *or* a decision whose reason is
 overrides the soft/hard default; ``shadow`` never rejects. With ``per_budget`` set, an
 exhausted budget uses the enforcement its owner stored on it
 (``BudgetDecision.enforcement``) when the decision carries one; ledger errors keep the
-policy's own. Whatever level applies is then capped at the decision's enforcement
-ceiling (``BudgetDecision.ceiling``), with or without ``per_budget``: a ``shadow``
-ceiling on a node serves its calls even under a ``hard`` policy. A rejection is a coded
-``QuotaExceededError`` raised by the caller, before the model call, and the refusal
-records the level that refused (``refusing_enforcement``).
+policy's own. Whatever level applies is then floored at the decision's enforcement
+ceiling (``BudgetDecision.ceiling``), with or without ``per_budget``: a ``hard`` ceiling
+on any node refuses an exhausted budget even under a ``shadow`` policy. A failed-open
+decision that still carries a ceiling stricter than the policy's level takes that level's
+ledger-error default, whatever ``on_ledger_error`` says (a ``hard`` ceiling fails closed
+under a ``soft`` policy); a raised check, and a backend that reads its ceilings with its
+limits (the Redis ledger), carry none, so the policy's own rule applies. A ceiling only
+ever tightens. A rejection is a coded ``QuotaExceededError`` raised by the caller, before
+the model call, and the refusal records the level that refused (``refusing_enforcement``).
 """
 
 from __future__ import annotations
@@ -47,9 +51,9 @@ __all__ = [
     "Enforcement",
     "OnLedgerError",
     "Verdict",
-    "cap_enforcement",
     "decide",
     "effective_enforcement",
+    "floor_enforcement",
     "refusing_enforcement",
 ]
 """``Enforcement`` is re-exported from core, so importers of this module keep working."""
@@ -111,35 +115,36 @@ class Verdict:
 
 
 _STRICTNESS = {Enforcement.SHADOW: 0, Enforcement.SOFT: 1, Enforcement.HARD: 2}
-"""How strictly each level enforces: a ceiling caps a level that ranks above it."""
+"""How strictly each level enforces: a ceiling floors a level that ranks below it."""
 
 
-def cap_enforcement(
-    own: Enforcement | None, ceiling: Enforcement | None
+def floor_enforcement(
+    own: Enforcement | None, floor: Enforcement | None
 ) -> Enforcement | None:
-    """Return ``own`` capped at ``ceiling``: the looser of the two.
+    """Return ``own`` floored at ``floor``: the stricter of the two.
 
-    A ceiling only ever lowers an enforcement: ``None`` or ``hard`` caps nothing, and
-    ``None`` for ``own`` stays ``None``.
+    A floor only ever raises an enforcement: ``None`` or ``shadow`` floors nothing, and
+    ``None`` for ``own`` stays ``None``, so a budget that stores no level still falls to
+    the policy's.
 
     Args:
-        own: The level to cap.
-        ceiling: The strictest ceiling, or ``None``.
+        own: The level to floor.
+        floor: The strictest ceiling, or ``None``.
 
     Returns:
-        The capped level.
+        The floored level.
 
     """
-    if own is None or ceiling is None:
+    if own is None or floor is None:
         return own
-    return own if _STRICTNESS[own] <= _STRICTNESS[ceiling] else ceiling
+    return own if _STRICTNESS[own] >= _STRICTNESS[floor] else floor
 
 
 def effective_enforcement(policy: BudgetPolicy, decision: BudgetDecision) -> Enforcement:
-    """Return the level that judges an exhausted or stale ``decision``.
+    """Return the level that judges ``decision``.
 
     It is the budget's own level under ``per_budget`` when the decision carries one,
-    else the policy's, then capped at the decision's ceiling.
+    else the policy's, then floored at the decision's ceiling.
 
     Args:
         policy: The budget policy.
@@ -154,10 +159,35 @@ def effective_enforcement(policy: BudgetPolicy, decision: BudgetDecision) -> Enf
         level = decision.enforcement
     if (
         decision.ceiling is not None
-        and _STRICTNESS[decision.ceiling] < _STRICTNESS[level]
+        and _STRICTNESS[decision.ceiling] > _STRICTNESS[level]
     ):
         return decision.ceiling
     return level
+
+
+def _ledger_error_action(
+    policy: BudgetPolicy, decision: BudgetDecision | None
+) -> OnLedgerError:
+    """Return what a ledger error does, floored at the ceiling a decision carries.
+
+    A raised check carries no ceiling and follows the policy, as does a failed-open
+    decision from a backend that reads its ceilings with its limits (the Redis ledger's
+    carry none). A failed-open decision that still carries a ceiling stricter than the
+    policy's level takes that level's default (``hard`` denies), since an override set
+    for a looser level does not loosen a ceiling.
+
+    Args:
+        policy: The budget policy.
+        decision: The failed-open decision, or ``None`` when the check raised.
+
+    Returns:
+        Whether the ledger error serves or refuses.
+
+    """
+    ceiling = None if decision is None else decision.ceiling
+    if ceiling is None or _STRICTNESS[ceiling] <= _STRICTNESS[policy.enforcement]:
+        return policy.ledger_error_action()
+    return BudgetPolicy(enforcement=ceiling).ledger_error_action()
 
 
 def decide(
@@ -181,7 +211,7 @@ def decide(
         or decision is None
         or decision.reason == LEDGER_UNAVAILABLE_REASON
     ):
-        if policy.ledger_error_action() is OnLedgerError.ALLOW:
+        if _ledger_error_action(policy, decision) is OnLedgerError.ALLOW:
             return Verdict(
                 serve=True, would_exceed=False, reason="ledger_error_fail_open"
             )

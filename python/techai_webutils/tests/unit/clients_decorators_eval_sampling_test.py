@@ -16,8 +16,9 @@ What it tests:
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, ClassVar, cast, final
-from unittest.mock import AsyncMock, MagicMock, call, create_autospec
+import contextvars
+from typing import TYPE_CHECKING, cast
+from unittest.mock import MagicMock, call, create_autospec
 
 import pytest
 
@@ -27,23 +28,18 @@ from techai_webutils.clients.decorators.eval_sampling import (
     EvalSamplingProxy,
 )
 from techai_webutils.core.errors import AppError, ErrorCode
-from techai_webutils.core.interfaces.dataset import EvalCase
-from techai_webutils.core.interfaces.fact_publisher import FactPublisher
-from techai_webutils.core.interfaces.grader import EvalOutput, Grader, GradeResult
-from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
-from techai_webutils.core.interfaces.online_eval import (
-    OnlineEvalCapture,
-    OnlineEvalSample,
-    OnlineEvalSink,
+from techai_webutils.core.interfaces.grader import (
+    EvalOutput,
+    EvalSource,
+    Grader,
+    GradeResult,
 )
+from techai_webutils.core.interfaces.online_eval import OnlineEvalCapture, OnlineEvalSink
+from tests.eval_sampling_rig import ANSWER, Rig, capture_call, make_grade
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
+    from techai_webutils.core.interfaces.dataset import EvalCase
     from techai_webutils.core.types.fact import Fact
-
-_ANSWER = "New hires get 15 days."
-"""What the wrapped workflow answers."""
 
 _ANSWER_BOUND_S = 5.0
 """How long a test with a blocked grader lets an answer take before failing (an answer
@@ -54,207 +50,6 @@ _TWO = 2
 
 _THREE = 3
 """The number of samples a three-answer test records."""
-
-
-@final
-class _Workflow:
-    """The shape the proxy wraps: an async ``answer`` and a plain attribute."""
-
-    name: ClassVar[str] = "query"
-    """A non-callable attribute the proxy passes through."""
-
-    async def answer(self, query: str) -> str:
-        """Answer ``query``.
-
-        Args:
-            query: The question.
-
-        Returns:
-            The answer.
-
-        Raises:
-            NotImplementedError: Always; the proxy under test never calls it.
-
-        """
-        raise NotImplementedError(query)
-
-
-def _capture(
-    args: tuple[object, ...], _kwargs: Mapping[str, object], result: object
-) -> OnlineEvalCapture | None:
-    """Grade the call's query and answer under an org chosen by the query.
-
-    Query ``skip`` returns ``None``; ``other?`` is org ``o-2``; ``no-org`` has an empty
-    org (so the proxy skips it); every other query is org ``o-1``.
-
-    Args:
-        args: The proxied call's positional arguments; the first is the query.
-        _kwargs: The proxied call's keyword arguments (unused).
-        result: The proxied call's answer.
-
-    Returns:
-        The capture, or ``None`` to skip.
-
-    """
-    query = cast("str", args[0])
-    if query == "skip":
-        return None
-    org = {"other?": "o-2", "no-org": ""}.get(query, "o-1")
-    return OnlineEvalCapture(
-        case=EvalCase(id="r-1", inputs={"query": query}, expected={}, metadata={}),
-        output=EvalOutput(answer=cast("str", result), citations=(), trace_id="t-1"),
-        org_id=org,
-        workspace_id="w-1",
-        request_id="r-1",
-        model="m",
-        prompt_version="v1",
-    )
-
-
-def _grade(*, passed: bool) -> GradeResult:
-    """Return a grade that passes or fails.
-
-    Args:
-        passed: Whether the grade passes.
-
-    Returns:
-        The grade.
-
-    """
-    return GradeResult("judge", 1.0 if passed else 0.0, passed=passed, rationale="r")
-
-
-@final
-class _Rig:
-    """The proxy under test with its mocked collaborators."""
-
-    def __init__(
-        self,
-        *,
-        rate: float = 1.0,
-        max_inflight: int = 4,
-        grade: GradeResult | Exception | None = None,
-    ) -> None:
-        """Build the proxy over mocked boundaries.
-
-        Args:
-            rate: The sample rate.
-            max_inflight: The in-flight cap.
-            grade: What the grader returns or raises (a passing grade by default).
-
-        """
-        self.inner: MagicMock = cast(
-            "MagicMock", create_autospec(_Workflow, instance=True)
-        )
-        self.answer_call: AsyncMock = cast("AsyncMock", self.inner.answer)
-        self.answer_call.return_value = _ANSWER
-        self.inner.name = "query"
-        self.grader: MagicMock = cast("MagicMock", create_autospec(Grader, instance=True))
-        self.grade_call: AsyncMock = cast("AsyncMock", self.grader.grade)
-        outcome = grade if grade is not None else _grade(passed=True)
-        if isinstance(outcome, Exception):
-            self.grade_call.side_effect = outcome
-        else:
-            self.grade_call.return_value = outcome
-        self.sink: MagicMock = cast(
-            "MagicMock", create_autospec(OnlineEvalSink, instance=True)
-        )
-        self.facts: MagicMock = cast(
-            "MagicMock", create_autospec(FactPublisher, instance=True)
-        )
-        self.metrics: MagicMock = cast(
-            "MagicMock", create_autospec(MetricsProvider, instance=True)
-        )
-        self.counters: dict[str, MagicMock] = {}
-        cast("MagicMock", self.metrics.counter).side_effect = self._counter
-        self.proxy: EvalSamplingProxy = EvalSamplingProxy(
-            self.inner,
-            EvalSamplingOptions(
-                grader=cast("Grader", self.grader),
-                sink=cast("OnlineEvalSink", self.sink),
-                capture=_capture,
-                sample_rate=rate,
-                max_inflight=max_inflight,
-                rng=lambda: 0.5,
-                metrics=cast("MetricsProvider", self.metrics),
-                facts=cast("FactPublisher", self.facts),
-            ),
-        )
-
-    def _counter(
-        self, name: str, _help_text: str, _labels: list[str] | None = None
-    ) -> MagicMock:
-        """Return one counter mock per metric name, so each series is read apart.
-
-        Args:
-            name: The counter's metric name.
-            _help_text: The counter's help text (unused).
-            _labels: The counter's label names (unused).
-
-        Returns:
-            The counter mock registered under ``name``.
-
-        """
-        return self.counters.setdefault(
-            name, cast("MagicMock", create_autospec(MetricCounter, instance=True))
-        )
-
-    @property
-    def workflow(self) -> _Workflow:
-        """The proxy, seen as the workflow it wraps."""
-        return cast("_Workflow", cast("object", self.proxy))
-
-    async def answer(self, query: str = "pto?") -> str:
-        """Call ``answer`` through the proxy.
-
-        Args:
-            query: The question to ask.
-
-        Returns:
-            The answer.
-
-        """
-        return await self.workflow.answer(query)
-
-    def counted(self, outcome: str) -> int:
-        """Return how many samples were counted under ``outcome``.
-
-        Args:
-            outcome: The sample outcome label to read.
-
-        Returns:
-            The number of ``eval_online_samples_total`` increments for ``outcome``.
-
-        """
-        counter = self.counters["eval_online_samples_total"]
-        calls = cast("list[object]", cast("MagicMock", counter.inc).call_args_list)
-        return calls.count(call(outcome=outcome))
-
-    def grades(self) -> list[object]:
-        """Return the increments of the per-org grade counter.
-
-        Returns:
-            The ``eval_online_grades_total`` ``inc`` calls, in order; ``[]`` when the
-            counter was never registered.
-
-        """
-        counter = self.counters.get("eval_online_grades_total")
-        if counter is None:
-            return []
-        return cast("list[object]", cast("MagicMock", counter.inc).call_args_list)
-
-    def recorded(self) -> list[OnlineEvalSample]:
-        """Return the samples the sink received.
-
-        Returns:
-            The recorded samples, in order.
-
-        """
-        record = cast("AsyncMock", self.sink.record)
-        calls = cast(
-            "list[tuple[tuple[OnlineEvalSample], object]]", record.await_args_list
-        )
-        return [args[0] for args, _ in calls]
 
 
 @pytest.mark.asyncio
@@ -270,7 +65,7 @@ async def test_answer_returned_before_eval_task_completes() -> None:
         a bound, so an inline grade fails instead of hanging) and nothing is recorded;
         releasing the grader and draining records one sample.
     """
-    rig = _Rig()
+    rig = Rig()
     release = asyncio.Event()
 
     async def blocked(_case: EvalCase, _output: EvalOutput) -> GradeResult:
@@ -285,12 +80,12 @@ async def test_answer_returned_before_eval_task_completes() -> None:
 
         """
         _ = await release.wait()
-        return _grade(passed=True)
+        return make_grade(passed=True)
 
     rig.grade_call.side_effect = blocked
 
     async with asyncio.timeout(_ANSWER_BOUND_S):
-        assert await rig.answer() == _ANSWER
+        assert await rig.answer() == ANSWER
     assert rig.recorded() == []
 
     release.set()
@@ -309,9 +104,9 @@ async def test_raising_grader_does_not_propagate_to_answer() -> None:
         A grader raising ``AppError(UNAVAILABLE)`` leaves ``answer`` returning the inner
         answer; nothing is recorded and the sample is counted ``outcome=error``.
     """
-    rig = _Rig(grade=AppError(ErrorCode.UNAVAILABLE, "judge down"))
+    rig = Rig(grade=AppError(ErrorCode.UNAVAILABLE, "judge down"))
 
-    assert await rig.answer() == _ANSWER
+    assert await rig.answer() == ANSWER
     await rig.proxy.drain()
 
     assert rig.recorded() == []
@@ -331,11 +126,11 @@ async def test_sample_rate_zero_is_passthrough() -> None:
         grades nothing and counts no grade; the grade counter is registered exactly when
         the sample counter is.
     """
-    rig = _Rig(rate=0.0)
+    rig = Rig(rate=0.0)
 
     assert rig.workflow.answer is rig.answer_call
     assert rig.workflow.name == "query"
-    assert await rig.answer() == _ANSWER
+    assert await rig.answer() == ANSWER
     await rig.proxy.drain()
     rig.grade_call.assert_not_awaited()
     assert rig.grades() == []
@@ -356,7 +151,7 @@ async def test_sample_rate_one_enqueues_grade() -> None:
         record two samples counted ``outcome=graded``; a call the capture skips is
         counted ``outcome=skipped`` and grades nothing.
     """
-    rig = _Rig()
+    rig = Rig()
 
     _ = await rig.answer("a?")
     _ = await rig.answer("b?")
@@ -380,12 +175,12 @@ async def test_online_report_updates_pass_rate_gauge() -> None:
     What it tests:
         A passing grade sets the gauge to 1.0; a failing one then moves it to 0.9.
     """
-    rig = _Rig()
+    rig = Rig()
     gauge = cast("MagicMock", cast("MagicMock", rig.metrics.gauge).return_value)
 
     _ = await rig.answer()
     await rig.proxy.drain()
-    rig.grade_call.return_value = _grade(passed=False)
+    rig.grade_call.return_value = make_grade(passed=False)
     _ = await rig.answer()
     await rig.proxy.drain()
 
@@ -408,7 +203,7 @@ async def test_sampled_record_is_tenant_scoped() -> None:
         The sample carries the capture's org, workspace, request, model, prompt version
         and trace id, and the grader's verdict.
     """
-    rig = _Rig()
+    rig = Rig()
 
     _ = await rig.answer()
     await rig.proxy.drain()
@@ -420,7 +215,7 @@ async def test_sampled_record_is_tenant_scoped() -> None:
         "r-1",
     )
     assert (sample.model, sample.prompt_version, sample.trace_id) == ("m", "v1", "t-1")
-    assert sample.grade == _grade(passed=True)
+    assert sample.grade == make_grade(passed=True)
 
 
 @pytest.mark.asyncio
@@ -436,7 +231,7 @@ async def test_overflow_is_dropped_and_counted() -> None:
         returned, its sample is counted ``outcome=dropped_overflow`` and only one case is
         graded; only the released first sample counts as a grade.
     """
-    rig = _Rig(max_inflight=1)
+    rig = Rig(max_inflight=1)
     release = asyncio.Event()
 
     async def blocked(_case: EvalCase, _output: EvalOutput) -> GradeResult:
@@ -451,13 +246,13 @@ async def test_overflow_is_dropped_and_counted() -> None:
 
         """
         _ = await release.wait()
-        return _grade(passed=True)
+        return make_grade(passed=True)
 
     rig.grade_call.side_effect = blocked
 
     async with asyncio.timeout(_ANSWER_BOUND_S):
         _ = await rig.answer()
-        assert await rig.answer() == _ANSWER
+        assert await rig.answer() == ANSWER
     release.set()
     await rig.proxy.drain()
 
@@ -479,7 +274,7 @@ async def test_graded_sample_emits_one_online_fact() -> None:
         version, ``passed`` and ``score``); an unsampled call publishes none; a
         publisher that raises still leaves the answer returned and the sample recorded.
     """
-    rig = _Rig()
+    rig = Rig()
     publish = cast("MagicMock", rig.facts.publish)
 
     _ = await rig.answer()
@@ -491,12 +286,12 @@ async def test_graded_sample_emits_one_online_fact() -> None:
     assert (fact.dims["model"], fact.dims["prompt_version"]) == ("m", "v1")
     assert dict(fact.measures) == {"passed": 1.0, "score": 1.0}
 
-    quiet = _Rig(rate=0.0)
+    quiet = Rig(rate=0.0)
     _ = await quiet.answer()
     cast("MagicMock", quiet.facts.publish).assert_not_called()
 
     publish.side_effect = RuntimeError("bus down")
-    assert await rig.answer() == _ANSWER
+    assert await rig.answer() == ANSWER
     await rig.proxy.drain()
     assert len(rig.recorded()) == _TWO
 
@@ -524,7 +319,7 @@ def test_options_reject_an_invalid_rate_or_cap(rate: float, inflight: int) -> No
         _ = EvalSamplingOptions(
             grader=grader,
             sink=sink,
-            capture=_capture,
+            capture=capture_call,
             sample_rate=rate,
             max_inflight=inflight,
         )
@@ -543,7 +338,7 @@ async def test_ungraded_sample_is_counted_and_leaves_the_pass_rate_alone() -> No
         A passing sample then an ungraded one: the gauge was set once (1.0), the second
         is counted ``outcome=ungraded`` (not ``graded``), and one fact was published.
     """
-    rig = _Rig()
+    rig = Rig()
     gauge = cast("MagicMock", cast("MagicMock", rig.metrics.gauge).return_value)
 
     _ = await rig.answer()
@@ -572,13 +367,13 @@ async def test_graded_samples_count_one_grade_under_their_org() -> None:
         ``{org="o-1", passed="false"}`` once each, while the pass-rate gauge is still
         set per grade and all three count ``graded``.
     """
-    rig = _Rig()
+    rig = Rig()
     gauge = cast("MagicMock", cast("MagicMock", rig.metrics.gauge).return_value)
 
     _ = await rig.answer("a?")
     _ = await rig.answer("other?")
     await rig.proxy.drain()
-    rig.grade_call.return_value = _grade(passed=False)
+    rig.grade_call.return_value = make_grade(passed=False)
     _ = await rig.answer("a?")
     await rig.proxy.drain()
 
@@ -627,7 +422,7 @@ async def test_only_graded_samples_count_as_grades(
         outcome: The ``eval_online_samples_total`` outcome the sample counts under.
 
     """
-    rig = _Rig(grade=grade)
+    rig = Rig(grade=grade)
 
     _ = await rig.answer(query)
     await rig.proxy.drain()
@@ -636,7 +431,7 @@ async def test_only_graded_samples_count_as_grades(
     assert rig.counted(outcome) == 1
 
 
-def _emission(rig: _Rig, metric: str) -> MagicMock:
+def _emission(rig: Rig, metric: str) -> MagicMock:
     """Return the mock method that emits ``metric`` in ``rig``.
 
     Args:
@@ -681,10 +476,10 @@ async def test_raising_metric_is_logged_and_contained(
     """
     logger = MagicMock()
     monkeypatch.setattr(eval_sampling, "get_logger", lambda _name: logger)
-    rig = _Rig()
+    rig = Rig()
     _emission(rig, metric).side_effect = RuntimeError("registry down")
 
-    assert await rig.answer() == _ANSWER
+    assert await rig.answer() == ANSWER
     await rig.proxy.drain()
 
     assert rig.counted("graded") == 1
@@ -718,7 +513,7 @@ async def test_raising_sample_counter_never_fails_the_answer(
     """
     logger = MagicMock()
     monkeypatch.setattr(eval_sampling, "get_logger", lambda _name: logger)
-    rig = _Rig(max_inflight=1)
+    rig = Rig(max_inflight=1)
     _emission(rig, "eval_online_samples_total").side_effect = RuntimeError("down")
     release = asyncio.Event()
 
@@ -734,13 +529,13 @@ async def test_raising_sample_counter_never_fails_the_answer(
 
         """
         _ = await release.wait()
-        return _grade(passed=True)
+        return make_grade(passed=True)
 
     rig.grade_call.side_effect = blocked
 
     async with asyncio.timeout(_ANSWER_BOUND_S):
         _ = await rig.answer()
-        assert await rig.answer() == _ANSWER
+        assert await rig.answer() == ANSWER
     release.set()
     await rig.proxy.drain()
 
@@ -760,7 +555,7 @@ def test_grade_counter_labels_are_org_and_passed_only() -> None:
         ``eval_online_grades_total`` registers with labels ``["org", "passed"]``, and
         the sample and fact-error counters keep ``["outcome"]`` and ``[]``.
     """
-    rig = _Rig()
+    rig = Rig()
 
     calls = cast("MagicMock", rig.metrics.counter).call_args_list
     assert (
@@ -783,3 +578,95 @@ def test_grade_counter_labels_are_org_and_passed_only() -> None:
         )
         in calls
     )
+
+
+_REQUEST = contextvars.ContextVar("request", default="")
+"""Stands in for a consumer's request scope (its usage scope or route context)."""
+
+
+@pytest.mark.asyncio
+async def test_the_grade_runs_in_the_callers_context() -> None:
+    """The background grade sees the caller's context variables.
+
+    Why this test is important:
+        The judge's model calls are accounted to the request's org through a context
+        variable; a grade that ran outside the caller's context would be charged to
+        nobody.
+
+    What it tests:
+        A ``ContextVar`` set before the call is what the grader reads inside the grade,
+        and resetting it after the call does not change what the grade saw.
+    """
+    rig = Rig()
+    seen: list[str] = []
+    release = asyncio.Event()
+
+    async def grade(_case: EvalCase, _output: EvalOutput) -> GradeResult:
+        """Wait for the reset, then read the request variable.
+
+        Args:
+            _case: The eval case (unused).
+            _output: The graded output (unused).
+
+        Returns:
+            A passing grade.
+
+        """
+        _ = await release.wait()
+        seen.append(_REQUEST.get())
+        return make_grade(passed=True)
+
+    rig.grade_call.side_effect = grade
+    token = _REQUEST.set("org-1")
+    _ = await rig.answer()
+    _REQUEST.reset(token)
+    release.set()
+    await rig.proxy.drain()
+
+    assert seen == ["org-1"]
+
+
+@pytest.mark.asyncio
+async def test_the_grader_receives_the_captured_sources() -> None:
+    """The grader receives the capture's output, sources included.
+
+    Why this test is important:
+        A grounded judge grades against the sources the capture supplies; a proxy that
+        rebuilt the output would drop them and leave every live answer ungraded.
+
+    What it tests:
+        A capture returning an output with one source hands the grader exactly that
+        output.
+    """
+    output = EvalOutput(
+        answer=ANSWER,
+        citations=("d1",),
+        trace_id="t-1",
+        sources=(EvalSource(id="d1", text="t1"),),
+    )
+    rig = Rig()
+    captured = capture_call(("pto?",), {}, ANSWER)
+    assert captured is not None
+    rig.proxy = EvalSamplingProxy(
+        rig.inner,
+        EvalSamplingOptions(
+            grader=cast("Grader", rig.grader),
+            sink=cast("OnlineEvalSink", rig.sink),
+            capture=lambda _a, _k, _r: OnlineEvalCapture(
+                case=captured.case,
+                output=output,
+                org_id="o-1",
+                workspace_id="w-1",
+                request_id="r-1",
+                model="m",
+                prompt_version="v1",
+            ),
+            sample_rate=1.0,
+            rng=lambda: 0.5,
+        ),
+    )
+
+    _ = await rig.answer()
+    await rig.proxy.drain()
+
+    rig.grade_call.assert_awaited_once_with(captured.case, output)

@@ -7,9 +7,13 @@ and the proxy never sees a half-built answer.
 On the wrapped method (``answer`` by default) it:
 
 1. awaits the inner call and returns its result first: the caller never waits on an eval;
-2. with probability ``sample_rate`` schedules one background grade
+2. reads this call's rate from ``EvalSamplingOptions.rate`` (a ``SampleRateProvider``
+   given the call's arguments; ``fixed_sample_rate(sample_rate)`` when none is set),
+   clamped to ``[0, 1]``, and with that probability schedules one background grade
    (``asyncio.create_task``), unless ``max_inflight`` grades are already running, when the
-   sample is dropped and counted;
+   sample is dropped and counted. A provider that raises or returns NaN or an infinity
+   samples nothing (fails closed), is counted in ``eval_online_rate_errors_total`` and is
+   logged ``online eval rate failed`` with its code once per run of failures;
 3. in that task, under the span ``eval.online.grade``, asks the injected ``capture`` what
    the call is graded as (``None`` or no org skips it), grades it, records an
    ``OnlineEvalSample`` (tenant labels, trace id and grade; never content) through the
@@ -20,14 +24,21 @@ Nothing in the task reaches the caller: an exception is logged with its code and
 ``outcome=error``, and a fact-publish failure is logged and counted. A metrics emission
 that raises is logged at warning with its series name and skipped, so it never fails an
 answer (a dropped sample is counted on the request path) and never skips the emissions or
-the publish after it. At ``sample_rate`` 0.0 (the default a composition root ships) every
-attribute is the inner one, unwrapped.
+the publish after it. At ``sample_rate`` 0.0 with no rate provider (the default a
+composition root ships) every attribute is the inner one, unwrapped; with a provider the
+method is always wrapped, since the rate can rise at run time.
+
+The grade task is created inside the wrapped call, so it runs in a copy of the caller's
+``contextvars`` context: the caller's request scope (a usage scope, a route context)
+reaches the grader and its model calls. The proxy keeps a reference to each task until it
+ends, and ``drain`` waits for them.
 
 Metrics: ``eval_online_samples_total{outcome}`` (``graded``, ``ungraded``, ``error``,
 ``dropped_overflow``, ``skipped``), ``eval_online_grades_total{org, passed}``,
-``eval_online_fact_errors_total`` and the gauge ``eval_online_pass_rate`` (an EWMA of
-graded samples' pass, alpha 0.1). A sample the grader left ungraded (no reference) is
-counted ``ungraded``, leaves the EWMA untouched and publishes no fact.
+``eval_online_fact_errors_total``, ``eval_online_rate_errors_total`` and the gauge
+``eval_online_pass_rate`` (an EWMA of graded samples' pass, alpha 0.1). A sample the
+grader left ungraded (no reference) is counted ``ungraded``, leaves the EWMA untouched
+and publishes no fact.
 
 ``eval_online_grades_total`` counts each graded sample once under its capture's org and
 ``passed`` (``"true"`` or ``"false"``), so a pass rate per org over any window is
@@ -67,6 +78,7 @@ if TYPE_CHECKING:
         OnlineEvalCapture,
         OnlineEvalSink,
         SampleCapture,
+        SampleRateProvider,
     )
 
 EVAL_RESULTS_CUBE = "eval_results"
@@ -77,6 +89,49 @@ PASS_RATE_ALPHA = 0.1
 
 _TRACER = trace.get_tracer(__name__)
 """Starts the ``eval.online.grade`` span."""
+
+
+def _check_rate(rate: float) -> None:
+    """Reject a fixed sample rate outside ``[0, 1]`` or NaN.
+
+    Args:
+        rate: The fixed rate.
+
+    Raises:
+        AppError: ``INVALID_INPUT`` when ``rate`` is NaN or outside ``[0, 1]``.
+
+    """
+    if math.isnan(rate) or not 0.0 <= rate <= 1.0:
+        msg = f"online eval sample_rate {rate} is outside [0, 1]"
+        raise AppError(ErrorCode.INVALID_INPUT, msg)
+
+
+def fixed_sample_rate(rate: float) -> SampleRateProvider:
+    """Return a rate provider that grades ``rate`` of every call, whatever its arguments.
+
+    Args:
+        rate: The fraction of calls graded, in ``[0, 1]``.
+
+    Returns:
+        The provider.
+
+    """
+    _check_rate(rate)
+
+    def provider(_args: tuple[object, ...], _kwargs: dict[str, object]) -> float:
+        """Return the fixed rate.
+
+        Args:
+            _args: The call's positional arguments (unused).
+            _kwargs: The call's keyword arguments (unused).
+
+        Returns:
+            The fixed rate.
+
+        """
+        return rate
+
+    return provider
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -90,7 +145,11 @@ class EvalSamplingOptions:
     capture: SampleCapture
     """Maps a sampled call to what it is graded as and whose it is."""
     sample_rate: float = 0.0
-    """The fraction of calls graded, in ``[0, 1]``; 0.0 passes every call through."""
+    """The fixed fraction of calls graded, in ``[0, 1]``; 0.0 with no ``rate`` passes
+    every call through."""
+    rate: SampleRateProvider | None = None
+    """Returns each call's rate; ``None`` uses ``fixed_sample_rate(sample_rate)``. Set one
+    or the other."""
     max_inflight: int = 4
     """How many grades may run at once (at least 1); a sample beyond it is dropped."""
     method: str = "answer"
@@ -104,14 +163,16 @@ class EvalSamplingOptions:
     """Publishes each graded sample's analytics fact; ``None`` publishes nothing."""
 
     def __post_init__(self) -> None:
-        """Reject a rate outside ``[0, 1]`` or an in-flight cap below 1.
+        """Reject a rate outside ``[0, 1]``, two rate sources, or a cap below 1.
 
         Raises:
-            AppError: ``INVALID_INPUT`` for either.
+            AppError: ``INVALID_INPUT`` for a fixed rate outside ``[0, 1]``, a ``rate``
+                provider beside a non-zero ``sample_rate``, or an in-flight cap below 1.
 
         """
-        if math.isnan(self.sample_rate) or not 0.0 <= self.sample_rate <= 1.0:
-            msg = f"online eval sample_rate {self.sample_rate} is outside [0, 1]"
+        _check_rate(self.sample_rate)
+        if self.rate is not None and self.sample_rate > 0.0:
+            msg = "online eval takes a rate provider or a sample_rate, not both"
             raise AppError(ErrorCode.INVALID_INPUT, msg)
         if self.max_inflight < 1:
             msg = f"online eval max_inflight must be at least 1, got {self.max_inflight}"
@@ -139,6 +200,13 @@ class EvalSamplingProxy:
         self._grades: MetricCounter | None = None
         self._fact_errors: MetricCounter | None = None
         self._gauge: MetricGauge | None = None
+        self._rate_errors: MetricCounter | None = None
+        self._rate_of = (
+            options.rate
+            if options.rate is not None
+            else fixed_sample_rate(options.sample_rate)
+        )
+        self._rate_failing = False
         if options.metrics is not None:
             self._samples = options.metrics.counter(
                 "eval_online_samples_total",
@@ -160,6 +228,11 @@ class EvalSamplingProxy:
                 "EWMA of graded online samples' pass (alpha 0.1).",
                 [],
             )
+            self._rate_errors = options.metrics.counter(
+                "eval_online_rate_errors_total",
+                "Online eval rate reads that failed and sampled nothing.",
+                [],
+            )
 
     def __getattr__(self, name: str) -> object:
         """Return the inner attribute, sampled when it is the wrapped method.
@@ -168,12 +241,14 @@ class EvalSamplingProxy:
             name: The attribute.
 
         Returns:
-            The inner attribute, wrapped only when it is the sampled method and the
-            sample rate is above 0.
+            The inner attribute, wrapped only when it is the sampled method and either a
+            rate provider is set or the fixed rate is above 0.
 
         """
         attr = cast("object", getattr(self._inner, name))
-        if name != self._options.method or self._options.sample_rate <= 0.0:
+        if name != self._options.method:
+            return attr
+        if self._options.rate is None and self._options.sample_rate <= 0.0:
             return attr
         if not callable(attr):
             return attr
@@ -197,11 +272,61 @@ class EvalSamplingProxy:
 
         async def call(*args: object, **kwargs: object) -> object:
             result = await attr(*args, **kwargs)
-            if self._options.rng() < self._options.sample_rate:
+            if self._options.rng() < self._rate(args, kwargs):
                 self._schedule(args, kwargs, result)
             return result
 
         return call
+
+    def _rate(self, args: tuple[object, ...], kwargs: dict[str, object]) -> float:
+        """Return this call's sample rate, clamped to ``[0, 1]``; 0.0 when it fails.
+
+        A provider that raises an ``Exception`` or returns NaN or an infinity is counted
+        in ``eval_online_rate_errors_total`` and logged at warning with its code on the
+        first failure after a success, so a broken provider cannot flood the log. A
+        non-``Exception`` (cancellation) propagates.
+
+        Args:
+            args: The call's positional arguments.
+            kwargs: The call's keyword arguments.
+
+        Returns:
+            The rate to sample this call at.
+
+        """
+        try:
+            value = float(self._rate_of(args, kwargs))
+        except Exception as exc:
+            code = exc.code if isinstance(exc, AppError) else ErrorCode.INTERNAL
+            if not self._rate_failing:
+                self._logger.warning(
+                    "online eval rate failed", error_code=str(code), exc_info=True
+                )
+            return self._rate_failed()
+        if not math.isfinite(value):
+            if not self._rate_failing:
+                self._logger.warning(
+                    "online eval rate failed", error_code=str(ErrorCode.INVALID_INPUT)
+                )
+            return self._rate_failed()
+        self._rate_failing = False
+        return min(1.0, max(0.0, value))
+
+    def _rate_failed(self) -> float:
+        """Count a failed rate read, mark the run of failures, and sample nothing.
+
+        The caller logs the first failure of a run (``_rate_failing`` still false), with
+        the traceback when the provider raised.
+
+        Returns:
+            0.0, so the call is not sampled.
+
+        """
+        self._rate_failing = True
+        rate_errors = self._rate_errors
+        if rate_errors is not None:
+            self._emit("eval_online_rate_errors_total", rate_errors.inc)
+        return 0.0
 
     def _schedule(
         self, args: tuple[object, ...], kwargs: dict[str, object], result: object

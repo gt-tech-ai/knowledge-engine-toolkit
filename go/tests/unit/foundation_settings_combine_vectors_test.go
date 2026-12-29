@@ -56,6 +56,10 @@ type combineVector struct {
 	Ranks []string `json:"ranks"`
 	// Entries are the entries folded, root first.
 	Entries []combineEntry `json:"entries"`
+	// Floor is the value a floored fold starts from; absent folds with Combine.
+	Floor json.RawMessage `json:"floor"`
+	// Roots are the scope roots ("kind:id") whose value turns the floor off.
+	Roots []string `json:"roots"`
 	// Expect is the expected fold.
 	Expect combineExpect `json:"expect"`
 
@@ -127,6 +131,37 @@ func entryValue(tb testing.TB, raw json.RawMessage) *structpb.Value {
 	return &value
 }
 
+// vectorNode parses a "kind:id" node of a shared case.
+func vectorNode(tb testing.TB, raw string) types.SettingsNode {
+	tb.Helper()
+
+	kind, id, ok := strings.Cut(raw, ":")
+	require.True(tb, ok, raw)
+
+	return types.SettingsNode{Kind: types.SettingsNodeKind(kind), ID: id}
+}
+
+// foldVector folds a case: with CombineFloored when it names a floor, else Combine.
+func foldVector(
+	tb testing.TB, spec *types.SettingsSpec, vector *combineVector,
+) (settings.Combined, error) {
+	tb.Helper()
+
+	entries := combineEntries(tb, vector)
+	if len(vector.Floor) == 0 {
+		return settings.Combine(spec, entries)
+	}
+
+	roots := make([]types.SettingsNode, 0, len(vector.Roots))
+	for _, root := range vector.Roots {
+		roots = append(roots, vectorNode(tb, root))
+	}
+
+	return settings.CombineFloored(
+		spec, entries, settings.Floor{Value: entryValue(tb, vector.Floor), Roots: roots},
+	)
+}
+
 // combineEntries turns a case's entries into settings entries.
 func combineEntries(tb testing.TB, vector *combineVector) []types.SettingsEntry {
 	tb.Helper()
@@ -134,12 +169,9 @@ func combineEntries(tb testing.TB, vector *combineVector) []types.SettingsEntry 
 	out := make([]types.SettingsEntry, len(vector.Entries))
 
 	for i, entry := range vector.Entries {
-		kind, id, ok := strings.Cut(entry.Node, ":")
-		require.True(tb, ok, entry.Node)
-
 		out[i] = types.SettingsEntry{
 			Value:    entryValue(tb, entry.Value),
-			Node:     types.SettingsNode{Kind: types.SettingsNodeKind(kind), ID: id},
+			Node:     vectorNode(tb, entry.Node),
 			Resource: entry.Resource,
 			Commit:   "",
 			Locked:   entry.Locked,
@@ -156,9 +188,10 @@ func combineEntries(tb testing.TB, vector *combineVector) []types.SettingsEntry 
 //     one vector set keeps the languages from folding the same values differently.
 //
 // What it tests:
-//   - For each case of testdata/settings/combine_vectors.json, Combine returns the
-//     expected value (null for no value), universe flag and binding indexes, or, for
-//     a case that expects an error, refuses it with CodeInvalidInput.
+//   - For each case of testdata/settings/combine_vectors.json, Combine (CombineFloored
+//     for a case that names a floor and its scope roots) returns the expected value
+//     (null for no value), universe flag and binding indexes, or, for a case that
+//     expects an error, refuses it with CodeInvalidInput.
 func TestSettings_CombineMatchesSharedVectors(t *testing.T) {
 	t.Parallel()
 
@@ -188,7 +221,7 @@ func TestSettings_CombineMatchesSharedVectors(t *testing.T) {
 		spec.ResourceKind = vector.ResourceKind
 		spec.Lockable = vector.Lockable
 
-		got, err := settings.Combine(&spec, combineEntries(t, vector))
+		got, err := foldVector(t, &spec, vector)
 		if vector.Expect.Error {
 			assert.True(t, apperr.Is(err, apperr.CodeInvalidInput), vector.Name)
 

@@ -6,15 +6,22 @@ The edge that owns a conversation puts three W3C baggage members on each turn's 
 every service reads them back, stamps its root span and links it to the previous turn's
 root span:
 
-- baggage ``vv.conversation.id`` — an opaque id matching ``^[A-Za-z0-9_-]{1,64}$`` (never
+- baggage ``conversation.id`` — an opaque id matching ``^[A-Za-z0-9_-]{1,64}$`` (never
   PII);
-- baggage ``vv.turn.index`` — the turn's 0-based position in the conversation;
-- baggage ``vv.prev.traceparent`` — the previous turn's root span as a W3C
+- baggage ``turn.index`` — the turn's 0-based position in the conversation;
+- baggage ``turn.prev_traceparent`` — the previous turn's root span as a W3C
   ``traceparent``.
 
-Span attributes ``conversation.id`` and ``turn.index``; one span link to the previous
-root. A missing or malformed id or index yields no conversation (an unthreaded trace); a
-malformed ``traceparent`` keeps the conversation and drops only the link.
+Span attributes ``conversation.id`` and ``turn.index`` (the first two members' own
+names); one span link to the previous root. A missing or malformed id or index yields no
+conversation (an unthreaded trace); a malformed ``traceparent`` keeps the conversation and
+drops only the link.
+
+For one release the reader also accepts the previous member names
+(``LEGACY_BAGGAGE_*``), so a writer still on them keeps threading during a rollout. The
+set is chosen first, by the presence of the new ``conversation.id`` member (else the
+previous set), and only that set is read: the two are never mixed into one conversation.
+``testdata/tracer/conversation_vectors.json`` pins this with the Go writer.
 """
 
 from __future__ import annotations
@@ -31,12 +38,22 @@ if TYPE_CHECKING:
     from opentelemetry.context import Context
     from opentelemetry.trace import Span, SpanContext
 
-BAGGAGE_CONVERSATION_ID = "vv.conversation.id"
+BAGGAGE_CONVERSATION_ID = "conversation.id"
 """Baggage key carrying the conversation id."""
-BAGGAGE_TURN_INDEX = "vv.turn.index"
+BAGGAGE_TURN_INDEX = "turn.index"
 """Baggage key carrying the 0-based turn index."""
-BAGGAGE_PREV_TRACEPARENT = "vv.prev.traceparent"
+BAGGAGE_PREV_TRACEPARENT = "turn.prev_traceparent"
 """Baggage key carrying the previous turn's root span as a W3C ``traceparent``."""
+
+LEGACY_BAGGAGE_CONVERSATION_ID = "vv.conversation.id"
+"""The previous member name of the conversation id: read for one release, removed in the
+next."""
+LEGACY_BAGGAGE_TURN_INDEX = "vv.turn.index"
+"""The previous member name of the turn index: read for one release, removed in the
+next."""
+LEGACY_BAGGAGE_PREV_TRACEPARENT = "vv.prev.traceparent"
+"""The previous member name of the previous turn's ``traceparent``: read for one
+release, removed in the next."""
 
 ATTR_CONVERSATION_ID = "conversation.id"
 """Span attribute stamped with the conversation id."""
@@ -83,10 +100,31 @@ def _parse_traceparent(value: str) -> SpanContext | None:
     return span_context if span_context.is_valid else None
 
 
+def _members(ctx: Context | None) -> tuple[str, str, str]:
+    """Return the member keys to read: the new set when its id is present, else the old.
+
+    Args:
+        ctx: The context; ``None`` reads the current one.
+
+    Returns:
+        The id, turn index and previous ``traceparent`` member keys of one set.
+
+    """
+    if baggage.get_baggage(BAGGAGE_CONVERSATION_ID, ctx) is not None:
+        return (BAGGAGE_CONVERSATION_ID, BAGGAGE_TURN_INDEX, BAGGAGE_PREV_TRACEPARENT)
+    return (
+        LEGACY_BAGGAGE_CONVERSATION_ID,
+        LEGACY_BAGGAGE_TURN_INDEX,
+        LEGACY_BAGGAGE_PREV_TRACEPARENT,
+    )
+
+
 def extract_conversation(ctx: Context | None = None) -> ConversationContext | None:
     """Read the conversation from ``ctx``'s baggage (the current context when ``None``).
 
-    Returns ``None`` when the id or the turn index is missing or malformed.
+    The new member set is read when its ``conversation.id`` is present, else the
+    previous one; members of the two are never mixed. Returns ``None`` when the chosen
+    set's id or turn index is missing or malformed.
 
     Args:
         ctx: The context; ``None`` reads the current one.
@@ -95,15 +133,16 @@ def extract_conversation(ctx: Context | None = None) -> ConversationContext | No
         The conversation from ``ctx``'s baggage (the current context when ``None``).
 
     """
-    conversation_id = baggage.get_baggage(BAGGAGE_CONVERSATION_ID, ctx)
-    raw_turn = baggage.get_baggage(BAGGAGE_TURN_INDEX, ctx)
+    id_key, turn_key, prev_key = _members(ctx)
+    conversation_id = baggage.get_baggage(id_key, ctx)
+    raw_turn = baggage.get_baggage(turn_key, ctx)
     if not isinstance(conversation_id, str) or not _CONVERSATION_ID.fullmatch(
         conversation_id
     ):
         return None
     if not isinstance(raw_turn, str) or not _TURN_INDEX.fullmatch(raw_turn):
         return None
-    prev_raw = baggage.get_baggage(BAGGAGE_PREV_TRACEPARENT, ctx)
+    prev_raw = baggage.get_baggage(prev_key, ctx)
     prev = _parse_traceparent(prev_raw) if isinstance(prev_raw, str) else None
     return ConversationContext(
         conversation_id=conversation_id, turn_index=int(raw_turn), prev=prev

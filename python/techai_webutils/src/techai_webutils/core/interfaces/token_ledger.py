@@ -82,10 +82,11 @@ class UsageScope:
     team_ids: tuple[str, ...] = ()
     """Every team of the caller, the charged ``team_id`` among them or not. Only the
     enforcement ceiling read widens to them; counters and limits stay on ``team_id``.
-    Empty reads exactly the charged nodes. Each id can only loosen enforcement (its
-    team's ceiling joins the strictest fold), so it must be the authenticated caller's
-    own membership, derived on the server, never taken from request input. Every id is
-    read under ``org_id``, so another organization's team is never reached."""
+    Empty reads exactly the charged nodes. Each id can only tighten enforcement (its
+    team's ceiling joins the strictest fold), so it must list every team the
+    authenticated caller belongs to, derived on the server, never taken from request
+    input: a team left out drops its ceiling. Every id is read under ``org_id``, so
+    another organization's team is never reached."""
 
     def __post_init__(self) -> None:
         """Reject a scope with no organization (``INVALID_INPUT``).
@@ -170,7 +171,7 @@ class UsageRecord:
     binding: str = ""
     """A refusal's binding limit, ``<level>:<id>:<period>``."""
     enforcement: Enforcement | None = None
-    """A refusal's enforcement: the level that refused, after any ceiling."""
+    """A refusal's enforcement: the level that refused, floored at any ceiling."""
 
 
 class Enforcement(StrEnum):
@@ -220,8 +221,8 @@ class BudgetDecision:
     up day by day)."""
     ceiling: Enforcement | None = None
     """The strictest enforcement ceiling on the scope's nodes, or ``None`` when none is
-    set (or the backend has none). The budget policy caps whatever level it applies at
-    it, its own or the budget's: a ceiling only ever loosens enforcement."""
+    set (or the backend has none). The budget policy floors whatever level it applies
+    at it, its own or the budget's: a ceiling only ever tightens enforcement."""
 
 
 _BINDING_PARTS = 3

@@ -301,6 +301,10 @@ func stBrokenConstraints() map[string]stBroken {
 			stCeiling,
 			func(s *types.SettingsSpec) { s.Order = "" },
 		),
+		"tighten-only ancestor with a default": stBroke(
+			stRegion,
+			func(s *types.SettingsSpec) { s.Codec = settings.Text("eu") },
+		),
 		"unknown operator": stBroke(
 			stCeiling,
 			func(s *types.SettingsSpec) { s.Op = "most" },
@@ -371,7 +375,8 @@ func TestSettings_RegistryFindsItsKeys(t *testing.T) {
 //   - Every broken copy (a default with no or an unknown axis, on a constraint-only or
 //     foreign kind, or tighten-only; a constraint with no operator, no nodes or an
 //     unknown kind; a lock outside a resource-qualified intersection; tighten-only on a
-//     union; strictest with no order; a duplicate; no codec, a codec with no default or
+//     union; strictest with no order; a tighten-only ancestor key with a non-empty
+//     default; a duplicate; no codec, a codec with no default or
 //     a default its codec refuses; a holder role at a kind the key cannot be set at; an
 //     unknown key kind) is CodeInvalidInput naming the key.
 //   - An axis whose root is constraint-only, whose path repeats a kind, or that shares a

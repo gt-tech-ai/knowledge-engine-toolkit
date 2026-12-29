@@ -87,6 +87,13 @@ is graded as; ``None`` skips the call. The capture's ``org_id`` becomes a metric
 so it must come from the verified principal, never from the request body."""
 
 
+type SampleRateProvider = Callable[[tuple[object, ...], dict[str, object]], float]
+"""Returns the fraction of calls to grade for one call, given its positional and keyword
+arguments. It runs on the request path after the answer is ready: no I/O; read a value
+the caller already holds (a settings snapshot of the request's scope). The proxy clamps
+the value to ``[0, 1]``; a raise, a NaN or an infinity samples nothing and is counted."""
+
+
 class OnlineEvalSink(ABC):
     """Records sampled online grades (e.g. to the eval store)."""
 

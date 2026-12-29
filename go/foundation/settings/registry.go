@@ -299,14 +299,12 @@ func (r *Registry) checkNodes(spec *types.SettingsSpec) error {
 	return nil
 }
 
-// checkOperator refuses an unknown operator, strictest with no valid order and a
-// tighten-only union.
+// checkOperator refuses an unknown operator, a strictest key checkStrictest refuses
+// and a tighten-only union.
 func checkOperator(spec *types.SettingsSpec) error {
 	switch spec.Op {
 	case types.SettingsStrictest:
-		if !slices.Contains(orders(), spec.Order) {
-			return refuseKey(spec.Name, "strictest needs an order")
-		}
+		return checkStrictest(spec)
 	case types.SettingsUnion:
 		if spec.TightenOnly {
 			return refuseKey(spec.Name, "a union cannot be tighten-only")
@@ -314,6 +312,23 @@ func checkOperator(spec *types.SettingsSpec) error {
 	case types.SettingsIntersection, types.SettingsAll:
 	default:
 		return refuseKey(spec.Name, "a constraint needs an operator")
+	}
+
+	return nil
+}
+
+// checkStrictest refuses strictest with no valid order, and a tighten-only ancestor
+// key whose default is not empty: the floor folds as the outermost value, so a
+// non-empty default binds below every unset scope root and only a root could set the
+// key.
+func checkStrictest(spec *types.SettingsSpec) error {
+	if !slices.Contains(orders(), spec.Order) {
+		return refuseKey(spec.Name, "strictest needs an order")
+	}
+
+	if spec.TightenOnly && spec.Order == types.SettingsOrderAncestor &&
+		spec.Codec != nil && !isEmpty(spec.Codec.Default) {
+		return refuseKey(spec.Name, "a tighten-only ancestor key needs an empty default")
 	}
 
 	return nil

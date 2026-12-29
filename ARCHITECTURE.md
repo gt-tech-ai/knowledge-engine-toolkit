@@ -267,7 +267,7 @@ collaborator or zero timeout skips its layer; recovery needs none.
   (`shadow` serves and counts `ai_budget_would_exceed_total{org,outcome=served,reason}`; `soft`
   and `hard` count `outcome=refused`, append a zero-token `refusal` entry through
   `TokenLedger.record_refusal(scope, step, reason, binding, enforcement)` (the
-  decision's `soft` or `hard` level, after any ceiling), then reject an
+  decision's `soft` or `hard` level, floored at any ceiling), then reject an
   exhausted budget with `QuotaExceededError` before the inner call (its message names the
   binding limit through `token_ledger.describe_binding`, `workspace w1 (monthly)`, else the
   org); a ledger error — raised, or a
@@ -332,18 +332,23 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `shadow` one; both count `ai_budget_limits_stale_total{org,outcome}`. An exhausted limit at the
   same or a stricter level still wins as `budget_exhausted`.
   Everything else fails open on a Redis error. `usage(scope, period)` totals the scope's deepest node.
-  **Enforcement ceilings cap the level.** The settings owner writes a hash per node,
+  **Enforcement ceilings floor the level.** The settings owner writes a hash per node,
   `<prefix>:p:{org}:{level}:{id}`, field `ceiling` (`shadow`, `soft` or `hard`). `check_budget`
   reads it in the limits pipeline, and `admit` on a refusal, on the scope's nodes plus a team
   node for every team in `UsageScope.team_ids` (a caller is bound by each of its teams though
-  only `team_id` is charged). The strictest ceiling caps the decision's stored `enforcement`
-  after the deciding limit is chosen, stale ones included, so `binding` is unchanged, and rides
-  on the decision as `BudgetDecision.ceiling`: the budget policy (`foundation/tokens/policy`)
-  caps whatever level it applies at it, the policy's own or, under `per_budget`, the
-  budget's, and a refusal records that capped level. A missing or unknown value is no ceiling
-  and `hard` caps nothing. An unreadable ceiling on `admit` leaves the refusal uncapped, the
-  stricter answer. `team_ids` only ever loosens, so the consumer derives it on the server
-  from the authenticated caller's memberships, never from request input.
+  only `team_id` is charged). The strictest ceiling (`hard > soft > shadow`: `hard` on any node
+  wins, so a lower node can only tighten) floors the decision's stored `enforcement` after the
+  deciding limit is chosen, stale ones included, so `binding` is unchanged, and rides on the
+  decision as `BudgetDecision.ceiling`: the budget policy (`foundation/tokens/policy`) floors
+  whatever level it applies at it, the policy's own or, under `per_budget`, the budget's, and
+  a refusal records that floored level. A missing or unknown value is no ceiling and `shadow`
+  floors nothing. An unreadable ceiling is a ledger error on both paths: `check_budget` reads
+  it in the limits pipeline and `admit` after a refusal, and either way the call gets the
+  failed-open decision (`LEDGER_UNAVAILABLE_REASON`, no ceiling), judged by the policy's
+  ledger-error rule. The policy floors a ledger error only for a backend whose failed-open
+  decision still carries a ceiling: one stricter than the policy's level takes that level's
+  ledger-error default (a `hard` ceiling fails closed under a `soft` policy). `team_ids` only ever tightens, so the consumer derives it on the
+  server from every one of the authenticated caller's memberships, never from request input.
   The key layout replaced the earlier per-window counters (`TokenLedgerConfig.window` is gone):
   counters start from zero at the first deploy, and the durable ledger's owner rebuilds them.
 - **Python — audit proxy.** `clients/decorators/audit_proxy.AuditProxy` runs the input
@@ -360,9 +365,16 @@ collaborator or zero timeout skips its layer; recovery needs none.
   `INTERNAL`).
 - **Python — online eval sampling.** `clients/decorators/eval_sampling.EvalSamplingProxy`
   is the outermost layer of the AI band, inside recovery. It returns each `answer` (the
-  `EvalSamplingOptions.method`) first, then, with probability `sample_rate`, grades the call
-  in an `asyncio` task (at most `max_inflight` at once; a sample beyond is dropped and
-  counted). The injected `capture` maps the call to an `OnlineEvalCapture` (case, output,
+  `EvalSamplingOptions.method`) first, then reads that call's rate from the injected
+  `SampleRateProvider` (`EvalSamplingOptions.rate`, given the call's arguments, synchronous
+  and I/O-free, so a runtime setting turns sampling off on the next answer;
+  `fixed_sample_rate(sample_rate)` when none is set), clamps it to `[0, 1]` and with that
+  probability grades the call in an `asyncio` task (at most `max_inflight` at once; a sample
+  beyond is dropped and counted). A provider that raises or returns NaN or an infinity samples
+  nothing, counts `eval_online_rate_errors_total` and logs `online eval rate failed` once per
+  run of failures. The task is created inside the call, so it runs in a copy of the caller's
+  `contextvars` context: the request's usage scope and route context reach the grader and its
+  model calls. The injected `capture` maps the call to an `OnlineEvalCapture` (case, output,
   tenant labels; `None` or no org skips it); the grade is recorded as a content-free,
   tenant-scoped `OnlineEvalSample` (`core/interfaces/online_eval`) through an
   `OnlineEvalSink`, moves the `eval_online_pass_rate` EWMA gauge, counts it in
@@ -371,7 +383,7 @@ collaborator or zero timeout skips its layer; recovery needs none.
   with `source=online`. Nothing in the task reaches the caller (counted
   `eval_online_samples_total{outcome=error}`), and a metrics emission that raises is logged
   at warning with its series name and skipped, never failing an answer; at `sample_rate`
-  0.0 every attribute is the inner one. `drain()` awaits the running grades on shutdown.
+  0.0 with no rate provider every attribute is the inner one. `drain()` awaits the running grades on shutdown.
 - **Python — semantic cache proxy.** `clients/semantic_cache/proxy.SemanticCacheProxy`
   is a read-through decorator around one bound method (`SemanticCacheBinding`: the unary `method`,
   optionally a `stream_method`, and how arguments map to a query and a `CacheNamespace`). A hit
@@ -396,13 +408,24 @@ collaborator or zero timeout skips its layer; recovery needs none.
   replica; a Redis error is `UNAVAILABLE` for the caller's policy). Through `allow_key`,
   `max_per_window` 0 is unlimited; `InMemoryRateLimiter.allow` keeps 0 as "allow nothing".
 - **Python — GenAI span enrichment.** `clients/decorators/ai_enricher.AiSpanEnricher` wraps an
-  `LLMProvider` or `RetrievalEngine` and stamps the span already current (the step's) with
-  `gen_ai.system`, `gen_ai.step`, `gen_ai.request.model` (the model asked for),
-  `gen_ai.response.model` (the model that served the call), `gen_ai.usage.{input,output}_tokens`,
-  `gen_ai.response.finish_reason`, or `retrieval.{top_k,result_count,document_ids}`; it opens no span.
+  `LLMProvider` or `RetrievalEngine` and stamps the span already current (the step's) with the
+  OpenTelemetry GenAI attributes: at a model call's start `gen_ai.operation.name` (`chat`) and
+  `gen_ai.provider.name` (`GEN_AI_PROVIDER_BY_CLASS`: `aws.bedrock`, `ollama`, `stub`, else
+  `unknown`), so a call that raises still carries them; when it finishes `gen_ai.step`,
+  `gen_ai.request.model` (the model asked for), `gen_ai.response.model` (the model that served
+  the call), `gen_ai.usage.{input,output}_tokens` and `gen_ai.response.finish_reasons` (a list);
+  or `retrieval.{top_k,result_count,document_ids}`. The deprecated `gen_ai.system` and the
+  singular `gen_ai.response.finish_reason` are not emitted. It opens no span.
   Both `stream` and `stream_with_usage` are wrapped (the latter re-yields its trailing
-  `StreamUsage`). Around a `FallbackLlmProvider`, `gen_ai.system` names the fallback, not the member
-  that served; wrap each member in its own enricher to attribute it.
+  `StreamUsage`). Around a `FallbackLlmProvider`, `gen_ai.provider.name` names the fallback, not
+  the member that served; wrap each member in its own enricher to attribute it.
+- **Go — GenAI span enrichment.** Every `clients/llm` kind is built with an enricher inside the
+  client tier, so the tier's span for a `Complete` carries `gen_ai.operation.name` (`chat`),
+  `gen_ai.provider.name` (`llm.ProviderStub`, `ProviderOllama`, `ProviderBedrock`) and
+  `gen_ai.request.model` from the call's start, then `gen_ai.response.model` and
+  `gen_ai.usage.{input,output}_tokens` on success (`types.Completion` carries no finish reason).
+  It stamps through `foundation/tracer.Annotate`, which sets attributes on the span active in a
+  context and does nothing without one.
   Optional content capture records `gen_ai.content.{prompt,completion}` events, PII-redacted by
   `foundation/logger/redact.redact_pii` (the Go `RedactPII` port; both suites read
   `testdata/redact_vectors.json`) and capped at 4 KiB. With an injected `MetricsProvider` it emits
@@ -597,8 +620,12 @@ and `name` (the component or primitive) first, then its own labels.
 
 A multi-turn conversation is one trace per turn, grouped by id and linked turn to turn. The edge
 that owns the conversation puts three W3C baggage members on each turn (Go
-`foundation/tracer.InjectConversation`): `vv.conversation.id` (opaque, `^[A-Za-z0-9_-]{1,64}$`),
-`vv.turn.index` (0-based) and `vv.prev.traceparent` (the previous turn's root span). The turn's
+`foundation/tracer.InjectConversation`): `conversation.id` (opaque, `^[A-Za-z0-9_-]{1,64}$`),
+`turn.index` (0-based) and `turn.prev_traceparent` (the previous turn's root span); the first
+two are named as the span attributes they become. For one release the Python reader also reads
+the previous member names (`LEGACY_BAGGAGE_*`) when `conversation.id` is absent, choosing one set
+by that presence and never mixing the two; the writer sends only the new names, and
+`testdata/tracer/conversation_vectors.json` pins writer and reader together. The turn's
 root span carries the attributes `conversation.id` and `turn.index` and one span link to the
 previous root (Go `ConversationStartOptions`; Python `foundation/tracer/conversation`:
 `extract_conversation`, `stamp_conversation`, `conversation_links`). A missing or malformed id or
@@ -883,11 +910,20 @@ once, so a key that breaks a rule fails at generation or boot with `INVALID_INPU
   minimum role may admit its holders in place of administering the node), and
   `Engine.CheckValue` refuses `LOOSER_THAN_ANCESTOR` for a tighten-only key's value its
   ancestors would narrow, naming the binding ancestor.
+- A **tighten-only** constraint (not a union, not a resource-qualified intersection) folds from a
+  floor, its registry default, unless a **scope root** stores a value: per axis, the first node of
+  the request's path at which the key may be set (`CombineFloored`, `Floor`). A value stored below
+  an unset root that is looser than the default (written before the key became tighten-only, or
+  around the edit check) therefore never binds; `Binding` is empty and `Source` the zero node when
+  the floor binds. `CheckValue` judges a write against the same floor, so the read and the edit
+  check cannot disagree. The floor changes a resolved value only for such stale data: any value
+  the edit check admits below an unset root is already at least as strict as the default. With
+  two axes whose roots differ, a value at either root turns the floor off.
 
-`Combine` is the fold alone. Python's `techai_webutils.foundation.settings.combine` folds the
-same way, under a `CombineSpec` that carries the spec fields the fold reads, for hot-path readers that receive entries a resolver already gathered;
+`Combine` is the fold alone and `CombineFloored` the floored fold. Python's
+`techai_webutils.foundation.settings.combine` folds the same way (`combine(…, floor=CombineFloor(…))`), under a `CombineSpec` that carries the spec fields the fold reads, for hot-path readers that receive entries a resolver already gathered;
 `testdata/settings/combine_vectors.json` drives both suites. The Redis token ledger's enforcement
-ceiling is one such reader (a `strictest` constraint, order `lower`, over `shadow < soft < hard`).
+ceiling is one such reader (a `strictest` constraint, order `higher`, over `shadow < soft < hard`).
 
 ## Configuration
 
@@ -1036,6 +1072,17 @@ route's `RouteEntry.BodyField` prefix dropped; kept under `body: "*"`), document
 `invalid_argument` with "the request could not be read"; the decoder's own message goes only to
 the logger given with `transport/jsonapi.WithLogger`, and every such failure counts
 `jsonapi_binding_failures_total` (`WithMetrics`).
+
+**A server refuses a route table older than its descriptors.** The JSON:API middleware
+envelopes only the routes its generated table names and passes any other path through, so a
+binary built with a stale table answers a new RPC with raw proto JSON. `transport/jsonapi.CheckRoutes`
+compares the table with the service descriptors the server links and returns one `INTERNAL`
+error naming every missing, stale, extra and duplicate row, and every other service's row on a
+method and path a checked service routes; the composition root passes every service it
+registers, calls it before `Middleware` and refuses to start on it. Its rows come from `foundation/openapi/routes`, the one
+annotation reader, classifier and route walk the generator (`openapi.BuildRouteTable`) and its
+completeness gate also use, so the check and the generator cannot disagree. That package links
+only the protobuf runtime: a server that checks its routes does not carry the OpenAPI converter.
 
 ## Logging
 
@@ -2053,10 +2100,16 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   against golden blocks; `ranking`, recall@k, nDCG@k and reciprocal rank; `code`, hermetic
   checks of the answer: `exact_match`, `regex`, `contains`, `json_schema` (the `grader-code`
   extra), `citation_precision`, `citation_recall` and the `rubric` proxy; `llm_judge`, an
-  injected judge `LLMProvider` scoring by a `JudgePrompt` rubric, built at an eval
-  composition root and never on the request path; `composite`, the weighted mean of child
+  injected judge `LLMProvider` scoring by a `JudgePrompt` rubric (an injected prompt, else
+  the built-in one `GraderConfig.rubric` names: `reference`, against
+  `expected.reference_answer`, or `grounded`, against the `EvalOutput.sources` the output
+  carries, with no reference, for sampled live answers; the question, answer and source texts
+  go inside tags, HTML-escaped so a source cannot close its tag, and a judge failure under it
+  stores only the code as the rationale), built at an eval composition root
+  and never on the request path; `composite`, the weighted mean of child
   graders labelled by aspect, passing when its required children pass, each child's verdict
-  kept in `GradeResult.components`; and `abstention.AbstentionGrader`, a decorator a
+  kept in `GradeResult.components` and labelled with its config aspect (`GradeResult.aspect`;
+  `grader` keeps the kind, so two children of one kind stay apart); and `abstention.AbstentionGrader`, a decorator a
   composition root wraps the configured grader in: a case whose `expected.abstain` is `true`
   passes at 1.0 when the answer cites nothing and fails at 0.0 when it cites), `services/evaluator.py`
   (`ThresholdEvaluator`) and `services/eval_runner.py` (`run_eval`, a dataset to an `EvalReport`
@@ -2065,7 +2118,10 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   per baselined grader, the `eval_score_drift` gauge `{model, prompt_version, grader, org}`,
   fail-open). **Ungraded cases.** A grader that cannot grade a case (the `code` checks
   `exact_match` and `citation_*` without their `expected` key; the `llm_judge` reference
-  rubric without `reference_answer`, which never calls the model) returns
+  rubric without `reference_answer` and the grounded rubric without sources, neither of
+  which calls the model; the grounded rubric when the judge call fails or its reply does
+  not parse, logged as `llm judge could not grade`, where the reference rubric fails the
+  case) returns
   `GradeResult.abstain(...)` (`graded=False`, score 0.0, not passed). `composite` renormalizes
   its weights over graded children (all ungraded: ungraded); `ThresholdEvaluator` combines
   graded grades only (`EvalResult.graded`); `run_eval` rates over graded cases, so
@@ -2126,7 +2182,8 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   `current_route_decision()`) and `clients/model_gateway` (`passthrough` wraps one provider built
   by the required, injected `provider_factory`, e.g. `clients.llm.new_llm_from_config`; `routed` filters, plans and executes over a model catalog).
   `resolve` is async because planning may consult a classifier or a remote planner.
-  `AiSpanEnricher` keys `gen_ai.system` on a gateway's `wrapped_provider`.
+  `AiSpanEnricher` keys `gen_ai.provider.name` on a gateway's `wrapped_provider`, so a routed
+  call is labelled by the provider the gateway wraps.
 - **Routing:** `core/types/routing.py` (capabilities, endpoint refs, routes, `RoutingPolicy`,
   plans) and `core/interfaces/routing.py` (`RouteClassifier`, `CandidateRanker`, `RoutePlanner`,
   `RoutingPolicyStore`, `CommittedPolicyStore`, `RouteDecisionSink`).

@@ -69,6 +69,106 @@ func Combine(spec *types.SettingsSpec, entries []types.SettingsEntry) (Combined,
 	}
 }
 
+// Floor is the value a tighten-only fold starts from, and the nodes that may set past
+// it. A tighten-only key's registry default is the loosest value any node may hold:
+// CombineFloored folds it as the first entry, so a value stored below an unset root
+// that is looser than the default cannot bind.
+type Floor struct {
+	// Value is the floor; nil means no floor, and CombineFloored is Combine.
+	Value *structpb.Value
+
+	// Roots are the scope roots: a value stored at one of them turns the floor off,
+	// because a root may set any value the codec accepts.
+	Roots []types.SettingsNode
+}
+
+// CombineFloored folds entries as Combine does, starting from floor. When floor has a
+// value and no entry at one of floor.Roots carries a value, the floor is folded as a
+// zero-node entry ahead of entries and dropped from Binding afterwards, so the indexes
+// still point into entries. An empty Binding with a non-nil Value means the floor
+// binds. A union (any value may only widen it) or a resource-qualified intersection
+// (it folds per resource, not over values) takes no floor and is CodeInvalidInput, as
+// is a floor value the codec refuses.
+func CombineFloored(
+	spec *types.SettingsSpec, entries []types.SettingsEntry, floor Floor,
+) (Combined, error) {
+	if floor.Value == nil {
+		return Combine(spec, entries)
+	}
+
+	err := floorable(spec, floor.Value)
+	if err != nil {
+		return noValue(), err
+	}
+
+	if rootSets(entries, floor.Roots) {
+		return Combine(spec, entries)
+	}
+
+	seed := types.SettingsEntry{
+		Value:    floor.Value,
+		Node:     types.SettingsNode{Kind: "", ID: ""},
+		Resource: "",
+		Commit:   "",
+		Locked:   false,
+	}
+
+	combined, err := Combine(spec, append([]types.SettingsEntry{seed}, entries...))
+	if err != nil {
+		return noValue(), err
+	}
+
+	binding := make([]int, 0, len(combined.Binding))
+
+	for _, at := range combined.Binding {
+		if at > 0 {
+			binding = append(binding, at-1)
+		}
+	}
+
+	combined.Binding = binding
+
+	return combined, nil
+}
+
+// floorable refuses a floor on a union or a resource-qualified intersection, on a spec
+// with no codec, and a floor value the codec refuses.
+func floorable(spec *types.SettingsSpec, value *structpb.Value) error {
+	if spec.Op == types.SettingsUnion {
+		return refuseKey(spec.Name, "a union takes no floor")
+	}
+
+	if spec.Op == types.SettingsIntersection && spec.ResourceKind != "" {
+		return refuseKey(spec.Name, "a qualified intersection takes no floor")
+	}
+
+	if spec.Codec == nil {
+		return refuseKey(spec.Name, "needs a codec")
+	}
+
+	_, err := spec.Codec.Normalize(value)
+	if err != nil {
+		return apperr.Wrap(
+			err,
+			apperr.CodeInvalidInput,
+			"settings: key "+spec.Name+" floor",
+		)
+	}
+
+	return nil
+}
+
+// rootSets reports whether an entry at one of roots carries a value.
+func rootSets(entries []types.SettingsEntry, roots []types.SettingsNode) bool {
+	for i := range entries {
+		if hasValue(entries[i].Value) && slices.Contains(roots, entries[i].Node) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // combinable refuses a spec with no codec, and an entry value the key's codec does not
 // accept: a fold over a value the registry no longer declares would rank it
 // arbitrarily. A null value is no value, so it is not checked.

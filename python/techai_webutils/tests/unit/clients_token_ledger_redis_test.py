@@ -34,6 +34,7 @@ from techai_webutils.clients.token_ledger.redis.scopes import (
 )
 from techai_webutils.core.interfaces.metrics import MetricCounter, MetricsProvider
 from techai_webutils.core.interfaces.token_ledger import (
+    LEDGER_UNAVAILABLE_REASON,
     BudgetDecision,
     Enforcement,
     Period,
@@ -794,46 +795,48 @@ _ORG_MONTHLY = 1
 
 
 @pytest.mark.asyncio
-async def test_check_budget_caps_at_the_strictest_ceiling() -> None:
-    """Test that a budget decision's enforcement is capped at the strictest ceiling.
+async def test_check_budget_floors_at_the_strictest_ceiling() -> None:
+    """Test that a budget decision's enforcement is floored at the strictest ceiling.
 
     **Why this test is important:**
-      - An admin who sets a team to shadow must see that team's calls served even when
-        a hard budget above is exhausted; the cap must not move which budget binds.
+      - A lower node must never weaken the enforcement set above it: an org set to
+        ``hard`` refuses every exhausted budget under it, whatever a team below says,
+        and the floor must not move which budget binds.
 
     **What it tests:**
       - org ``hard``, workspace ``soft`` and team t2 ``shadow`` ceilings over an
-        exhausted hard org budget refuse with enforcement ``shadow`` and binding
-        ``org:-:monthly`` unchanged, carrying the ceiling ``shadow`` for the policy
-      - with no ceiling the refusal stays ``hard`` and carries none; a ``hard``
-        ceiling caps nothing
-      - a stale binding is capped too; a malformed ceiling (``loud``) is none
+        exhausted org budget storing ``soft`` refuse with enforcement ``hard`` and
+        binding ``org:-:monthly`` unchanged, carrying the ceiling ``hard`` for the
+        policy
+      - with no ceiling the refusal stays ``soft`` and carries none; a ``shadow``
+        ceiling floors nothing
+      - a stale binding is floored too; a malformed ceiling (``loud``) is none
     """
-    exhausted = {_ORG_MONTHLY: {b"tokens": b"0", b"enforcement": b"hard"}}
+    exhausted = {_ORG_MONTHLY: {b"tokens": b"0", b"enforcement": b"soft"}}
     none: list[bytes | None] = [None] * 5
 
-    capped = await _check_with_ceilings(
+    floored = await _check_with_ceilings(
         [b"hard", None, b"soft", None, b"shadow"], exhausted
     )
-    uncapped = await _check_with_ceilings(none, exhausted)
-    hard = await _check_with_ceilings([b"hard", *none[1:]], exhausted)
+    unfloored = await _check_with_ceilings(none, exhausted)
+    shadow = await _check_with_ceilings([b"shadow", *none[1:]], exhausted)
     malformed = await _check_with_ceilings([b"loud", *none[1:]], exhausted)
-    stale = await _check_with_ceilings([b"soft", *none[1:]], {}, {_TEAM_MONTHLY: b"hard"})
+    stale = await _check_with_ceilings([b"hard", *none[1:]], {}, {_TEAM_MONTHLY: b"soft"})
 
-    assert (capped.allowed, capped.binding, capped.enforcement, capped.ceiling) == (
+    assert (floored.allowed, floored.binding, floored.enforcement, floored.ceiling) == (
         False,
         "org:-:monthly",
-        Enforcement.SHADOW,
-        Enforcement.SHADOW,
+        Enforcement.HARD,
+        Enforcement.HARD,
     )
-    assert (uncapped.enforcement, uncapped.ceiling) == (Enforcement.HARD, None)
-    assert hard.enforcement == Enforcement.HARD
-    assert malformed.enforcement == Enforcement.HARD
-    assert (stale.reason, stale.enforcement) == ("limits_stale", Enforcement.SOFT)
+    assert (unfloored.enforcement, unfloored.ceiling) == (Enforcement.SOFT, None)
+    assert shadow.enforcement == Enforcement.SOFT
+    assert malformed.enforcement == Enforcement.SOFT
+    assert (stale.reason, stale.enforcement) == ("limits_stale", Enforcement.HARD)
 
 
-_ADMIT_REPLY = [b"1", b"2", b"hard"] + [b"0", b"0", b""] * 3
-"""The admit script's reply: the org is over a hard rpm of 1; no other node is limited."""
+_ADMIT_REPLY = [b"1", b"2", b"soft"] + [b"0", b"0", b""] * 3
+"""The admit script's reply: the org is over a soft rpm of 1; no other node is limited."""
 
 
 async def _admit_with_ceilings(ceiling_read: list[object] | Exception) -> BudgetDecision:
@@ -861,28 +864,34 @@ async def _admit_with_ceilings(ceiling_read: list[object] | Exception) -> Budget
 
 
 @pytest.mark.asyncio
-async def test_admit_caps_at_the_strictest_ceiling() -> None:
-    """Test that a quota refusal is capped at the strictest ceiling, and fails stricter.
+async def test_admit_floors_at_the_strictest_ceiling() -> None:
+    """Test that a quota refusal is floored at the strictest ceiling.
 
     **Why this test is important:**
-      - The request quota and the budget share one ceiling; an unreadable ceiling must
-        keep the stricter answer, since a ceiling only ever loosens.
+      - The request quota and the budget share one ceiling, so a ``hard`` ceiling on a
+        caller's team must make a soft rpm refusal hard. An unreadable ceiling is a
+        ledger error: serving the refusal at its own level would let a ``shadow`` rpm
+        through where an unread ``hard`` ceiling refuses it.
 
     **What it tests:**
-      - an org over a ``hard`` rpm with team t2's ceiling ``soft`` refuses with
-        ``quota_exceeded``, binding ``org:-:rpm``, enforcement ``soft``
-      - when the ceiling read raises, the refusal stays ``hard``
+      - an org over a ``soft`` rpm with team t2's ceiling ``hard`` refuses with
+        ``quota_exceeded``, binding ``org:-:rpm``, enforcement ``hard``
+      - a ``shadow`` ceiling leaves it ``soft``
+      - when the ceiling read raises, ``admit`` answers the failed-open decision
+        (``ledger_unavailable_fail_open``), for the policy's ledger-error rule
     """
-    capped = await _admit_with_ceilings([None, None, None, None, b"soft"])
+    floored = await _admit_with_ceilings([None, None, None, None, b"hard"])
+    shadow = await _admit_with_ceilings([b"shadow", None, None, None, None])
     failed = await _admit_with_ceilings(RedisConnectionError("down"))
 
-    assert (capped.allowed, capped.reason, capped.binding, capped.enforcement) == (
+    assert (floored.allowed, floored.reason, floored.binding, floored.enforcement) == (
         False,
         "quota_exceeded",
         "org:-:rpm",
-        Enforcement.SOFT,
+        Enforcement.HARD,
     )
-    assert failed.enforcement == Enforcement.HARD
+    assert shadow.enforcement == Enforcement.SOFT
+    assert (failed.allowed, failed.reason) == (True, LEDGER_UNAVAILABLE_REASON)
 
 
 def _counter_row(

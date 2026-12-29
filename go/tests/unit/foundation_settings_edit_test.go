@@ -620,3 +620,46 @@ func TestSettings_CheckValueRefusesAValueOnABareEntry(t *testing.T) {
 		assert.Equal(t, stAllowedDecision(), got, write.resource)
 	}
 }
+
+// TestSettings_CheckValueFloorsAStaleAncestor tests that the edit check judges a write
+// from the registry default, as Resolve reads it.
+//
+// Why this test is important:
+//   - A stale looser value below an unset root no longer binds on read; if the edit
+//     check still folded from it, a second write of that value would pass and an
+//     editor would see it allowed while every reader enforces the default.
+//
+// What it tests:
+//   - Root unset and group g1 storing a stale looser value: writing that value at
+//     member u is refused LOOSER_THAN_ANCESTOR with By the zero node (the default).
+//   - A value as strict as the default passes.
+//   - Once the root stores the looser value, the floor is off and the write passes.
+func TestSettings_CheckValueFloorsAStaleAncestor(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	reg := stFloorRegistry(t)
+	stale := stEntry(stG1(), "", stTrue(), false, "")
+	looser := types.SettingsReasonLooserThanAncestor
+	zero := types.SettingsNode{Kind: "", ID: ""}
+
+	world := stNewOver(t, reg, map[string][]types.SettingsEntry{stStrict: {stale}})
+
+	got, err := world.engine.CheckValue(ctx, stU(), stStrict, "", stTrue())
+	require.NoError(t, err)
+	assert.Equal(t, stDecision(looser, zero, ""), got)
+
+	got, err = world.engine.CheckValue(
+		ctx, stU(), stStrict, "", structpb.NewBoolValue(false),
+	)
+	require.NoError(t, err)
+	assert.Equal(t, stAllowedDecision(), got)
+
+	rooted := stNewOver(t, reg, map[string][]types.SettingsEntry{stStrict: {
+		stEntry(stR(), "", stTrue(), false, ""), stale,
+	}})
+
+	got, err = rooted.engine.CheckValue(ctx, stU(), stStrict, "", stTrue())
+	require.NoError(t, err)
+	assert.Equal(t, stAllowedDecision(), got)
+}

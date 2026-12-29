@@ -3,7 +3,9 @@
 Pure functions over a ledger's reads: ``Counters`` is one counter hash (tokens, and cost
 per price basis), a ``Limit`` one limits hash that caps tokens or cost, a ``Standing``
 what is left of it, and ``decide`` picks the most restrictive; ``strictest_ceiling``
-folds the nodes' enforcement ceilings and ``capped`` applies it.
+folds the nodes' enforcement ceilings toward the strictest and ``floored`` applies it.
+``Stale`` is a marked limit whose hash is gone, and ``FAILED_OPEN`` the answer to a Redis
+failure.
 """
 
 from __future__ import annotations
@@ -18,14 +20,19 @@ from techai_webutils.clients.token_ledger.redis.scopes import (
     next_reset,
     window_days,
 )
-from techai_webutils.core.interfaces.token_ledger import BudgetDecision, Enforcement
+from techai_webutils.core.interfaces.token_ledger import (
+    LEDGER_UNAVAILABLE_REASON,
+    LIMITS_STALE_REASON,
+    BudgetDecision,
+    Enforcement,
+)
 from techai_webutils.foundation.settings import CombineEntry, CombineSpec, combine
 from techai_webutils.foundation.tokens.cost import (
     MICRO_DOLLAR,
     PriceBasis,
     metered_bases,
 )
-from techai_webutils.foundation.tokens.policy import cap_enforcement
+from techai_webutils.foundation.tokens.policy import floor_enforcement
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -36,6 +43,48 @@ if TYPE_CHECKING:
 
 MICROS = Decimal(1_000_000)
 """Micro-dollars per dollar (the cost counter is an integer of micro-dollars)."""
+
+FAILED_OPEN = BudgetDecision(
+    allowed=True,
+    reason=LEDGER_UNAVAILABLE_REASON,
+    remaining_tokens=None,
+    remaining_cost_usd=None,
+)
+"""What the ledger answers when Redis fails: a ledger error, which the budget policy's
+ledger-error rule judges. It carries no ceiling, since the ceilings are read with the
+limits."""
+
+
+@dataclass(frozen=True, slots=True)
+class Stale:
+    """A limit the marker names whose limits hash is gone."""
+
+    binding: str
+    """The marked limit, ``<level>:<id>:<period>``."""
+    enforcement: Enforcement | None
+    """The level the marker stores for it, or ``None`` when it is unreadable."""
+
+    def decision(self, found: BudgetDecision | None = None) -> BudgetDecision:
+        """Return the decision a stale limit gives: refused, its level on it.
+
+        Args:
+            found: The decision the readable limits gave, whose remaining allowance the
+                stale decision keeps (a ranker reads it); ``None`` when none was read.
+
+        Returns:
+            A ``limits_stale`` decision naming this limit; the caller's policy decides
+            whether it refuses.
+
+        """
+        return BudgetDecision(
+            allowed=False,
+            reason=LIMITS_STALE_REASON,
+            remaining_tokens=None if found is None else found.remaining_tokens,
+            remaining_cost_usd=None if found is None else found.remaining_cost_usd,
+            enforcement=self.enforcement,
+            binding=self.binding,
+        )
+
 
 TOTAL_COST_FIELD = "cost_micro_usd"
 """The counter field holding every basis's cost summed. Deprecated: it mixes notional
@@ -262,15 +311,16 @@ def strictest_enforcement(
 
 
 CEILING_RANKS = (Enforcement.SHADOW.value, Enforcement.SOFT.value, Enforcement.HARD.value)
-"""The ceiling values, loosest first: the strictest ceiling is the lowest."""
+"""The ceiling values, loosest first: the strictest ceiling is the highest."""
 
 
 def strictest_ceiling(read: list[tuple[ScopeNode, str | None]]) -> Enforcement | None:
     """Return the strictest enforcement ceiling stored on any node read.
 
     It folds the ``ceiling`` fields as the settings engine folds a ``strictest``
-    constraint with the order ``lower`` over ``shadow < soft < hard``; a missing or
-    unknown value is no ceiling.
+    constraint with the order ``higher`` over ``shadow < soft < hard``, so ``hard`` on
+    any node wins and a lower node can only tighten; a missing or unknown value is no
+    ceiling.
 
     Args:
         read: Each node read with its stored ceiling, or ``None``.
@@ -284,15 +334,15 @@ def strictest_ceiling(read: list[tuple[ScopeNode, str | None]]) -> Enforcement |
         for node, raw in read
         if raw in CEILING_RANKS
     ]
-    spec = CombineSpec(op="strictest", order="lower", ranks=CEILING_RANKS)
+    spec = CombineSpec(op="strictest", order="higher", ranks=CEILING_RANKS)
     folded = combine(spec, entries)
     return None if folded.value is None else Enforcement(cast("str", folded.value))
 
 
-def capped(decision: BudgetDecision, ceiling: Enforcement | None) -> BudgetDecision:
-    """Return ``decision`` carrying ``ceiling``, its stored enforcement capped at it.
+def floored(decision: BudgetDecision, ceiling: Enforcement | None) -> BudgetDecision:
+    """Return ``decision`` carrying ``ceiling``, its stored enforcement floored at it.
 
-    The budget policy caps the level it applies at ``ceiling`` too, so a ceiling binds
+    The budget policy floors the level it applies at ``ceiling`` too, so a ceiling binds
     with or without a stored level. Everything else (allowed, reason, binding, what is
     left) is unchanged; no ceiling leaves the decision as it was.
 
@@ -301,14 +351,14 @@ def capped(decision: BudgetDecision, ceiling: Enforcement | None) -> BudgetDecis
         ceiling: The strictest ceiling on the scope's nodes.
 
     Returns:
-        The capped decision.
+        The floored decision.
 
     """
     if ceiling is None:
         return decision
     return replace(
         decision,
-        enforcement=cap_enforcement(decision.enforcement, ceiling),
+        enforcement=floor_enforcement(decision.enforcement, ceiling),
         ceiling=ceiling,
     )
 

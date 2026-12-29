@@ -6,6 +6,10 @@ required child passes (every child when none is marked required). The rationale 
 each failing child by its aspect. A child that raises does not abort the others: it
 becomes a failing component scored 0, ``grader error: <code>``, and is logged once.
 
+Each component carries its child's aspect (``GradeResult.aspect``), on every path: a
+child that raises, one that leaves the case ungraded, and a nested composite, which is
+labelled by the outer aspect and labels its own children in turn.
+
 A child that leaves the case ungraded (``GradeResult.graded`` is ``False``) is left out:
 the weights renormalize over the graded children, only a graded required child must pass,
 and the rationale names the ungraded aspects. When every child is ungraded so is the
@@ -16,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING, final, override
 
 from techai_webutils.core.errors import AppError, ErrorCode
@@ -72,7 +77,8 @@ class CompositeGrader(Grader):
             The weighted score over the graded children (their plain mean when every
             graded child weighs 0), the AND of the graded required
             children, the failing and ungraded children's rationales, and each child's
-            verdict in ``components``; not graded when no child graded the case.
+            verdict in ``components``, labelled with its aspect; not graded when no
+            child graded the case.
 
         """
         results = list(
@@ -83,9 +89,13 @@ class CompositeGrader(Grader):
                 )
             )
         )
-        labelled = list(
-            zip((aspect for aspect, _ in self._children), results, strict=True)
-        )
+        labelled = [
+            (aspect, replace(r, aspect=aspect))
+            for aspect, r in zip(
+                (aspect for aspect, _ in self._children), results, strict=True
+            )
+        ]
+        components = tuple(r for _, r in labelled)
         ungraded = [f"{aspect}: {r.rationale}" for aspect, r in labelled if not r.graded]
         graded = [(aspect, r) for aspect, r in labelled if r.graded]
         if not graded:
@@ -94,7 +104,7 @@ class CompositeGrader(Grader):
                 0.0,
                 passed=False,
                 rationale="; ".join(ungraded),
-                components=tuple(results),
+                components=components,
                 graded=False,
             )
         weights = {aspect: self._weights[aspect] for aspect, _ in graded}
@@ -111,7 +121,7 @@ class CompositeGrader(Grader):
             score,
             passed=passed,
             rationale="; ".join([*failing, *notes]) or "every component passed",
-            components=tuple(results),
+            components=components,
         )
 
 

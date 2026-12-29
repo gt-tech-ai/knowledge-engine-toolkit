@@ -9,6 +9,11 @@
 // JSON:API source pointer relative to the route's body field, and a request the
 // transcoder could not bind is answered with fixed text, logged through WithLogger and
 // counted through WithMetrics.
+//
+// The table must match the descriptors the server serves: a route missing from it is
+// passed through unenveloped. A composition root calls CheckRoutes with the table and
+// the descriptors of every service it serves before Middleware, and refuses to start on
+// its error.
 package jsonapi
 
 import (
@@ -106,7 +111,8 @@ func (e edge) bodyField(route *codec.RouteEntry) codec.ErrorOption {
 // requests are transformed; Connect, gRPC, and gRPC-Web pass through unchanged.
 //
 // Request handling order is match-first: the route is resolved by (method, path)
-// before any body handling, so an unmatched path passes through untouched. A
+// before any body handling, so an unmatched path passes through untouched (CheckRoutes,
+// run at boot, refuses a table that lacks a route the descriptors bind). A
 // matched CREATE/UPDATE route validates + unwraps the inbound
 // {data:{type,attributes}} envelope (400 before the handler on a malformed,
 // absent, or type-mismatched envelope); other roles pass their body through.

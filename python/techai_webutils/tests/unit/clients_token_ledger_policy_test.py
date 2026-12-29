@@ -20,6 +20,7 @@ from techai_webutils.foundation.tokens.policy import (
     Verdict,
     decide,
     effective_enforcement,
+    floor_enforcement,
     refusing_enforcement,
 )
 
@@ -316,23 +317,25 @@ _STRICT_ORDER = (Enforcement.SHADOW, Enforcement.SOFT, Enforcement.HARD)
 @pytest.mark.parametrize("policy_level", list(Enforcement))
 @pytest.mark.parametrize("budget_level", _LEVELS)
 @pytest.mark.parametrize("per_budget", [False, True])
-def test_a_ceiling_caps_whichever_level_applies(
+def test_a_ceiling_floors_whichever_level_applies(
     ceiling: Enforcement | None,
     policy_level: Enforcement,
     budget_level: Enforcement | None,
     *,
     per_budget: bool,
 ) -> None:
-    """Test that the enforcement ceiling caps the level ``decide`` applies.
+    """Test that the enforcement ceiling floors the level ``decide`` applies.
 
     **Why this test is important:**
-      - An owner sets a node's ceiling to ``shadow`` to stop refusing its calls; a cap on
-        the budget's stored level alone would do nothing under ``per_budget=False``, or
-        for a limit that stores no level, and the node would still be refused.
+      - An owner sets a node's ceiling to ``hard`` so that no budget under it is ever
+        served past its limit; a lower node must never weaken the enforcement set
+        above it, and a floor on the budget's stored level alone would do nothing under
+        ``per_budget=False``, or for a limit that stores no level.
 
     **What it tests:**
-      - the effective level is the looser of the ceiling and the level that would apply
-        without it (the budget's under ``per_budget`` when it has one, else the policy's)
+      - the effective level is the stricter of the ceiling and the level that would
+        apply without it (the budget's under ``per_budget`` when it has one, else the
+        policy's)
       - an exhausted budget is served exactly when that level is ``shadow``
       - ``refusing_enforcement`` names that level for a refusal, and nothing when served
 
@@ -344,9 +347,9 @@ def test_a_ceiling_caps_whichever_level_applies(
 
     """
     policy = BudgetPolicy(enforcement=policy_level, per_budget=per_budget)
-    uncapped = budget_level if per_budget and budget_level is not None else policy_level
+    unfloored = budget_level if per_budget and budget_level is not None else policy_level
     effective = (
-        uncapped if ceiling is None else min(uncapped, ceiling, key=_STRICT_ORDER.index)
+        unfloored if ceiling is None else max(unfloored, ceiling, key=_STRICT_ORDER.index)
     )
     decision = dataclasses.replace(_EXHAUSTED, enforcement=budget_level, ceiling=ceiling)
 
@@ -356,6 +359,70 @@ def test_a_ceiling_caps_whichever_level_applies(
     assert verdict.serve is (effective is Enforcement.SHADOW)
     expected = None if verdict.serve else effective
     assert refusing_enforcement(policy, decision) is expected
+
+
+def test_floor_enforcement_takes_the_stricter_level() -> None:
+    """Test that ``floor_enforcement`` takes the stricter of a level and its floor.
+
+    **Why this test is important:**
+      - The ledger floors a budget's stored level with it; a level it left unset must
+        stay unset, so the budget still falls to the policy's level.
+
+    **What it tests:**
+      - ``soft`` floored at ``hard`` is ``hard``, ``hard`` floored at ``shadow`` stays
+        ``hard``, no floor keeps the level, and no level stays ``None``
+    """
+    assert floor_enforcement(Enforcement.SOFT, Enforcement.HARD) is Enforcement.HARD
+    assert floor_enforcement(Enforcement.HARD, Enforcement.SHADOW) is Enforcement.HARD
+    assert floor_enforcement(Enforcement.SOFT, None) is Enforcement.SOFT
+    assert floor_enforcement(None, Enforcement.HARD) is None
+
+
+@pytest.mark.parametrize(
+    ("policy", "ceiling", "serve"),
+    [
+        (BudgetPolicy(enforcement=Enforcement.SOFT), Enforcement.HARD, False),
+        (
+            BudgetPolicy(
+                enforcement=Enforcement.SOFT, on_ledger_error=OnLedgerError.ALLOW
+            ),
+            Enforcement.HARD,
+            False,
+        ),
+        (BudgetPolicy(enforcement=Enforcement.SHADOW), Enforcement.SOFT, True),
+        (BudgetPolicy(enforcement=Enforcement.HARD), Enforcement.SHADOW, False),
+        (BudgetPolicy(enforcement=Enforcement.SOFT), None, True),
+    ],
+)
+def test_a_ceiling_floors_a_ledger_error(
+    policy: BudgetPolicy, ceiling: Enforcement | None, *, serve: bool
+) -> None:
+    """Test that a failed-open decision's ceiling floors what a ledger error does.
+
+    **Why this test is important:**
+      - "The strictest mode wins" holds on every path: a ``hard`` ceiling makes a
+        ledger error refuse even under a ``soft`` policy (fail closed), and an override
+        set for the looser level does not loosen it; a looser ceiling changes nothing.
+
+    **What it tests:**
+      - a ``soft`` policy under a ``hard`` ceiling refuses, with or without an
+        ``allow`` override; a ``soft`` ceiling over ``shadow`` serves (``soft`` fails
+        open); a ``shadow`` ceiling leaves ``hard`` closed; no ceiling follows the
+        policy
+      - a raised check carries no ceiling and follows the policy
+
+    Args:
+        policy: The budget policy.
+        ceiling: The ceiling the failed-open decision carries.
+        serve: Whether the call is served.
+
+    """
+    failed_open = dataclasses.replace(_FAILED_OPEN, ceiling=ceiling)
+
+    assert decide(policy, failed_open, None).serve is serve
+    assert decide(policy, None, _ERROR).serve is (
+        policy.ledger_error_action() is OnLedgerError.ALLOW
+    )
 
 
 def test_a_ledger_error_refusal_records_no_enforcement() -> None:

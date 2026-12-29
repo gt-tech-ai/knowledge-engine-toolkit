@@ -11,13 +11,18 @@ the provider's ``stream_with_usage`` and stamps when the terminal ``StreamUsage`
 and ``stream_with_usage`` itself is enriched the same way while still handing the caller
 its ``StreamUsage``.
 
-Attributes (the contract dashboards read):
+Attributes (the contract dashboards read; names follow the OpenTelemetry GenAI semantic
+conventions):
 
-- LLM: ``gen_ai.system``, ``gen_ai.step``, ``gen_ai.request.model`` (the
+- LLM, at call start (so a call that raises still carries them):
+  ``gen_ai.operation.name`` (``chat`` for ``complete``, ``stream`` and
+  ``stream_with_usage``) and ``gen_ai.provider.name`` (``GEN_AI_PROVIDER_BY_CLASS``).
+- LLM, when the call finishes: ``gen_ai.step``, ``gen_ai.request.model`` (the
   ``LLMConfig.model`` asked for, else the served model), ``gen_ai.response.model`` (the
   model that served the call, from the response or the ``StreamUsage``),
-  ``gen_ai.usage.input_tokens``, ``gen_ai.usage.output_tokens``,
-  ``gen_ai.response.finish_reason``.
+  ``gen_ai.usage.input_tokens``, ``gen_ai.usage.output_tokens`` and
+  ``gen_ai.response.finish_reasons`` (a one-item list). The deprecated ``gen_ai.system``
+  and the singular ``gen_ai.response.finish_reason`` are not emitted.
 - Retrieval: ``gen_ai.step``, ``retrieval.top_k``, ``retrieval.result_count``,
   ``retrieval.document_ids`` (the first 20 ids, comma-joined).
 - Content (only when ``capture_content``): span events ``gen_ai.content.prompt``
@@ -37,10 +42,11 @@ callable returns (the product's team/workspace/user/…; its ``org_id`` becomes 
 ``duration_s``/``tokens_in``/``tokens_out``, ``ts`` the call's start (so a long generation
 lands in the bucket it began in), and the idempotency key ``<trace_id>:<span_id>:<step>``.
 
-``gen_ai.system`` is keyed by the wrapped provider's class (through a model gateway's
-``wrapped_provider`` when the inner object is a gateway). A ``FallbackLlmProvider``
-reports ``aws.bedrock`` whichever member served; to attribute a fallback to its own
-system, wrap each member provider in its own enricher instead of the fallback decorator.
+``gen_ai.provider.name`` is keyed by the wrapped provider's class (through a model
+gateway's ``wrapped_provider`` when the inner object is a gateway), so a routed call is
+labelled by the provider the gateway wraps. A ``FallbackLlmProvider`` reports
+``aws.bedrock`` whichever member served; to attribute a fallback to its own provider, wrap
+each member provider in its own enricher instead of the fallback decorator.
 """
 
 from __future__ import annotations
@@ -72,20 +78,27 @@ if TYPE_CHECKING:
     from techai_webutils.core.interfaces.metrics import MetricsProvider
     from techai_webutils.core.interfaces.retrieval import RetrievalResult
 
-GEN_AI_SYSTEM_BY_PROVIDER: Mapping[str, str] = MappingProxyType({
+GEN_AI_PROVIDER_BY_CLASS: Mapping[str, str] = MappingProxyType({
     "BedrockLlmProvider": "aws.bedrock",
     "FallbackLlmProvider": "aws.bedrock",
     "OllamaLlmProvider": "ollama",
     "StubLlmProvider": "stub",
 })
-"""``gen_ai.system`` value per provider class name.
+"""``gen_ai.provider.name`` value per provider class name.
+
+``aws.bedrock`` is a well-known value of the semantic conventions; ``ollama`` and
+``stub`` are custom values, which the open enum allows.
 
 ``FallbackLlmProvider`` maps to ``aws.bedrock`` because its built-in members are Bedrock
 models; it does not track which member served, so wrap each member in its own enricher
 when that matters. """
 
-_UNKNOWN_SYSTEM = "unknown"
-"""``gen_ai.system`` for a provider class not in ``GEN_AI_SYSTEM_BY_PROVIDER``."""
+GEN_AI_PROVIDER_UNKNOWN = "unknown"
+"""``gen_ai.provider.name`` for a provider class not in ``GEN_AI_PROVIDER_BY_CLASS``."""
+
+GEN_AI_OPERATION_CHAT = "chat"
+"""``gen_ai.operation.name`` of every enriched model call (``complete`` and both streamed
+paths)."""
 
 _MAX_DOCUMENT_IDS = 20
 """Most document ids stamped on ``retrieval.document_ids`` (keeps the attribute under span
@@ -286,10 +299,10 @@ class AiSpanEnricher:
         self._inner = inner
         self._step = options.step
         self._capture_content = options.capture_content
-        # A model gateway reports the system of the provider it wraps, not its own class.
+        # A model gateway reports the provider it wraps, not its own class.
         served = getattr(inner, "wrapped_provider", inner)
-        self._system = GEN_AI_SYSTEM_BY_PROVIDER.get(
-            type(served).__name__, _UNKNOWN_SYSTEM
+        self._provider = GEN_AI_PROVIDER_BY_CLASS.get(
+            type(served).__name__, GEN_AI_PROVIDER_UNKNOWN
         )
         self._facts = options.facts
         self._fact_dimensions = options.fact_dimensions
@@ -367,6 +380,18 @@ class AiSpanEnricher:
         self._safely(self._emit_metrics, llm_call)
         self._safely(self._publish_fact, span, llm_call)
 
+    def _stamp_identity(self, span: Span) -> None:
+        """Stamp the operation and the provider of a model call on ``span``.
+
+        It runs when the call starts, so a call that raises still carries them.
+
+        Args:
+            span: The call's span.
+
+        """
+        span.set_attribute("gen_ai.operation.name", GEN_AI_OPERATION_CHAT)
+        span.set_attribute("gen_ai.provider.name", self._provider)
+
     def _stamp_llm(self, span: Span, llm_call: _LlmCall) -> None:
         """Stamp the GenAI request/usage attributes of one model call on ``span``.
 
@@ -375,13 +400,12 @@ class AiSpanEnricher:
             llm_call: The call's model, usage and timing.
 
         """
-        span.set_attribute("gen_ai.system", self._system)
         span.set_attribute("gen_ai.step", self._step)
         span.set_attribute("gen_ai.request.model", llm_call.requested_model)
         span.set_attribute("gen_ai.response.model", llm_call.model)
         span.set_attribute("gen_ai.usage.input_tokens", llm_call.input_tokens)
         span.set_attribute("gen_ai.usage.output_tokens", llm_call.output_tokens)
-        span.set_attribute("gen_ai.response.finish_reason", llm_call.finish_reason)
+        span.set_attribute("gen_ai.response.finish_reasons", [llm_call.finish_reason])
 
     def _capture(self, span: Span, messages: list[LLMMessage], completion: str) -> None:
         """Add the redacted, capped prompt and completion events to ``span``.
@@ -449,7 +473,7 @@ class AiSpanEnricher:
             org_id=org_id,
             ts=llm_call.started_at,
             dims={
-                "provider": self._system,
+                "provider": self._provider,
                 "model": llm_call.model,
                 "step": self._step,
                 **dims,
@@ -479,6 +503,7 @@ class AiSpanEnricher:
         @functools.wraps(attr)
         async def complete(*args: object, **kwargs: object) -> LLMResponse:
             span = trace.get_current_span()
+            self._safely(self._stamp_identity, span)
             started_at = _utcnow()
             start = perf_counter()
             response = await cast("Callable[..., Awaitable[LLMResponse]]", attr)(
@@ -563,6 +588,7 @@ class AiSpanEnricher:
             # captured now and stamped later, because by exhaustion another span may be
             # current.
             span = trace.get_current_span()
+            self._safely(self._stamp_identity, span)
             opened = _Opened(_utcnow(), perf_counter(), _requested_model(args, kwargs))
             opener = cast(
                 "Callable[..., Awaitable[AsyncIterator[str | StreamUsage]]]", source

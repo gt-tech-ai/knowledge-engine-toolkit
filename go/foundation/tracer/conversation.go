@@ -15,15 +15,19 @@ import (
 // id and linked to the previous turn's root span. The edge that owns the
 // conversation calls InjectConversation so every downstream service receives the
 // W3C baggage members below, and starts the turn's root span with
-// ConversationStartOptions.
+// ConversationStartOptions. The first two members are named as the span attributes
+// they become, so a baggage-to-attribute copier yields exactly those attributes. The
+// Python reader (techai_webutils.foundation.tracer.conversation) also accepts the
+// previous member set for one release, when conversation.id is absent; this writer
+// sends only these. testdata/tracer/conversation_vectors.json pins both.
 const (
 	// BaggageConversationID is the baggage member carrying the conversation id.
-	BaggageConversationID = "vv.conversation.id"
+	BaggageConversationID = "conversation.id"
 	// BaggageTurnIndex is the baggage member carrying the 0-based turn index.
-	BaggageTurnIndex = "vv.turn.index"
+	BaggageTurnIndex = "turn.index"
 	// BaggagePrevTraceparent is the baggage member carrying the previous turn's
 	// root span as a W3C traceparent.
-	BaggagePrevTraceparent = "vv.prev.traceparent"
+	BaggagePrevTraceparent = "turn.prev_traceparent"
 	// AttrConversationID is the span attribute stamped with the conversation id.
 	AttrConversationID = "conversation.id"
 	// AttrTurnIndex is the span attribute stamped with the turn index.

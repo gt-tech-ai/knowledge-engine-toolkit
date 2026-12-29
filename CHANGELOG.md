@@ -6,6 +6,109 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- Pending, and due before this section is released: Python stops reading the previous
+  conversation baggage members (`LEGACY_BAGGAGE_*`). Until that change lands they are still
+  read.
+
+## [0.0.122] - 2026-12-28
+
+### Added
+
+- Go: `settings.CombineFloored` and `settings.Floor`, and Python: `CombineFloor` and
+  `combine(…, floor=…)`. A tighten-only fold starts from the key's registry default unless a
+  scope root (per axis, the first node of the path at which the key may be set) stores a value;
+  the floor is dropped from `Binding`, so an empty `Binding` with a value means the floor binds.
+  A union or a resource-qualified intersection takes no floor (`INVALID_INPUT`).
+- Python: `GradeResult.aspect`. A `composite` labels each of its `components` with the child's
+  config aspect, on every path (a child that raises, one that leaves the case ungraded, a nested
+  composite), so a caller can tell two children of one kind apart without re-reading the config.
+  `grader` still names the kind; outside a composite's components `aspect` is empty.
+- Python: `AiSpanEnricher` stamps `gen_ai.operation.name` (`chat`) and `gen_ai.provider.name` when
+  a model call starts, so a call that raises still carries them, and `gen_ai.response.finish_reasons`
+  (a one-item list) when it ends. `GEN_AI_PROVIDER_BY_CLASS`, `GEN_AI_PROVIDER_UNKNOWN` and
+  `GEN_AI_OPERATION_CHAT` name the values.
+- Go: every `clients/llm` kind stamps the OpenTelemetry GenAI attributes on the client tier's span
+  (`gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, and on success
+  `gen_ai.response.model` and `gen_ai.usage.{input,output}_tokens`); `llm.ProviderStub`,
+  `ProviderOllama`, `ProviderBedrock` and `OperationChat` name the values. `tracer.Annotate` sets
+  attributes on the span active in a context.
+- Go: `jsonapi.CheckRoutes(cfg, services...)` compares a server's JSON:API route table with the
+  service descriptors it serves and returns one `INTERNAL` error listing every missing, stale,
+  extra and duplicate row, and every other service's row colliding with a wanted method and path;
+  a composition root passes every service it registers, calls it before `Middleware` and refuses
+  to start on it, since a table older than its descriptors passes the new routes' raw bodies
+  through.
+  `routes.Of(services...)` derives the rows the generator would emit from linked
+  descriptors.
+- Go: `foundation/openapi/routes`, the annotation reader, classifier and route walk the
+  generator, its completeness gate and the route check share. It links only the protobuf
+  runtime, so a server that checks its routes does not link the OpenAPI converter or
+  `go/format`. `openapi.Role`, `Binding`, `Classify`, `RouteEntry` and `Violation` are now
+  aliases of its types, and `BuildRouteTable` and `CheckCompleteness` call its `Build` and
+  `CheckCompleteness`; their behavior is unchanged.
+- Python: the `llm_judge` `grounded` rubric grades an answer with no reference against the
+  sources its output carries: `JudgeRubric` (`reference`, `grounded`), `GROUNDED_RUBRIC`,
+  `JudgePrompt.grounded()` (with `needs_sources`, `max_sources` 8 and `max_source_chars` 2000;
+  below 1 is `INVALID_INPUT`; tag contents and source ids are HTML-escaped),
+  `GraderConfig.rubric` (default `reference`; an unknown one is `INVALID_INPUT`), `EvalSource`
+  and `EvalOutput.sources`. An output without sources, a failed judge call or an unparseable
+  reply leaves the case ungraded under it (logged `llm judge could not grade`, the rationale
+  naming the code only); the reference
+  rubric still fails the case on a call or reply failure. An injected prompt wins over the
+  configured rubric.
+- Python: `EvalSamplingOptions.rate`, `SampleRateProvider` and `fixed_sample_rate`: the online
+  eval proxy reads each call's sample rate from an injected synchronous provider, clamps it to
+  `[0, 1]`, and fails closed to 0 when the provider raises or returns NaN or an infinity, counting
+  `eval_online_rate_errors_total` and logging `online eval rate failed` once per run of
+  failures. A fixed `sample_rate` stays the default; setting both is `INVALID_INPUT`. The
+  background grade runs in a copy of the caller's context (now documented and tested).
+
+### Changed
+
+- Python: a `JudgePrompt` that does not need a reference renders no `Reference answer` line
+  when the case has none (it rendered `Reference answer: (none)`).
+- Go and Python: the conversation baggage members are `conversation.id`, `turn.index` and
+  `turn.prev_traceparent` (the first two named as the span attributes they become).
+  `InjectConversation` writes only these; `BaggageConversationID`, `BaggageTurnIndex`,
+  `BaggagePrevTraceparent` (Go) and `BAGGAGE_*` (Python) carry the new values.
+- Go: `Engine.CheckValue` judges a tighten-only write against the registry default unless a
+  scope root sets the key, as `Engine.Resolve` reads it: a stale looser value at an ancestor
+  below an unset root no longer lets a looser write through, and the refusal names the zero
+  node (the default).
+- Python: `foundation.tokens.policy.cap_enforcement` is `floor_enforcement`, and the Redis
+  ledger's `capped` is `floored`; `effective_enforcement` takes the stricter of the level and the
+  decision's ceiling. A failed-open decision that still carries a ceiling stricter than the
+  policy's level takes that level's ledger-error default (a `hard` ceiling fails closed under a
+  `soft` policy, whatever `on_ledger_error` says); the Redis ledger's failed-open decisions carry
+  none, so the policy's own rule decides. An unreadable ceiling on the Redis ledger's `admit` is
+  a ledger error (the failed-open decision), as on `check_budget`, not the refusal at its own
+  level. `UsageScope.team_ids` now only tightens, so it must list every team of the caller.
+
+### Deprecated
+
+- Python: `extract_conversation` also reads the previous members `vv.conversation.id`,
+  `vv.turn.index` and `vv.prev.traceparent` (`LEGACY_BAGGAGE_*`) when `conversation.id` is
+  absent. They stop being read in the next release; writers must send the new members.
+
+### Removed
+
+- Python: `gen_ai.system` and `gen_ai.response.finish_reason` are no longer set on model spans
+  (use `gen_ai.provider.name` and `gen_ai.response.finish_reasons`), and
+  `GEN_AI_SYSTEM_BY_PROVIDER` is gone (use `GEN_AI_PROVIDER_BY_CLASS`).
+
+### Fixed
+
+- Go: a tighten-only constraint resolves from the registry default when no scope root sets it.
+  A value looser than the default stored below an unset root used to bind on read although the
+  edit check refuses such a write; `Engine.Resolve` now returns the default with an empty
+  `Binding` and the zero `Source`.
+- Python: the token ledger floors each decision at the strictest enforcement ceiling over the
+  scope's nodes (`hard > soft > shadow`); a lower node can only tighten. The fold picked the
+  loosest ceiling and capped the decision at it, so one node set to `shadow` served the
+  exhausted budgets above it. The stored `ceiling` field and its values are unchanged.
+
 ## [0.0.121] - 2026-12-27
 
 ### Added

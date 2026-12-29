@@ -254,7 +254,45 @@ func (e *Engine) resolveFrom(
 		return entry.Resource != resource
 	})
 
-	return resolveConstraint(spec, own, resource)
+	floor := floorOf(spec, e.scopeRoots(spec, inScope))
+
+	return resolveConstraint(spec, own, resource, floor)
+}
+
+// scopeRoots are, per registry axis, the first node of the request's path on that axis
+// at which the key may be set, each once: the nodes a tighten-only key's value may be
+// set at without a floor. On two axes that share their root this is that root once; on
+// two axes with different roots each counts, so a value at either root turns the floor
+// off.
+func (e *Engine) scopeRoots(
+	spec *types.SettingsSpec,
+	inScope scope,
+) []types.SettingsNode {
+	var roots []types.SettingsNode
+
+	for i := range e.reg.axes {
+		at := slices.IndexFunc(inScope[i], func(node types.SettingsNode) bool {
+			return e.reg.settableAt(spec, node.Kind)
+		})
+		if at >= 0 && !slices.Contains(roots, inScope[i][at]) {
+			roots = append(roots, inScope[i][at])
+		}
+	}
+
+	return roots
+}
+
+// floorOf is the floor of a tighten-only constraint, its registry default with roots;
+// any other key, a union and a resource-qualified intersection fold with no floor.
+func floorOf(spec *types.SettingsSpec, roots []types.SettingsNode) Floor {
+	none := Floor{Value: nil, Roots: nil}
+	if !spec.TightenOnly || spec.Kind != types.SettingsConstraint ||
+		spec.Op == types.SettingsUnion || isQualifiedIntersection(spec) ||
+		spec.Codec == nil {
+		return none
+	}
+
+	return Floor{Value: spec.Codec.Default, Roots: roots}
 }
 
 // bareLockBinds reports whether a lock on spec's bare entry binds every resource: the
@@ -444,10 +482,12 @@ func defaultCommits(entries []types.SettingsEntry, source, lock int) []string {
 	return commits
 }
 
-// resolveConstraint folds a constraint's entries for one resource. A qualified union
-// resolves one resource to whether any entry names it.
+// resolveConstraint folds a constraint's entries for one resource from floor (a
+// tighten-only key's registry default, unless a scope root sets the key). A qualified
+// union resolves one resource to whether any entry names it. When the floor binds,
+// Binding is empty and Source is the zero node.
 func resolveConstraint(
-	spec *types.SettingsSpec, entries []types.SettingsEntry, resource string,
+	spec *types.SettingsSpec, entries []types.SettingsEntry, resource string, floor Floor,
 ) (types.SettingsResolved, error) {
 	res := newResolved(spec, resource)
 
@@ -456,7 +496,7 @@ func resolveConstraint(
 		fold.ResourceKind = ""
 	}
 
-	combined, err := Combine(&fold, entries)
+	combined, err := CombineFloored(&fold, entries, floor)
 	if err != nil {
 		return res, err
 	}

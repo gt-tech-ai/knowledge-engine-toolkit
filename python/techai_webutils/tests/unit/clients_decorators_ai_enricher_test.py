@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 import pytest
 
 from techai_webutils.clients.decorators.ai_enricher import (
-    GEN_AI_SYSTEM_BY_PROVIDER,
+    GEN_AI_PROVIDER_BY_CLASS,
     AiSpanEnricher,
     AiSpanEnricherOptions,
 )
@@ -87,9 +87,9 @@ def _llm(response: LLMResponse) -> MagicMock:
 
 @pytest.mark.asyncio
 async def test_ai_span_enricher_stamps_gen_ai_usage_from_llm_response() -> None:
-    """Test that ``complete`` stamps the GenAI usage, model and finish reason.
+    """Test that ``complete`` stamps the GenAI usage, model and finish reasons.
 
-    Also the system and the step.
+    Also the operation, the provider and the step.
 
     **Why this test is important:**
       - The trace explorer and the token panels read these exact attribute names; a
@@ -98,10 +98,12 @@ async def test_ai_span_enricher_stamps_gen_ai_usage_from_llm_response() -> None:
 
     **What it tests:**
       - the inner result is returned unchanged
-      - the current span receives exactly ``gen_ai.system``, ``gen_ai.step``,
-        ``gen_ai.request.model``, ``gen_ai.response.model``,
-        ``gen_ai.usage.input_tokens``, ``gen_ai.usage.output_tokens`` and
-        ``gen_ai.response.finish_reason`` with the response's values
+      - the current span receives exactly ``gen_ai.operation.name`` (``chat``),
+        ``gen_ai.provider.name``, ``gen_ai.step``, ``gen_ai.request.model``,
+        ``gen_ai.response.model``, ``gen_ai.usage.input_tokens``,
+        ``gen_ai.usage.output_tokens`` and ``gen_ai.response.finish_reasons`` (a
+        one-item list) with the response's values, so neither the deprecated
+        ``gen_ai.system`` nor the singular ``gen_ai.response.finish_reason`` is set
       - no span is opened (no span ``end``)
     """
     response = LLMResponse(
@@ -129,30 +131,31 @@ async def test_ai_span_enricher_stamps_gen_ai_usage_from_llm_response() -> None:
 
     assert result is response
     assert _attributes(span) == {
-        "gen_ai.system": "unknown",
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": "unknown",
         "gen_ai.step": "generate",
         "gen_ai.request.model": "nova-lite",
         "gen_ai.response.model": "nova-lite",
         "gen_ai.usage.input_tokens": 42,
         "gen_ai.usage.output_tokens": 7,
-        "gen_ai.response.finish_reason": "stop",
+        "gen_ai.response.finish_reasons": ["stop"],
     }
     cast("MagicMock", cast("MagicMock", span.end).assert_not_called)()
 
 
 @pytest.mark.asyncio
-async def test_ai_span_enricher_maps_provider_class_to_gen_ai_system() -> None:
-    """Test that the provider's class name selects ``gen_ai.system``.
+async def test_ai_span_enricher_maps_provider_class_to_gen_ai_provider_name() -> None:
+    """Test that the provider's class name selects ``gen_ai.provider.name``.
 
     Other attributes pass through.
 
     **Why this test is important:**
       - Dashboards split cost and latency by provider; the mapping is keyed by class name
-        so a wrapped provider must still report the right system.
+        so a wrapped provider must still report the right provider.
 
     **What it tests:**
-      - ``GEN_AI_SYSTEM_BY_PROVIDER`` maps the three built-in providers exactly
-      - wrapping a real ``StubLlmProvider`` stamps ``gen_ai.system == "stub"``
+      - ``GEN_AI_PROVIDER_BY_CLASS`` maps the built-in providers exactly
+      - wrapping a real ``StubLlmProvider`` stamps ``gen_ai.provider.name == "stub"``
       - an unenriched method (``model_name``) passes through untouched
     """
     span = MagicMock()
@@ -170,19 +173,19 @@ async def test_ai_span_enricher_maps_provider_class_to_gen_ai_system() -> None:
     with patch(_SPAN_SOURCE, return_value=span):
         _ = await enricher.complete(_messages())
 
-    assert GEN_AI_SYSTEM_BY_PROVIDER == {
+    assert GEN_AI_PROVIDER_BY_CLASS == {
         "BedrockLlmProvider": "aws.bedrock",
         "FallbackLlmProvider": "aws.bedrock",
         "OllamaLlmProvider": "ollama",
         "StubLlmProvider": "stub",
     }
-    assert _attributes(span)["gen_ai.system"] == "stub"
+    assert _attributes(span)["gen_ai.provider.name"] == "stub"
     assert enricher.model_name() == "stub-llm"
 
 
 @pytest.mark.asyncio
-async def test_enricher_reports_wrapped_system_through_gateway() -> None:
-    """Test that a gateway reports the system of the provider it wraps.
+async def test_enricher_reports_wrapped_provider_through_gateway() -> None:
+    """Test that a gateway reports the provider it wraps.
 
     **Why this test is important:**
       - The composition root wraps a ``ModelGateway`` in the enricher; keyed by the
@@ -191,7 +194,7 @@ async def test_enricher_reports_wrapped_system_through_gateway() -> None:
 
     **What it tests:**
       - enriching a ``PassthroughGateway`` over a ``StubLlmProvider`` stamps
-        ``gen_ai.system == "stub"``
+        ``gen_ai.provider.name == "stub"``
     """
     span = MagicMock()
     enricher = cast(
@@ -208,7 +211,52 @@ async def test_enricher_reports_wrapped_system_through_gateway() -> None:
     with patch(_SPAN_SOURCE, return_value=span):
         _ = await enricher.complete(_messages())
 
-    assert _attributes(span)["gen_ai.system"] == "stub"
+    assert _attributes(span)["gen_ai.provider.name"] == "stub"
+
+
+@pytest.mark.asyncio
+async def test_ai_span_enricher_stamps_operation_and_provider_when_the_call_raises() -> (
+    None
+):
+    """Test that a model call that raises still carries its operation and provider.
+
+    **Why this test is important:**
+      - A failing model call is the span an operator opens first; without the operation
+        and the provider the error cannot be grouped by provider in the trace explorer.
+
+    **What it tests:**
+      - when ``complete`` raises, the error propagates unchanged and the span carries
+        ``gen_ai.operation.name == "chat"`` and ``gen_ai.provider.name`` (``unknown``
+        for the unmapped mock class)
+      - when opening ``stream`` raises, the same two attributes are set
+      - no usage attribute is stamped on either span
+    """
+    inner = MagicMock(spec=LLMProvider)
+    inner.complete = AsyncMock(side_effect=RuntimeError("model down"))
+    inner.stream_with_usage = AsyncMock(side_effect=RuntimeError("model down"))
+    complete_span = MagicMock()
+    stream_span = MagicMock()
+    enricher = cast(
+        "LLMProvider",
+        cast(
+            "object",
+            AiSpanEnricher(
+                inner,
+                options=AiSpanEnricherOptions(step="generate", capture_content=False),
+            ),
+        ),
+    )
+
+    with patch(_SPAN_SOURCE, return_value=complete_span), pytest.raises(RuntimeError):
+        _ = await enricher.complete(_messages())
+    with patch(_SPAN_SOURCE, return_value=stream_span), pytest.raises(RuntimeError):
+        _ = await enricher.stream(_messages())
+
+    for span in (complete_span, stream_span):
+        assert _attributes(span) == {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.provider.name": "unknown",
+        }
 
 
 async def _usage_stream(*items: str | StreamUsage) -> AsyncIterator[str | StreamUsage]:
@@ -240,7 +288,7 @@ async def test_ai_span_enricher_stream_stamps_usage_at_exhaustion() -> None:
       - the caller sees exactly ``["Hel", "lo"]``
       - the span gets the usage counts, model and finish reason from the terminal
         ``StreamUsage``
-      - nothing is stamped before the stream is consumed
+      - only the operation and the provider are stamped before the stream is consumed
     """
     usage = StreamUsage(
         model="nova-lite", input_tokens=30, output_tokens=2, finish_reason="end_turn"
@@ -261,18 +309,22 @@ async def test_ai_span_enricher_stream_stamps_usage_at_exhaustion() -> None:
 
     with patch(_SPAN_SOURCE, return_value=span):
         iterator = await enricher.stream(_messages())
-        assert (cast("MagicMock", span.set_attribute).call_count) == 0
+        assert set(_attributes(span)) == {
+            "gen_ai.operation.name",
+            "gen_ai.provider.name",
+        }
         tokens = [t async for t in iterator]
 
     assert tokens == ["Hel", "lo"]
     assert _attributes(span) == {
-        "gen_ai.system": "unknown",
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": "unknown",
         "gen_ai.step": "generate",
         "gen_ai.request.model": "nova-lite",
         "gen_ai.response.model": "nova-lite",
         "gen_ai.usage.input_tokens": 30,
         "gen_ai.usage.output_tokens": 2,
-        "gen_ai.response.finish_reason": "end_turn",
+        "gen_ai.response.finish_reasons": ["end_turn"],
     }
 
 
@@ -317,13 +369,14 @@ async def test_ai_span_enricher_stream_with_usage_keeps_usage_and_stamps() -> No
 
     assert items == ["Hel", "lo", usage]
     assert _attributes(span) == {
-        "gen_ai.system": "unknown",
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": "unknown",
         "gen_ai.step": "generate",
         "gen_ai.request.model": "nova-lite",
         "gen_ai.response.model": "nova-lite-v1",
         "gen_ai.usage.input_tokens": 30,
         "gen_ai.usage.output_tokens": 2,
-        "gen_ai.response.finish_reason": "end_turn",
+        "gen_ai.response.finish_reasons": ["end_turn"],
     }
 
 
