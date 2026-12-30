@@ -12,6 +12,7 @@ from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
 from structlog.testing import capture_logs
 
 from techai_webutils.clients.model_gateway.routed.classifier import (
@@ -30,6 +31,7 @@ from techai_webutils.clients.model_gateway.routed.classifier.stub import (
     StubRouteClassifier,
 )
 from techai_webutils.clients.model_gateway.routed.classifier.tiered import (
+    REPLY_NOT_A_LABEL,
     TieredParts,
     TieredRouteClassifier,
     TieredSettings,
@@ -512,3 +514,100 @@ async def test_teacher_sample_carries_the_tenant_opt_in_and_request() -> None:
         (True, "req-7"),
         (False, ""),
     ]
+
+
+_TRACER = TracerProvider().get_tracer("test")
+"""A real SDK tracer, so each submitting request has its own valid trace id."""
+
+
+async def _submit_in_spans(
+    tiered: TieredRouteClassifier, request_ids: tuple[str, ...]
+) -> list[str]:
+    """Classify once per request id, each inside its own span, then drain the teacher.
+
+    Args:
+        tiered: The classifier under test.
+        request_ids: One request id per submitting request, in order.
+
+    Returns:
+        Each submitting span's trace id (32 hex digits), in order.
+
+    """
+    trace_ids: list[str] = []
+    for request_id in request_ids:
+        with _TRACER.start_as_current_span("request") as span:
+            trace_ids.append(f"{span.get_span_context().trace_id:032x}")
+            ctx = RouteContext(
+                step="generate",
+                tenant_id="org-1",
+                conversation_id="conv-1",
+                request_id=request_id,
+            )
+            _ = await tiered.classify(ctx, _QUERY, embedding=_EMBEDDING)
+        await tiered.drain()
+    return trace_ids
+
+
+@pytest.mark.asyncio
+async def test_failed_teacher_job_logs_its_submitters_trace() -> None:
+    """Test that a failed teacher job logs a warning in its own request's trace.
+
+    **Why this test is important:**
+      - A teacher reply that is not a label used to be counted and dropped silently,
+        so a broken teacher prompt showed only as a rising ``failed`` count with no
+        request to look at. The worker task keeps the context of the request that
+        started it, so without carrying each job's own context every line would name
+        the first request's trace.
+
+    **What it tests:**
+      - two jobs submitted from two spans, each answered with a non-label reply, log
+        ``teacher job failed`` at warning with reason ``reply is not a label``, the
+        ``low_confidence`` trigger, their own request id and their own submitter's
+        trace id, and count ``failed``
+      - a teacher that raises logs ``teacher job failed`` with its traceback, the
+        request id and its own submitter's trace id the same way
+    """
+    unlabelled, _, _, _, _, counters = await _rig(
+        TieredSettings(max_concurrency=1, audit_rate=0.0),
+        reply=AsyncMock(
+            return_value=LLMResponse(
+                content="not a label",
+                model="m",
+                input_tokens=0,
+                output_tokens=0,
+                finish_reason="stop",
+            )
+        ),
+    )
+    with capture_logs() as failed:
+        traces = await _submit_in_spans(unlabelled, ("req-1", "req-2"))
+    await unlabelled.aclose()
+
+    raising, _, _, _, _, _ = await _rig(
+        TieredSettings(max_concurrency=1, audit_rate=0.0),
+        reply=AsyncMock(side_effect=RuntimeError("boom")),
+    )
+    with capture_logs() as raised:
+        raised_traces = await _submit_in_spans(raising, ("req-3", "req-4"))
+    await raising.aclose()
+
+    assert traces[0] != traces[1]
+    assert [
+        (e["log_level"], e["event"], e["reason"], e["trigger"], e["request_id"])
+        for e in failed
+    ] == [
+        ("warning", "teacher job failed", REPLY_NOT_A_LABEL, "low_confidence", "req-1"),
+        ("warning", "teacher job failed", REPLY_NOT_A_LABEL, "low_confidence", "req-2"),
+    ]
+    assert [e["trace_id"] for e in failed] == traces
+    assert counters["routed_teacher_jobs_total"].call_args_list[-1].kwargs == {
+        "trigger": "low_confidence",
+        "outcome": "failed",
+    }
+    assert [
+        (e["log_level"], e["event"], e.get("exc_info"), e["request_id"]) for e in raised
+    ] == [
+        ("error", "teacher job failed", True, "req-3"),
+        ("error", "teacher job failed", True, "req-4"),
+    ]
+    assert [e["trace_id"] for e in raised] == raised_traces

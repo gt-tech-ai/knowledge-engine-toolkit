@@ -14,7 +14,9 @@
    ``max_concurrency`` workers; a full queue drops the job (``dropped``), each call has
    its own timeout (a timeout is one warning line and the outcome ``timeout``), and at
    most ``max_calls_per_minute`` calls start per minute (the rest are dropped). The query
-   text lives only in the queued job and goes with it.
+   text lives only in the queued job and goes with it. A job runs, and logs, in the
+   trace context of the request that submitted it, so a failure line carries that
+   request's ``trace_id`` and ``request_id``.
 5. **The label** is written as the conversation's class hint (``RoutePlanCache`` under
    ``ConversationHintKey``, the cache's own TTL) and published to the
    ``RoutingSampleSink`` with the embedding and the prompt version — never the text.
@@ -35,12 +37,17 @@ from collections import deque
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, cast, final
 
+from opentelemetry import context as otel_context
+
 from techai_webutils.core.types.route_classifier import RoutingSample
 from techai_webutils.core.types.routing import ConversationHintKey, StickyPlan
 from techai_webutils.foundation.logger import get_logger
+from techai_webutils.foundation.tracer.propagate import current_trace_id
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+
+    from opentelemetry.context import Context
 
     from techai_webutils.clients.model_gateway.routed.classifier.distilled import (
         DistilledRouteClassifier,
@@ -70,6 +77,9 @@ _SYSTEM_DRAW = random.SystemRandom().random
 
 _WINDOW_S = 60.0
 """The spend cap's window: ``max_calls_per_minute`` calls per this many seconds."""
+
+REPLY_NOT_A_LABEL = "reply is not a label"
+"""The ``reason`` a failed teacher job logs when the teacher's reply is no label."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +134,9 @@ class _Job:
     """The verdict the request was planned on."""
     trigger: str
     """Why the teacher runs."""
+    trace: Context
+    """The submitting request's trace context; the job runs and logs in it (a worker
+    task otherwise keeps the context of the request that started it)."""
 
 
 @final
@@ -244,7 +257,9 @@ class TieredRouteClassifier:
             trigger = AUDIT
         else:
             return planned
-        queued = self._enqueue(_Job(ctx, query, embedding, verdict, trigger))
+        queued = self._enqueue(
+            _Job(ctx, query, embedding, verdict, trigger, otel_context.get_current())
+        )
         return replace(planned, teacher_pending=queued)
 
     async def warm(self) -> None:
@@ -316,24 +331,28 @@ class TieredRouteClassifier:
     async def _work(self) -> None:
         """Run queued teacher jobs until cancelled.
 
-        A teacher call past its timeout is one warning line and a ``timeout`` outcome, no
-        traceback; any other failure logs its traceback and counts ``failed``.
+        Each job runs in its submitter's trace context. A teacher call past its timeout
+        is one warning line and a ``timeout`` outcome, no traceback; any other failure
+        logs its traceback and counts ``failed``. Each line names the job's trigger, its
+        request id and its submitter's trace id.
         """
         while True:
             job = await self._queue.get()
+            token = otel_context.attach(job.trace)
             try:
                 await self._teach(job)
             except TimeoutError:
                 logger.warning(
                     "teacher job timed out",
                     timeout_s=self._settings.timeout_s,
-                    trigger=job.trigger,
+                    **_job_fields(job),
                 )
                 self._meters.job(job.trigger, "timeout")
             except Exception:
-                logger.exception("teacher job failed")
+                logger.exception("teacher job failed", **_job_fields(job))
                 self._meters.job(job.trigger, "failed")
             finally:
+                otel_context.detach(token)
                 self._queue.task_done()
 
     def _within_cap(self) -> bool:
@@ -365,6 +384,9 @@ class TieredRouteClassifier:
             self._teacher.label(job.query), self._settings.timeout_s
         )
         if label is None:
+            logger.warning(
+                "teacher job failed", reason=REPLY_NOT_A_LABEL, **_job_fields(job)
+            )
             self._meters.job(job.trigger, "failed")
             return
         self._meters.job(job.trigger, "labelled")
@@ -390,3 +412,23 @@ class TieredRouteClassifier:
                     contribute=job.ctx.training_contribute,
                 )
             )
+
+
+def _job_fields(job: _Job) -> dict[str, str]:
+    """Return the fields every teacher-job log line carries.
+
+    Call it in the job's trace context (``_work`` attaches it), so ``trace_id`` is the
+    submitting request's.
+
+    Args:
+        job: The teacher job.
+
+    Returns:
+        The job's trigger, request id and trace id (``""`` outside a span).
+
+    """
+    return {
+        "trigger": job.trigger,
+        "request_id": job.ctx.request_id,
+        "trace_id": current_trace_id(),
+    }
