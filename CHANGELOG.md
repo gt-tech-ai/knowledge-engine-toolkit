@@ -47,6 +47,13 @@ All notable changes to this project are recorded here. The format follows
   (`REPLY_NOT_A_LABEL`), the trigger, the request id and the submitter's trace id, and
   still counts the job `failed`.
 
+### Security
+
+- Go: OpenTelemetry 1.47.0 → 1.48.0 (`otel`, `sdk`, `trace`, `metric`, `log`, the OTLP
+  trace exporters) for GHSA-49pp-h3pg-v763, GHSA-fjhj-hvgg-j937 and GHSA-g3pw-h497-xqr9 in
+  `otlptracegrpc`, which moves `google.golang.org/grpc` 1.83.2 → 1.85.0 and genproto with
+  it.
+
 ## [0.0.122] - 2026-12-28
 
 ### Added
