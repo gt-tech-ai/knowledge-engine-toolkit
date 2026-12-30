@@ -15,3 +15,8 @@ GO-2026-5932 exp:2027-01-02 # x/crypto/openpgp is deprecated with no fix; not im
 # release yet; the fix is merged upstream (python-pillow/Pillow#10641). Mirrors
 # the osv-scanner.toml entry.
 CVE-2026-137940 exp:2027-01-22 # Pillow ImageMath divide/modulo overflow; not reachable: nothing outside PIL calls ImageMath
+
+# OTLP retry budget bypass (GHSA-fjhj-hvgg-j937): fixed in the exporter modules at
+# 1.48.0, which the toolkit uses; the parent otlptrace module has no fixed version.
+# Mirrors the root osv-scanner.toml entry.
+CVE-2026-162186 exp:2027-01-29 # OTLP retry budget bypass; fixed in otlptracegrpc 1.48.0, which the toolkit uses

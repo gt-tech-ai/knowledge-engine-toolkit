@@ -1,0 +1,13 @@
+# osv-scanner ignore list for the Go module (go.mod). Same rule as .trivyignore.fs
+# and python/techai_webutils/osv-scanner.toml: only a finding with no available fix
+# gets an entry, and every entry carries an expiry, so an expired exception becomes a
+# finding again.
+
+# OTLP retry budget bypass on a saturated Retry-After (CVE-2026-162186). The retry
+# loop it names ships in the exporter modules, which 1.48.0 fixes, and the toolkit
+# exports through otlptracegrpc 1.48.0. OSV lists the parent otlptrace module with
+# no fixed version, so the scanner still matches it.
+[[IgnoredVulns]]
+id = "GHSA-fjhj-hvgg-j937"
+ignoreUntil = 2027-01-29
+reason = "OTLP retry budget bypass; fixed in otlptracegrpc 1.48.0, which the toolkit uses; OSV lists the parent otlptrace module with no fixed version"

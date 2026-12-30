@@ -52,7 +52,9 @@ All notable changes to this project are recorded here. The format follows
 - Go: OpenTelemetry 1.47.0 → 1.48.0 (`otel`, `sdk`, `trace`, `metric`, `log`, the OTLP
   trace exporters) for GHSA-49pp-h3pg-v763, GHSA-fjhj-hvgg-j937 and GHSA-g3pw-h497-xqr9 in
   `otlptracegrpc`, which moves `google.golang.org/grpc` 1.83.2 → 1.85.0 and genproto with
-  it.
+  it. OSV still lists the parent `otlptrace` module for GHSA-fjhj-hvgg-j937
+  (CVE-2026-162186) with no fixed version, so a root `osv-scanner.toml` and
+  `.trivyignore.fs` exempt it until 2027-01-29.
 
 ## [0.0.122] - 2026-12-28
 
