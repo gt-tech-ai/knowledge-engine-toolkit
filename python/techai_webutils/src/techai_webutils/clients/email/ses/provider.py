@@ -66,21 +66,30 @@ class SesEmailSender:
         self._region = region
         self._from = from_address
 
-    async def send(self, *, to: str, subject: str, html_body: str) -> None:
+    async def send(
+        self, *, to: str, subject: str, html_body: str, text_body: str = ""
+    ) -> None:
         """Send an HTML email through SESv2 ``send_email``.
 
-        It uses the regional endpoint and IRSA credentials.
+        It uses the regional endpoint and IRSA credentials. A non-empty ``text_body`` is
+        sent as the message's plain-text part (``Body.Text``) beside the HTML.
 
         Args:
             to: The recipient's address.
             subject: The subject line.
             html_body: The message body, as HTML.
+            text_body: The same message as plain text; empty when there is none.
 
         """
         get_session = cast(
             "Callable[[], _SesSession]",
             importlib.import_module("aiobotocore.session").get_session,
         )
+        body: dict[str, dict[str, str]] = {
+            "Html": {"Data": html_body, "Charset": "UTF-8"}
+        }
+        if text_body:
+            body["Text"] = {"Data": text_body, "Charset": "UTF-8"}
         session = get_session()
         async with session.create_client("sesv2", region_name=self._region) as client:
             _ = await client.send_email(
@@ -89,7 +98,7 @@ class SesEmailSender:
                 Content={
                     "Simple": {
                         "Subject": {"Data": subject, "Charset": "UTF-8"},
-                        "Body": {"Html": {"Data": html_body, "Charset": "UTF-8"}},
+                        "Body": body,
                     },
                 },
             )

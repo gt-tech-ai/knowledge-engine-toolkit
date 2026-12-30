@@ -17,13 +17,16 @@ class NoopEmailSender(EmailSender):
     """An EmailSender that logs instead of sending (implements the EmailSender port)."""
 
     @override
-    async def send(self, *, to: str, subject: str, html_body: str) -> None:
-        """Log the suppressed send (the html body is intentionally not logged).
+    async def send(
+        self, *, to: str, subject: str, html_body: str, text_body: str = ""
+    ) -> None:
+        """Log the suppressed send (neither body is logged).
 
         Args:
             to: The recipient's address.
             subject: The subject line.
             html_body: The message body, as HTML.
+            text_body: The same message as plain text; empty when there is none.
 
         """
         logger.info("email suppressed (noop backend)", to=to, subject=subject)
