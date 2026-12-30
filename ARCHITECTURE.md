@@ -1068,7 +1068,11 @@ when user-facing, else the code's safe message), `clients/rpc/wire.FromError` li
 violation back into the two details, and `foundation/jsonapi.TransformError` turns each violation
 into one JSON:API error whose `source.pointer` is `/data/attributes/<lowerCamel path>` (the
 route's `RouteEntry.BodyField` prefix dropped; kept under `body: "*"`), documented in the OpenAPI
-`JsonApiError` schema. A request body the JSON:API middleware cannot bind answers 400
+`JsonApiError` schema. Any user-facing error, with or without a field, is sent with its own
+message instead of the code's safe message and a `google.rpc.LocalizedMessage` detail (locale
+`wire.MessageLocale`, "en"); `wire.FromError` lifts that detail back into a user-facing message
+when no violation is present, so a proxying service re-sends it, and `TransformError` renders it
+as the JSON:API `detail`. A request body the JSON:API middleware cannot bind answers 400
 `invalid_argument` with "the request could not be read"; the decoder's own message goes only to
 the logger given with `transport/jsonapi.WithLogger`, and every such failure counts
 `jsonapi_binding_failures_total` (`WithMetrics`).
@@ -2320,7 +2324,10 @@ service, so no Go consumer exists yet. Each is recorded here until a Go consumer
   and a bounded background teacher queue for unsure verdicts and an `audit_rate` share
   (concurrency, queue size, timeout and a per-minute spend cap; a full queue drops) whose
   label becomes the conversation hint and a `RoutingSample` (embedding and label, never the
-  text). `route_classifier_from_config` builds them through `classifier/learned.py` over
+  text). Each job runs in its submitting request's trace context; a timeout, a teacher error
+  or a reply that is no label (`reason` "reply is not a label", at warning) logs
+  `teacher job ...` with the trigger, `request_id` and that request's `trace_id`.
+  `route_classifier_from_config` builds them through `classifier/learned.py` over
   `RouteLearningDependencies`; the gateway warms and closes them. Metrics:
   `routed_classifier_events_total{event}`, `<prefix>_teacher_jobs_total{trigger,outcome}`,
   `<prefix>_teacher_disagreement_total{task_class}`,

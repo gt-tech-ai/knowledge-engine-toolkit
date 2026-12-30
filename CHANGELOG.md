@@ -12,6 +12,50 @@ All notable changes to this project are recorded here. The format follows
   conversation baggage members (`LEGACY_BAGGAGE_*`). Until that change lands they are still
   read.
 
+## [0.0.123] - 2026-12-30
+
+### Added
+
+- Python: `EmailSender.send(..., text_body="")`. The SMTP backend sends a non-empty
+  `text_body` as the text/plain alternative, falling back to the fixed HTML-only line
+  (`HTML_ONLY_FALLBACK`) only when it is empty; the SES backend adds `Body.Text` beside
+  `Body.Html` when it is set; the noop backend accepts and ignores it. Existing callers are
+  unchanged. An implementation of the protocol outside this package must accept the new
+  keyword.
+- Go: `wire.MessageLocale` ("en"), the locale of the `google.rpc.LocalizedMessage` an edge
+  attaches to a user-facing error.
+
+### Changed
+
+- Go: `transport/rpc.ToConnectError` sends an error marked user-facing
+  (`apperr.DetailUserFacing`, `apperr.UserFacing`) with its own message instead of its
+  code's safe message, field or no field, and attaches a `google.rpc.LocalizedMessage`
+  (locale "en") with the same text; an empty user-facing message still falls back to the
+  safe one. Every other error is sent as before. `clients/rpc/wire.FromError` lifts that
+  detail back, when the status carries no `BadRequest` violation, into an `AppError` whose
+  message is the detail's and which is marked user-facing, so a proxying service re-sends
+  it. `foundation/jsonapi.TransformError` renders it as the JSON:API `detail`.
+- Python: each `tiered` classifier teacher job runs in the OpenTelemetry context of the
+  request that submitted it, so its log lines carry that request's
+  `trace_id` instead of the trace of whichever request started the worker. The timeout and
+  failure lines also carry the job's `request_id`.
+
+### Fixed
+
+- Python: a `tiered` teacher reply that parses to no label is no longer counted silently: it
+  logs `teacher job failed` at warning with `reason` "reply is not a label"
+  (`REPLY_NOT_A_LABEL`), the trigger, the request id and the submitter's trace id, and
+  still counts the job `failed`.
+
+### Security
+
+- Go: OpenTelemetry 1.47.0 → 1.48.0 (`otel`, `sdk`, `trace`, `metric`, `log`, the OTLP
+  trace exporters) for GHSA-49pp-h3pg-v763, GHSA-fjhj-hvgg-j937 and GHSA-g3pw-h497-xqr9 in
+  `otlptracegrpc`, which moves `google.golang.org/grpc` 1.83.2 → 1.85.0 and genproto with
+  it. OSV still lists the parent `otlptrace` module for GHSA-fjhj-hvgg-j937
+  (CVE-2026-162186) with no fixed version, so a root `osv-scanner.toml` and
+  `.trivyignore.fs` exempt it until 2027-01-29.
+
 ## [0.0.122] - 2026-12-28
 
 ### Added

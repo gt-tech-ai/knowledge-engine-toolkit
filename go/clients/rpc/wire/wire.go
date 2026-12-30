@@ -7,6 +7,8 @@
 package wire
 
 import (
+	"maps"
+
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectproto"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -110,6 +112,11 @@ func stateFault(c connect.Code) (mapping, bool) {
 // error: its field becomes apperr.DetailField, apperr.DetailUserFacing is "true" and its
 // description is the error's message (the downstream edge already applied the
 // safe-message rule), so a service proxying the call re-attaches the violation.
+//
+// With no violation, a downstream google.rpc.LocalizedMessage is lifted the same way:
+// its message becomes the error's message and apperr.DetailUserFacing is "true", since
+// the downstream edge attaches one only to an error it sent with its own user-facing
+// message.
 func FromError(err error) error {
 	if err == nil {
 		return nil
@@ -126,14 +133,57 @@ func FromError(err error) error {
 		}
 	}
 
-	mapped := fromWire(errCode)
+	return liftDetails(err, fromWire(errCode))
+}
 
-	violation, lifted := firstViolation(err)
-	if !lifted {
-		return apperr.Wrap(err, mapped.code, mapped.msg)
+// liftDetails wraps err with mapped's code: under the first BadRequest violation's
+// description and field, else under the first LocalizedMessage's message (both marked
+// user-facing), else under mapped's fixed message.
+func liftDetails(err error, mapped mapping) error {
+	if violation, lifted := firstViolation(err); lifted {
+		return liftViolation(err, mapped.code, violation)
 	}
 
-	return liftViolation(err, mapped.code, violation)
+	if message, localized := localizedMessage(err); localized {
+		return markUserFacing(apperr.Wrap(err, mapped.code, message), nil)
+	}
+
+	return apperr.Wrap(err, mapped.code, mapped.msg)
+}
+
+// MessageLocale is the locale of the google.rpc.LocalizedMessage an edge attaches to an
+// error sent with its own user-facing message.
+const MessageLocale = "en"
+
+// localizedMessage returns the message of the first google.rpc.LocalizedMessage detail
+// err carries, a Connect error's or a gRPC status's; ok is false when it carries none or
+// its message is empty.
+func localizedMessage(err error) (message string, ok bool) {
+	for _, detail := range downstreamDetails(err) {
+		localized, isLocalized := detail.(*errdetails.LocalizedMessage)
+		if isLocalized && localized.GetMessage() != "" {
+			return localized.GetMessage(), true
+		}
+	}
+
+	return "", false
+}
+
+// markUserFacing marks the AppError wrapped as user-facing (apperr.DetailUserFacing),
+// adding extra to its details; an error that is not an AppError is returned unchanged.
+func markUserFacing(wrapped error, extra map[string]string) error {
+	var appErr *apperr.AppError
+
+	if !apperr.As(wrapped, &appErr) {
+		return wrapped
+	}
+
+	details := make(map[string]string, len(extra)+1)
+	maps.Copy(details, extra)
+
+	details[apperr.DetailUserFacing] = "true"
+
+	return apperr.WithDetails(appErr, details)
 }
 
 // liftViolation wraps err with code and a violation's description as its message, and
@@ -145,18 +195,10 @@ func liftViolation(
 	code apperr.ErrorCode,
 	violation *errdetails.BadRequest_FieldViolation,
 ) error {
-	wrapped := apperr.Wrap(err, code, violation.GetDescription())
-
-	var appErr *apperr.AppError
-
-	if !apperr.As(wrapped, &appErr) {
-		return wrapped
-	}
-
-	return apperr.WithDetails(appErr, map[string]string{
-		apperr.DetailField:      violation.GetField(),
-		apperr.DetailUserFacing: "true",
-	})
+	return markUserFacing(
+		apperr.Wrap(err, code, violation.GetDescription()),
+		map[string]string{apperr.DetailField: violation.GetField()},
+	)
 }
 
 // firstViolation returns the first field violation of the first google.rpc.BadRequest

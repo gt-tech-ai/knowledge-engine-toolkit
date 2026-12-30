@@ -1,7 +1,9 @@
 // Package rpc provides Connect RPC utilities for bidirectional mapping between
 // domain AppErrors and Connect/gRPC status codes. An error about a request field
-// (apperr.DetailField) also travels as a google.rpc.BadRequest field violation, and
-// wire.FromError (FromRPCError) lifts one back, so a proxying service passes it on.
+// (apperr.DetailField) also travels as a google.rpc.BadRequest field violation, and an
+// error marked user-facing (apperr.DetailUserFacing) keeps its own message and travels
+// with a google.rpc.LocalizedMessage; wire.FromError (FromRPCError) lifts either back, so
+// a proxying service passes it on.
 package rpc
 
 import (
@@ -39,6 +41,12 @@ func Sanitize(err error) (code connect.Code, message string) {
 // leaking stack traces, SQL errors, or other implementation details to API
 // consumers.
 //
+// An error marked apperr.DetailUserFacing (apperr.UserFacing) was written for the
+// caller, so it is sent with its own message instead, and with a
+// google.rpc.LocalizedMessage detail (locale "en") carrying the same text, which
+// wire.FromError lifts back so a proxying service re-sends it. Every other error keeps
+// Sanitize's safe message.
+//
 // An error carrying apperr.DetailField also attaches a google.rpc.BadRequest field
 // violation naming that field, so the caller learns which field was refused. Its
 // description is the error's own message only when the error is marked
@@ -49,7 +57,19 @@ func ToConnectError(ctx context.Context, err error) error {
 	apperr.Capture(ctx, err)
 
 	code, msg := Sanitize(err)
+
+	userMessage, userFacing := userFacingMessage(err)
+	if userFacing {
+		msg = userMessage
+	}
+
 	sent := connect.NewError(code, msg)
+
+	if userFacing {
+		if localized := localizedDetail(userMessage); localized != nil {
+			sent = sent.WithDetail(localized)
+		}
+	}
 
 	detail := violationDetail(err)
 	if detail == nil {
@@ -57,6 +77,32 @@ func ToConnectError(ctx context.Context, err error) error {
 	}
 
 	return sent.WithDetail(detail)
+}
+
+// userFacingMessage returns the message of the first AppError in err's chain when it is
+// marked apperr.DetailUserFacing and its message is not empty; ok is false otherwise.
+func userFacingMessage(err error) (message string, ok bool) {
+	var appErr *apperr.AppError
+
+	if !apperr.As(err, &appErr) || appErr.Details[apperr.DetailUserFacing] != "true" {
+		return "", false
+	}
+
+	return appErr.Message, appErr.Message != ""
+}
+
+// localizedDetail builds the google.rpc.LocalizedMessage detail carrying a user-facing
+// message, or nil when it cannot be encoded: the message itself is still sent.
+func localizedDetail(message string) *connect.ErrorDetail {
+	detail, encodeErr := connectproto.NewErrorDetail(&errdetails.LocalizedMessage{
+		Locale:  wire.MessageLocale,
+		Message: message,
+	})
+	if encodeErr != nil {
+		return nil
+	}
+
+	return detail
 }
 
 // violationDetail builds the google.rpc.BadRequest detail for an error carrying
